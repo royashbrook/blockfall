@@ -1,5 +1,29 @@
 import UIKit
 
+/// Side by side when there is room, under each other when there is not.
+final class FittingRow: UIStackView {
+    private let widthForOneLine: CGFloat
+
+    init(_ views: [UIView], widthForOneLine: CGFloat, spacing: CGFloat) {
+        self.widthForOneLine = widthForOneLine
+        super.init(frame: .zero)
+        views.forEach(addArrangedSubview)
+        self.spacing = spacing
+        alignment = .center
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        let wanted: NSLayoutConstraint.Axis = bounds.width >= widthForOneLine ? .horizontal : .vertical
+        if axis != wanted {
+            axis = wanted
+            alignment = wanted == .horizontal ? .center : .fill
+        }
+        super.layoutSubviews()
+    }
+}
+
 final class PauseOverlay: UIView {
     var onResume: (() -> Void)?
     var onMode: (() -> Void)?
@@ -29,6 +53,7 @@ final class PauseOverlay: UIView {
         title.textColor = .white
         title.font = .boldSystemFont(ofSize: 30)
         title.textAlignment = .center
+        title.numberOfLines = 0
 
         let instructions = UILabel()
         instructions.text =
@@ -47,12 +72,10 @@ final class PauseOverlay: UIView {
         touchSize.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
         touchSize.selectedSegmentIndex = TouchControlSize.saved.rawValue
         touchSize.addTarget(self, action: #selector(touchSizeChanged), for: .valueChanged)
-        let touchSizeRow = UIStackView(arrangedSubviews: [touchSizeLabel, touchSize])
-        touchSizeRow.axis = .horizontal
-        touchSizeRow.alignment = .center
-        touchSizeRow.distribution = .fill
-        touchSizeRow.spacing = 16
-        touchSize.widthAnchor.constraint(equalToConstant: 230).isActive = true
+        let touchSizeRow = FittingRow([touchSizeLabel, touchSize], widthForOneLine: 400, spacing: 16)
+        let touchWidth = touchSize.widthAnchor.constraint(equalToConstant: 230)
+        touchWidth.priority = .init(600)
+        touchWidth.isActive = true
         touchSize.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
         status.textColor = UIColor.systemYellow
@@ -80,16 +103,32 @@ final class PauseOverlay: UIView {
         stack.alignment = .fill
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            card.centerXAnchor.constraint(equalTo: centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: centerYAnchor),
+        // The card is as big as it likes or as the window allows, and then it scrolls.
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(scroll)
+        scroll.addSubview(stack)
+        let wanted = [
             card.widthAnchor.constraint(equalToConstant: 480),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 30),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -30),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 26),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -26),
+            scroll.heightAnchor.constraint(equalTo: stack.heightAnchor, constant: 52),
+        ]
+        // Below what the texts insist on (750), or they would be squashed instead of scrolling.
+        for constraint in wanted { constraint.priority = .init(700) }
+        let safe = safeAreaLayoutGuide
+
+        NSLayoutConstraint.activate(wanted + [
+            card.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+            card.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -16),
+            card.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -16),
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: card.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -44),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 26),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -26),
             resume.heightAnchor.constraint(equalToConstant: 52),
             mode.heightAnchor.constraint(equalToConstant: 48),
             host.heightAnchor.constraint(equalToConstant: 48),
@@ -146,8 +185,6 @@ final class GraphicsSettingsViewController: UIViewController {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -259,14 +296,17 @@ final class GraphicsSettingsViewController: UIViewController {
         }
 
         let safe = view.safeAreaLayoutGuide
+        let width = scroll.widthAnchor.constraint(equalToConstant: 720)
+        width.priority = .defaultHigh
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
-            header.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            header.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            header.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            header.widthAnchor.constraint(equalTo: scroll.widthAnchor),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
             scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
-            scroll.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            scroll.widthAnchor.constraint(equalToConstant: 720),
+            scroll.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            width,
+            scroll.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
             content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
@@ -308,13 +348,15 @@ final class GraphicsSettingsViewController: UIViewController {
         valueLabel.textColor = UIColor.systemYellow
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
         valueLabel.textAlignment = .right
-        valueLabel.widthAnchor.constraint(equalToConstant: 105).isActive = true
+        valueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 105).isActive = true
 
         let slider = UISlider()
         slider.minimumValue = range.lowerBound
         slider.maximumValue = range.upperBound
         slider.value = value
-        slider.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        let sliderWidth = slider.widthAnchor.constraint(equalToConstant: 300)
+        sliderWidth.priority = .init(600)   // the width of the whole list goes first
+        sliderWidth.isActive = true
         let update: (Float) -> Void = { raw in
             let stepped = (raw / step).rounded() * step
             valueLabel.text = step >= 1 ? "\(Int(stepped))\(suffix)" : "\(Int((stepped * 100).rounded()))%"
@@ -327,7 +369,7 @@ final class GraphicsSettingsViewController: UIViewController {
         }, for: .valueChanged)
 
         let label = settingsLabel(title: title, detail: "")
-        let row = settingsRow([label, slider, valueLabel])
+        let row = settingsRow([label, slider, valueLabel], widthForOneLine: 600)
         stack.addArrangedSubview(row)
     }
 
@@ -336,7 +378,7 @@ final class GraphicsSettingsViewController: UIViewController {
         label.text = detail.isEmpty ? title : "\(title)\n\(detail)"
         label.textColor = .white
         label.font = .systemFont(ofSize: 17, weight: .bold)
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         if !detail.isEmpty {
             let text = NSMutableAttributedString(string: title, attributes: [
                 .font: UIFont.systemFont(ofSize: 17, weight: .bold),
@@ -351,17 +393,15 @@ final class GraphicsSettingsViewController: UIViewController {
         return label
     }
 
-    private func settingsRow(_ views: [UIView]) -> UIView {
-        let row = UIStackView(arrangedSubviews: views)
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 14
+    private func settingsRow(_ views: [UIView], widthForOneLine: CGFloat = 0) -> UIView {
+        let row = FittingRow(views, widthForOneLine: widthForOneLine, spacing: 14)
         row.isLayoutMarginsRelativeArrangement = true
         row.layoutMargins = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
         row.backgroundColor = UIColor(red: 0.10, green: 0.12, blue: 0.18, alpha: 0.98)
         row.layer.cornerRadius = 14
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 62).isActive = true
         views.first?.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        views.first?.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // it wraps
         return row
     }
 
@@ -373,6 +413,10 @@ final class IPadWorldMapViewController: UIViewController {
 
     private weak var renderer: Renderer?
     private let mapView = IPadWorldMapView()
+    private let zoomStack = UIStackView()
+    /// The zoom buttons go beside the map in a wide window and under it in a tall one.
+    private var beside: [NSLayoutConstraint] = []
+    private var under: [NSLayoutConstraint] = []
 
     init(renderer: Renderer, snapshot: Renderer.MapSnapshot, biomes: [UInt8]) {
         self.renderer = renderer
@@ -384,8 +428,6 @@ final class IPadWorldMapViewController: UIViewController {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 0.045, green: 0.055, blue: 0.09, alpha: 1)
@@ -395,6 +437,8 @@ final class IPadWorldMapViewController: UIViewController {
         title.textColor = .white
         title.font = .systemFont(ofSize: 32, weight: .black)
         title.textAlignment = .center
+        title.adjustsFontSizeToFitWidth = true
+        title.minimumScaleFactor = 0.5
         title.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(title)
 
@@ -411,8 +455,8 @@ final class IPadWorldMapViewController: UIViewController {
         zoomIn.addTarget(self, action: #selector(zoomInTapped), for: .touchUpInside)
         let zoomOut = mapButton("−", color: .systemBlue)
         zoomOut.addTarget(self, action: #selector(zoomOutTapped), for: .touchUpInside)
-        let zoomStack = UIStackView(arrangedSubviews: [zoomIn, zoomOut])
-        zoomStack.axis = .vertical
+        zoomStack.addArrangedSubview(zoomIn)
+        zoomStack.addArrangedSubview(zoomOut)
         zoomStack.spacing = 14
         zoomStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(zoomStack)
@@ -426,30 +470,63 @@ final class IPadWorldMapViewController: UIViewController {
         hint.textColor = UIColor.white.withAlphaComponent(0.72)
         hint.font = .systemFont(ofSize: 14, weight: .semibold)
         hint.textAlignment = .center
+        hint.numberOfLines = 0
         hint.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hint)
 
         let safe = view.safeAreaLayoutGuide
+        // As big as the window allows, in the middle of what the texts leave free.
+        let room = UILayoutGuide()
+        view.addLayoutGuide(room)
+        let size = mapView.widthAnchor.constraint(equalToConstant: 2000)
+        size.priority = .defaultHigh
+        let titleMiddle = title.centerXAnchor.constraint(equalTo: safe.centerXAnchor)
+        titleMiddle.priority = .defaultHigh
+        beside = [
+            room.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 88),
+            room.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -88),
+            room.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -4),
+            zoomStack.leadingAnchor.constraint(equalTo: mapView.trailingAnchor, constant: 14),
+            zoomStack.centerYAnchor.constraint(equalTo: mapView.centerYAnchor),
+        ]
+        under = [
+            room.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
+            room.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            room.bottomAnchor.constraint(equalTo: zoomStack.topAnchor, constant: -8),
+            zoomStack.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            zoomStack.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -8),
+        ]
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
-            title.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            close.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
+            titleMiddle,
+            title.leadingAnchor.constraint(greaterThanOrEqualTo: close.trailingAnchor, constant: 10),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -10),
+            // Clear of the window's own buttons, which iPadOS puts in the top left corner.
+            close.leadingAnchor.constraint(equalTo: view.clearOfWindowButtons.leadingAnchor, constant: 14),
             close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-            close.widthAnchor.constraint(equalToConstant: 110),
+            close.widthAnchor.constraint(equalToConstant: 92),
             close.heightAnchor.constraint(equalToConstant: 46),
 
-            mapView.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8),
-            mapView.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -4),
-            mapView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            mapView.widthAnchor.constraint(equalTo: mapView.heightAnchor),
-            mapView.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 100),
-            mapView.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -100),
+            room.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8),
+            size,
+            mapView.heightAnchor.constraint(equalTo: mapView.widthAnchor),
+            mapView.widthAnchor.constraint(lessThanOrEqualTo: room.widthAnchor),
+            mapView.heightAnchor.constraint(lessThanOrEqualTo: room.heightAnchor),
+            mapView.centerXAnchor.constraint(equalTo: room.centerXAnchor),
+            mapView.centerYAnchor.constraint(equalTo: room.centerYAnchor),
 
-            zoomStack.leadingAnchor.constraint(equalTo: mapView.trailingAnchor, constant: 18),
-            zoomStack.centerYAnchor.constraint(equalTo: mapView.centerYAnchor),
             hint.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
-            hint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hint.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            hint.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
         ])
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let wide = view.bounds.width > view.bounds.height
+        zoomStack.axis = wide ? .vertical : .horizontal
+        NSLayoutConstraint.deactivate(wide ? under : beside)
+        NSLayoutConstraint.activate(wide ? beside : under)
     }
 
     private func mapButton(_ title: String, color: UIColor) -> UIButton {

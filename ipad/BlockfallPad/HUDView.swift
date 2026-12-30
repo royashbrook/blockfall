@@ -57,21 +57,46 @@ final class HUDView: UIView {
     private var hotbarButtons: [UIButton] = []
     private var hotbarSlots: [bf_hud_slot] = []
     private var touchControlSize = TouchControlSize.saved
-    private var joystickWidth: NSLayoutConstraint!
-    private var joystickHeight: NSLayoutConstraint!
-    private var jumpWidth: NSLayoutConstraint!
-    private var jumpHeight: NSLayoutConstraint!
-    private var downWidth: NSLayoutConstraint!
-    private var downHeight: NSLayoutConstraint!
-    private var hotbarHeight: NSLayoutConstraint!
+    private let hotbarRows = [UIStackView(), UIStackView()]
+    private let topButtons = UIStackView()
+    /// Status and town, and in a narrow window the quest under them.
+    private let notes = UIStackView()
+    private var minimapWanted = true
+    private var fitted: (CGRect, TouchControlSize)?
+    private var smallTexts = false
+    /// Sizes that follow the window; fitWindow() sets them.
+    private lazy var joystickSide = joystick.widthAnchor.constraint(equalToConstant: 160)
+    private lazy var jumpWidth = jumpButton.widthAnchor.constraint(equalToConstant: 104)
+    private lazy var jumpHeight = jumpButton.heightAnchor.constraint(equalToConstant: 92)
+    private lazy var downWidth = downButton.widthAnchor.constraint(equalToConstant: 86)
+    private lazy var downHeight = downButton.heightAnchor.constraint(equalToConstant: 76)
+    private lazy var hotbarWidth = hotbar.widthAnchor.constraint(equalToConstant: 510)
+    private lazy var hotbarHeight = hotbar.heightAnchor.constraint(equalToConstant: 66)
+    private lazy var minimapSide = minimap.widthAnchor.constraint(equalToConstant: 150)
+    private lazy var topButtonsWidth = topButtons.widthAnchor.constraint(equalToConstant: 284)
+    private lazy var notesWidth = notes.widthAnchor.constraint(equalToConstant: 330)
+    private lazy var joystickAtBottom = joystick.bottomAnchor.constraint(
+        equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -22)
+    private lazy var joystickOnHotbar = joystick.bottomAnchor.constraint(equalTo: hotbar.topAnchor, constant: -12)
+    private lazy var notesAtTop = notes.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10)
+    private lazy var notesUnderButtons = notes.topAnchor.constraint(equalTo: topButtons.bottomAnchor, constant: 8)
+    private lazy var questInMiddle = [
+        questLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+        questLabel.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10),
+        questLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 390),
+    ]
 
-    private let inventoryPanel = UIView()
+    let inventoryPanel = UIView()
+    private let inventoryGrid = SlotGrid()
+    private lazy var inventoryGridHeight = inventoryGrid.heightAnchor.constraint(equalToConstant: 0)
     private var inventoryButtons: [UIButton] = []
     private var craftButtons: [UIButton] = []
     private let craftTitleLabel = HUDView.makeLabel(size: 14, alignment: .left)
     private var inventoryVisible = false
 
-    private let chestPanel = UIView()
+    let chestPanel = UIView()
+    private let chestGrid = SlotGrid()
+    private lazy var chestGridHeight = chestGrid.heightAnchor.constraint(equalToConstant: 0)
     private var chestButtons: [UIButton] = []
 
     private var playerX: Float = 0
@@ -117,14 +142,13 @@ final class HUDView: UIView {
             let compass = compassName(self.playerFacing)
             let phase = self.timePhase(self.timeOfDay)
             self.statusLabel.text =
-                "♥ \(heart)/20   ◆ \(hunger)/20   \(mode)\n"
+                "♥\u{A0}\(heart)/20   ◆\u{A0}\(hunger)/20   \(mode)\n"
                 + "\(biome.isEmpty ? "Unknown biome" : biome) · \(phase)   "
                 + "\(Int(self.playerX.rounded())), \(Int(self.playerY.rounded())), "
                 + "\(Int(self.playerZ.rounded())) \(compass)"
-            self.questLabel.text = questTitle.isEmpty
-                ? ""
-                : "\(questTitle)\n\(questObjective)"
-            self.targetLabel.text = lookName
+            let quest = self.smallTexts ? questObjective : "\(questTitle)\n\(questObjective)"
+            Self.say(questTitle.isEmpty ? "" : quest, in: self.questLabel)
+            Self.say(lookName, in: self.targetLabel)
             self.inventoryVisible = state.inventory_open != 0
             self.inventoryPanel.isHidden = !self.inventoryVisible
             self.inventoryButton.configuration?.title = self.inventoryVisible ? "CLOSE" : "PACK"
@@ -170,7 +194,7 @@ final class HUDView: UIView {
 
     func setVillage(_ village: bf_village_view?) {
         guard var village, village.present != 0 else {
-            onMain { [weak self] in self?.villageLabel.text = "" }
+            onMain { [weak self] in self.map { Self.say("", in: $0.villageLabel) } }
             return
         }
         let wanted = cString(from: &village.want)
@@ -182,7 +206,7 @@ final class HUDView: UIView {
         } else {
             text = "Town tier \(village.tier) · needs \(wanted.isEmpty ? "help" : wanted)"
         }
-        onMain { [weak self] in self?.villageLabel.text = text }
+        onMain { [weak self] in self.map { Self.say(text, in: $0.villageLabel) } }
     }
 
     func resetTouchControls() {
@@ -197,25 +221,92 @@ final class HUDView: UIView {
         inventoryTapped()
     }
 
-    func setTouchControlSize(_ size: TouchControlSize, animated: Bool = true) {
+    func setTouchControlSize(_ size: TouchControlSize) {
         touchControlSize = size
         size.save()
-        let apply = {
-            let scale = size.scale
-            self.joystickWidth.constant = 160 * scale
-            self.joystickHeight.constant = 160 * scale
-            self.jumpWidth.constant = 104 * scale
-            self.jumpHeight.constant = 92 * scale
-            self.downWidth.constant = 86 * scale
-            self.downHeight.constant = 76 * scale
-            self.hotbarHeight.constant = 66 * scale
+        UIView.animate(withDuration: 0.2) {
+            self.fitWindow()
             self.layoutIfNeeded()
         }
-        if animated {
-            UIView.animate(withDuration: 0.2, animations: apply)
-        } else {
-            apply()
+    }
+
+    override func layoutSubviews() {
+        fitWindow()
+        super.layoutSubviews()
+    }
+
+    /// Fit everything to the window. It can be any size from a third of an 11 inch iPad to a
+    /// whole 13 inch, and it can change during play.
+    private func fitWindow() {
+        let safe = safeAreaLayoutGuide.layoutFrame
+        guard safe.width > 0, fitted.map({ $0 != (safe, touchControlSize) }) ?? true else { return }
+        fitted = (safe, touchControlSize)
+        let width = safe.width, height = safe.height
+
+        // Below: the hotbar, in two rows when nine slots in one would be too small to tap.
+        let bar = min(510, width - 24)
+        let twoRows = bar < 9 * 44 + 8 * 5
+        // The stick, the down button and the jump button share a row, so they shrink together.
+        let scale = min(touchControlSize.scale, (width - 60) / 350, max(0.55, (height - 260) / 240))
+        for (index, button) in hotbarButtons.enumerated() {
+            let row = hotbarRows[twoRows && index >= 5 ? 1 : 0]
+            if button.superview !== row { row.addArrangedSubview(button) }
         }
+        if !twoRows { hotbarButtons.forEach { hotbarRows[0].addArrangedSubview($0) } }
+        hotbarRows[1].isHidden = !twoRows
+        hotbarWidth.constant = bar
+        hotbarHeight.constant = twoRows ? 101 : max(48, 66 * scale)
+        joystickSide.constant = 160 * scale
+        jumpWidth.constant = 104 * scale
+        jumpHeight.constant = 92 * scale
+        downWidth.constant = 86 * scale
+        downHeight.constant = 76 * scale
+        // The stick goes above the hotbar when it does not fit beside it.
+        let beside = (width - bar) / 2 >= 24 + 160 * scale + 12
+        joystickOnHotbar.isActive = false
+        joystickAtBottom.isActive = false
+        (beside ? joystickAtBottom : joystickOnHotbar).isActive = true
+
+        // Above: one line when it all fits, or else the texts under the buttons.
+        let wide = width >= 1100
+        let map: CGFloat = width >= 560 && height >= 560 ? 150 : 100
+        let mapFits = width >= 340 && height >= 420
+        minimapSide.constant = map
+        minimap.isHidden = !minimapWanted || !mapFits
+        topButtonsWidth.constant = min(284, width - 20)
+        notesWidth.constant = min(330, wide ? 330 : width - 24 - (mapFits ? map + 10 : 0))
+        notesAtTop.isActive = false
+        notesUnderButtons.isActive = false
+        (wide ? notesAtTop : notesUnderButtons).isActive = true
+        // In the smallest windows the texts shrink a little, and the name of the quest and of
+        // what you look at make way for the controls.
+        let small = height < 560 && !wide
+        smallTexts = small
+        notes.spacing = small ? 3 : 6
+        notesUnderButtons.constant = small ? 4 : 8
+        for (label, room) in [(statusLabel, notesWidth.constant), (villageLabel, notesWidth.constant),
+                              (questLabel, wide ? 390 : notesWidth.constant)] {
+            label.font = .boldSystemFont(ofSize: small ? 12 : label === villageLabel ? 14 : 15)
+            label.preferredMaxLayoutWidth = room - 20
+        }
+        targetLabel.alpha = small && width < 560 ? 0 : 1
+        if wide {
+            if questLabel.superview !== self { insertSubview(questLabel, aboveSubview: notes) }
+            NSLayoutConstraint.activate(questInMiddle)
+        } else {
+            NSLayoutConstraint.deactivate(questInMiddle)
+            notes.addArrangedSubview(questLabel)
+        }
+
+        // The panels: as big as they like, or as the window allows, and then they scroll.
+        let inside = min(680, width - 16) - 36
+        inventoryGridHeight.constant = inventoryGrid.height(forWidth: inside)
+        chestGridHeight.constant = chestGrid.height(forWidth: inside)
+    }
+
+    private static func say(_ text: String, in label: UILabel) {
+        label.text = text
+        label.isHidden = text.isEmpty
     }
 
     func setMapRenderer(_ renderer: Renderer) {
@@ -226,7 +317,9 @@ final class HUDView: UIView {
 
     func setMinimapVisible(_ visible: Bool) {
         UserDefaults.standard.set(visible, forKey: "minimap")
-        minimap.isHidden = !visible
+        minimapWanted = visible
+        fitted = nil
+        setNeedsLayout()
     }
 
     private func buildControls() {
@@ -256,8 +349,19 @@ final class HUDView: UIView {
             label.layer.cornerRadius = 10
             label.clipsToBounds = true
             label.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(label)
+            label.isHidden = true
         }
+
+        statusLabel.isHidden = false
+        addSubview(targetLabel)
+        notes.axis = .vertical
+        notes.alignment = .leading
+        notes.spacing = 6
+        notes.isUserInteractionEnabled = false
+        notes.translatesAutoresizingMaskIntoConstraints = false
+        notes.addArrangedSubview(statusLabel)
+        notes.addArrangedSubview(villageLabel)
+        addSubview(notes)
 
         crosshair.text = "+"
         crosshair.textAlignment = .center
@@ -283,22 +387,24 @@ final class HUDView: UIView {
         downButton.onHoldChanged = { [weak self] held in self?.input?.setDescending(held) }
         addSubview(downButton)
 
-        pauseButton.translatesAutoresizingMaskIntoConstraints = false
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
-        addSubview(pauseButton)
-        inventoryButton.translatesAutoresizingMaskIntoConstraints = false
         inventoryButton.addTarget(self, action: #selector(inventoryTapped), for: .touchUpInside)
-        addSubview(inventoryButton)
-        modeButton.translatesAutoresizingMaskIntoConstraints = false
         modeButton.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
-        addSubview(modeButton)
-        mapButton.translatesAutoresizingMaskIntoConstraints = false
         mapButton.addTarget(self, action: #selector(mapTapped), for: .touchUpInside)
-        addSubview(mapButton)
+        topButtons.spacing = 8
+        topButtons.distribution = .fillProportionally
+        topButtons.translatesAutoresizingMaskIntoConstraints = false
+        [mapButton, modeButton, inventoryButton, pauseButton].forEach(topButtons.addArrangedSubview)
+        addSubview(topButtons)
 
-        hotbar.axis = .horizontal
+        hotbar.axis = .vertical
         hotbar.spacing = 5
         hotbar.distribution = .fillEqually
+        for row in hotbarRows {
+            row.spacing = 5
+            row.distribution = .fillEqually
+            hotbar.addArrangedSubview(row)
+        }
         hotbar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hotbar)
         for index in 0..<Int(BF_HOTBAR_SLOTS) {
@@ -318,17 +424,8 @@ final class HUDView: UIView {
             button.layer.cornerRadius = 9
             button.layer.borderWidth = 2
             button.addTarget(self, action: #selector(hotbarTapped(_:)), for: .touchUpInside)
-            hotbar.addArrangedSubview(button)
             hotbarButtons.append(button)
         }
-
-        joystickWidth = joystick.widthAnchor.constraint(equalToConstant: 160)
-        joystickHeight = joystick.heightAnchor.constraint(equalToConstant: 160)
-        jumpWidth = jumpButton.widthAnchor.constraint(equalToConstant: 104)
-        jumpHeight = jumpButton.heightAnchor.constraint(equalToConstant: 92)
-        downWidth = downButton.widthAnchor.constraint(equalToConstant: 86)
-        downHeight = downButton.heightAnchor.constraint(equalToConstant: 76)
-        hotbarHeight = hotbar.heightAnchor.constraint(equalToConstant: 66)
 
         let safe = safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -337,39 +434,22 @@ final class HUDView: UIView {
             lookPad.topAnchor.constraint(equalTo: topAnchor),
             lookPad.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            statusLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            statusLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            statusLabel.widthAnchor.constraint(equalToConstant: 330),
+            // Clear of the window's own buttons, which iPadOS puts in the top left corner.
+            notes.leadingAnchor.constraint(equalTo: clearOfWindowButtons.leadingAnchor, constant: 12),
+            notesWidth,
+            statusLabel.widthAnchor.constraint(equalTo: notes.widthAnchor),
             statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
+            villageLabel.widthAnchor.constraint(lessThanOrEqualTo: notes.widthAnchor),
 
-            questLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            questLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            questLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 390),
-            villageLabel.leadingAnchor.constraint(equalTo: statusLabel.leadingAnchor),
-            villageLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 6),
-            villageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 330),
-
-            pauseButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            pauseButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            pauseButton.widthAnchor.constraint(equalToConstant: 54),
-            pauseButton.heightAnchor.constraint(equalToConstant: 44),
-            inventoryButton.trailingAnchor.constraint(equalTo: pauseButton.leadingAnchor, constant: -8),
-            inventoryButton.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
-            inventoryButton.widthAnchor.constraint(equalToConstant: 72),
-            inventoryButton.heightAnchor.constraint(equalToConstant: 44),
-            modeButton.trailingAnchor.constraint(equalTo: inventoryButton.leadingAnchor, constant: -8),
-            modeButton.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
-            modeButton.widthAnchor.constraint(equalToConstant: 70),
-            modeButton.heightAnchor.constraint(equalToConstant: 44),
-            mapButton.trailingAnchor.constraint(equalTo: modeButton.leadingAnchor, constant: -8),
-            mapButton.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
-            mapButton.widthAnchor.constraint(equalToConstant: 64),
-            mapButton.heightAnchor.constraint(equalToConstant: 44),
+            topButtons.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
+            topButtons.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            topButtons.heightAnchor.constraint(equalToConstant: 44),
+            topButtonsWidth,
 
             minimap.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
-            minimap.topAnchor.constraint(equalTo: pauseButton.bottomAnchor, constant: 12),
-            minimap.widthAnchor.constraint(equalToConstant: 150),
-            minimap.heightAnchor.constraint(equalToConstant: 150),
+            minimap.topAnchor.constraint(equalTo: topButtons.bottomAnchor, constant: 12),
+            minimapSide,
+            minimap.heightAnchor.constraint(equalTo: minimap.widthAnchor),
 
             crosshair.centerXAnchor.constraint(equalTo: centerXAnchor),
             crosshair.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -378,11 +458,11 @@ final class HUDView: UIView {
             targetLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             targetLabel.topAnchor.constraint(equalTo: crosshair.bottomAnchor, constant: 10),
             targetLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 260),
+            targetLabel.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
 
             joystick.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
-            joystick.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -22),
-            joystickWidth,
-            joystickHeight,
+            joystickSide,
+            joystick.heightAnchor.constraint(equalTo: joystick.widthAnchor),
 
             jumpButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -26),
             jumpButton.bottomAnchor.constraint(equalTo: hotbar.topAnchor, constant: -16),
@@ -395,10 +475,9 @@ final class HUDView: UIView {
 
             hotbar.centerXAnchor.constraint(equalTo: centerXAnchor),
             hotbar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
-            hotbar.widthAnchor.constraint(equalToConstant: 510),
+            hotbarWidth,
             hotbarHeight,
         ])
-        setTouchControlSize(touchControlSize, animated: false)
     }
 
     private func buildInventoryPanel() {
@@ -416,26 +495,14 @@ final class HUDView: UIView {
         close.addTarget(self, action: #selector(inventoryTapped), for: .touchUpInside)
         inventoryPanel.addSubview(close)
 
-        let grid = UIStackView()
-        grid.axis = .vertical
-        grid.spacing = 5
-        grid.distribution = .fillEqually
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        inventoryPanel.addSubview(grid)
-        for row in 0..<4 {
-            let line = UIStackView()
-            line.axis = .horizontal
-            line.spacing = 5
-            line.distribution = .fillEqually
-            grid.addArrangedSubview(line)
-            for column in 0..<9 {
-                let index = row * 9 + column
-                let button = inventorySlotButton(tag: index)
-                button.addTarget(self, action: #selector(inventorySlotTapped(_:)), for: .touchUpInside)
-                line.addArrangedSubview(button)
-                inventoryButtons.append(button)
-            }
+        inventoryGrid.translatesAutoresizingMaskIntoConstraints = false
+        inventoryPanel.addSubview(inventoryGrid)
+        for index in 0..<Int(BF_INVENTORY_SLOTS) {
+            let button = inventorySlotButton(tag: index)
+            button.addTarget(self, action: #selector(inventorySlotTapped(_:)), for: .touchUpInside)
+            inventoryButtons.append(button)
         }
+        inventoryGrid.slots = inventoryButtons
 
         craftTitleLabel.text = "Craft now"
         craftTitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -461,31 +528,31 @@ final class HUDView: UIView {
 
         NSLayoutConstraint.activate([
             inventoryPanel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            inventoryPanel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            inventoryPanel.widthAnchor.constraint(equalToConstant: 680),
-            inventoryPanel.heightAnchor.constraint(equalToConstant: 420),
+            inventoryPanel.centerYAnchor.constraint(equalTo: safeAreaLayoutGuide.centerYAnchor),
             title.topAnchor.constraint(equalTo: inventoryPanel.topAnchor, constant: 14),
             title.centerXAnchor.constraint(equalTo: inventoryPanel.centerXAnchor),
             close.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -14),
             close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 76),
             close.heightAnchor.constraint(equalToConstant: 40),
-            grid.leadingAnchor.constraint(equalTo: inventoryPanel.leadingAnchor, constant: 18),
-            grid.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -18),
-            grid.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
-            grid.heightAnchor.constraint(equalToConstant: 248),
-            craftTitleLabel.leadingAnchor.constraint(equalTo: grid.leadingAnchor),
-            craftTitleLabel.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 9),
-            craftScroll.leadingAnchor.constraint(equalTo: grid.leadingAnchor),
-            craftScroll.trailingAnchor.constraint(equalTo: grid.trailingAnchor),
+            inventoryGrid.leadingAnchor.constraint(equalTo: inventoryPanel.leadingAnchor, constant: 18),
+            inventoryGrid.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -18),
+            inventoryGrid.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            craftTitleLabel.leadingAnchor.constraint(equalTo: inventoryGrid.leadingAnchor),
+            craftTitleLabel.trailingAnchor.constraint(equalTo: inventoryGrid.trailingAnchor),
+            craftTitleLabel.topAnchor.constraint(equalTo: inventoryGrid.bottomAnchor, constant: 9),
+            craftScroll.leadingAnchor.constraint(equalTo: inventoryGrid.leadingAnchor),
+            craftScroll.trailingAnchor.constraint(equalTo: inventoryGrid.trailingAnchor),
             craftScroll.topAnchor.constraint(equalTo: craftTitleLabel.bottomAnchor, constant: 4),
             craftScroll.heightAnchor.constraint(equalToConstant: 68),
+            craftScroll.bottomAnchor.constraint(equalTo: inventoryPanel.bottomAnchor, constant: -16),
             craftRow.leadingAnchor.constraint(equalTo: craftScroll.contentLayoutGuide.leadingAnchor),
             craftRow.trailingAnchor.constraint(equalTo: craftScroll.contentLayoutGuide.trailingAnchor),
             craftRow.topAnchor.constraint(equalTo: craftScroll.contentLayoutGuide.topAnchor),
             craftRow.bottomAnchor.constraint(equalTo: craftScroll.contentLayoutGuide.bottomAnchor),
             craftRow.heightAnchor.constraint(equalTo: craftScroll.frameLayoutGuide.heightAnchor),
         ])
+        fitPanel(inventoryPanel, gridHeight: inventoryGridHeight)
     }
 
     private func buildChestPanel() {
@@ -497,18 +564,14 @@ final class HUDView: UIView {
         title.text = "Loot Barrel"
         title.translatesAutoresizingMaskIntoConstraints = false
         chestPanel.addSubview(title)
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.spacing = 6
-        row.distribution = .fillEqually
-        row.translatesAutoresizingMaskIntoConstraints = false
-        chestPanel.addSubview(row)
+        chestGrid.translatesAutoresizingMaskIntoConstraints = false
+        chestPanel.addSubview(chestGrid)
         for index in 0..<Int(BF_CHEST_SLOTS) {
             let button = inventorySlotButton(tag: index)
             button.addTarget(self, action: #selector(chestSlotTapped(_:)), for: .touchUpInside)
-            row.addArrangedSubview(button)
             chestButtons.append(button)
         }
+        chestGrid.slots = chestButtons
         let close = HUDView.makeTopButton(title: "DONE")
         close.translatesAutoresizingMaskIntoConstraints = false
         close.addTarget(self, action: #selector(chestCloseTapped), for: .touchUpInside)
@@ -516,19 +579,31 @@ final class HUDView: UIView {
 
         NSLayoutConstraint.activate([
             chestPanel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            chestPanel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            chestPanel.widthAnchor.constraint(equalToConstant: 680),
-            chestPanel.heightAnchor.constraint(equalToConstant: 190),
+            chestPanel.centerYAnchor.constraint(equalTo: safeAreaLayoutGuide.centerYAnchor),
             title.topAnchor.constraint(equalTo: chestPanel.topAnchor, constant: 16),
             title.centerXAnchor.constraint(equalTo: chestPanel.centerXAnchor),
-            row.leadingAnchor.constraint(equalTo: chestPanel.leadingAnchor, constant: 18),
-            row.trailingAnchor.constraint(equalTo: chestPanel.trailingAnchor, constant: -18),
-            row.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 14),
-            row.heightAnchor.constraint(equalToConstant: 68),
+            chestGrid.leadingAnchor.constraint(equalTo: chestPanel.leadingAnchor, constant: 18),
+            chestGrid.trailingAnchor.constraint(equalTo: chestPanel.trailingAnchor, constant: -18),
+            chestGrid.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 14),
             close.centerXAnchor.constraint(equalTo: chestPanel.centerXAnchor),
-            close.topAnchor.constraint(equalTo: row.bottomAnchor, constant: 10),
+            close.topAnchor.constraint(equalTo: chestGrid.bottomAnchor, constant: 10),
             close.widthAnchor.constraint(equalToConstant: 100),
             close.heightAnchor.constraint(equalToConstant: 40),
+            close.bottomAnchor.constraint(equalTo: chestPanel.bottomAnchor, constant: -16),
+        ])
+        fitPanel(chestPanel, gridHeight: chestGridHeight)
+    }
+
+    /// As wide as 680 points and as high as its slots ask for, but never past the window.
+    private func fitPanel(_ panel: UIView, gridHeight: NSLayoutConstraint) {
+        let width = panel.widthAnchor.constraint(equalToConstant: 680)
+        width.priority = .defaultHigh
+        gridHeight.priority = .init(700)   // the slots scroll before a text is squashed
+        let safe = safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            width, gridHeight,
+            panel.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -16),
+            panel.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -16),
         ])
     }
 
@@ -583,6 +658,7 @@ final class HUDView: UIView {
         var config = UIButton.Configuration.filled()
         config.baseForegroundColor = .white
         config.baseBackgroundColor = UIColor(white: 0.16, alpha: 0.9)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
         config.cornerStyle = .medium
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
@@ -683,6 +759,8 @@ final class HUDView: UIView {
         var config = UIButton.Configuration.filled()
         config.title = title
         config.baseBackgroundColor = UIColor(white: 0.08, alpha: 0.82)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
+        config.titleLineBreakMode = .byClipping
         config.baseForegroundColor = .white
         config.cornerStyle = .capsule
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
@@ -694,6 +772,45 @@ final class HUDView: UIView {
         button.layer.borderWidth = 2
         button.layer.borderColor = UIColor.white.withAlphaComponent(0.55).cgColor
         return button
+    }
+}
+
+extension UIView {
+    /// The safe area, less the corner where iPadOS 26 and later put a window's own buttons.
+    var clearOfWindowButtons: UILayoutGuide {
+        if #available(iOS 26, *) { return layoutGuide(for: .safeArea(cornerAdaptation: .horizontal)) }
+        return safeAreaLayoutGuide
+    }
+}
+
+/// Item slots in as many columns as fit at a size a finger can hit. Scrolls when there is
+/// no room for every row.
+private final class SlotGrid: UIScrollView {
+    var slots: [UIButton] = [] {
+        didSet { slots.forEach(addSubview) }
+    }
+    private let gap: CGFloat = 5, slotHeight: CGFloat = 58, narrowest: CGFloat = 50
+
+    /// Nine across like the hotbar, or six or four, which still fill whole rows of the backpack.
+    private func columns(_ width: CGFloat) -> Int {
+        [9, 6].first { CGFloat($0) * (narrowest + gap) - gap <= width } ?? 4
+    }
+
+    func height(forWidth width: CGFloat) -> CGFloat {
+        let across = columns(width)
+        return CGFloat((slots.count + across - 1) / across) * (slotHeight + gap) - gap
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let across = columns(bounds.width)
+        let side = (bounds.width - CGFloat(across - 1) * gap) / CGFloat(across)
+        for (index, slot) in slots.enumerated() {
+            slot.frame = CGRect(x: CGFloat(index % across) * (side + gap),
+                                y: CGFloat(index / across) * (slotHeight + gap),
+                                width: side, height: slotHeight)
+        }
+        contentSize = CGSize(width: bounds.width, height: height(forWidth: bounds.width))
     }
 }
 
@@ -764,6 +881,7 @@ final class IPadMinimapView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        contentMode = .redraw
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -922,6 +1040,7 @@ final class IPadWorldMapView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        contentMode = .redraw
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }

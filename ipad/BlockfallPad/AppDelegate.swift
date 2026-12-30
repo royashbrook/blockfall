@@ -24,6 +24,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        // Every screen works down to this, less than a third of an 11 inch iPad.
+        windowScene.sizeRestrictions?.minimumSize = CGSize(width: 320, height: 480)
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = BlockfallRootViewController()
         window.makeKeyAndVisible()
@@ -55,15 +57,12 @@ final class BlockfallRootViewController: UIViewController {
     private(set) var currentGame: GameViewController?
     private var currentChild: UIViewController?
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
-    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         showWorldMenu()
     }
 
-    private func showWorldMenu() {
+    func showWorldMenu() {
         currentGame = nil
         let menu = WorldMenuViewController()
         menu.onPlay = { [weak self] saveDir, fresh, seed in
@@ -72,7 +71,7 @@ final class BlockfallRootViewController: UIViewController {
         replaceChild(with: menu)
     }
 
-    private func showGame(saveDir: URL, fresh: Bool, seed: UInt64) {
+    func showGame(saveDir: URL, fresh: Bool, seed: UInt64) {
         let game = GameViewController(saveDir: saveDir, freshWorld: fresh, worldSeed: seed)
         game.onExitToWorlds = { [weak self] in self?.showWorldMenu() }
         currentGame = game
@@ -107,8 +106,6 @@ final class WorldMenuViewController: UIViewController {
 
     private let worldsStack = UIStackView()
     private let emptyLabel = UILabel()
-
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -161,13 +158,16 @@ final class WorldMenuViewController: UIViewController {
         view.addSubview(scroll)
 
         let safe = view.safeAreaLayoutGuide
+        let width = scroll.widthAnchor.constraint(equalToConstant: 760)
+        width.priority = .defaultHigh
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: safe.topAnchor, constant: 20),
-            header.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            header.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 20),
             scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
-            scroll.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            scroll.widthAnchor.constraint(equalToConstant: 760),
+            scroll.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            width,
+            scroll.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
             worldsStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             worldsStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             worldsStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
@@ -202,6 +202,7 @@ final class WorldMenuViewController: UIViewController {
         name.text = world.name
         name.textColor = .white
         name.font = .systemFont(ofSize: 21, weight: .bold)
+        name.numberOfLines = 2
         name.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let play = makeButton("Play", color: .systemGreen)
@@ -210,16 +211,20 @@ final class WorldMenuViewController: UIViewController {
         restart.addAction(UIAction { [weak self] _ in self?.confirmRestart(world) }, for: .touchUpInside)
         let delete = makeButton("Delete", color: .systemRed)
         delete.addAction(UIAction { [weak self] _ in self?.confirmDelete(world) }, for: .touchUpInside)
-        [play, restart, delete].forEach { $0.widthAnchor.constraint(equalToConstant: 112).isActive = true }
+        [play, restart, delete].forEach {
+            let width = $0.widthAnchor.constraint(equalToConstant: 112)
+            width.priority = .init(600)   // the list goes first
+            width.isActive = true
+            $0.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        }
+        let buttons = UIStackView(arrangedSubviews: [play, restart, delete])
+        buttons.spacing = 10
+        buttons.distribution = .fillEqually
 
-        let row = UIStackView(arrangedSubviews: [name, play, restart, delete])
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 10
+        let row = FittingRow([name, buttons], widthForOneLine: 560, spacing: 10)
         row.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(row)
         NSLayoutConstraint.activate([
-            card.heightAnchor.constraint(equalToConstant: 72),
             row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
             row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
             row.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
@@ -309,6 +314,8 @@ final class WorldMenuViewController: UIViewController {
         config.baseBackgroundColor = color
         config.baseForegroundColor = .white
         config.cornerStyle = .large
+        config.contentInsets.leading = 6
+        config.contentInsets.trailing = 6
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
             outgoing.font = .systemFont(ofSize: 17, weight: .bold)
@@ -318,7 +325,7 @@ final class WorldMenuViewController: UIViewController {
         return button
     }
 
-    private static func worldsDirectory() throws -> URL {
+    static func worldsDirectory() throws -> URL {
         let base = try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,

@@ -16,6 +16,14 @@ This creates and validates unsigned arm64 apps for both Apple Silicon iPad
 Simulator and a generic iPadOS device. It does not need access to anyone's
 signing account.
 
+The debug build can check its own screens at every window size, on a simulator
+that the script makes and deletes. It makes no sound:
+
+```bash
+./ci/build-ipad.sh Debug
+./ci/check-ipad.sh
+```
+
 ## Simulator cleanup
 
 Always shut down the simulated device and quit Simulator immediately after
@@ -63,8 +71,9 @@ way to start device testing; it is not a public App Store/TestFlight build.
 Use a fresh iPad World and check each item:
 
 1. **Launch/render:** the loading card disappears into a playable world; no
-   black frame, missing content, or clipped controls appears in either
-   landscape orientation.
+   black frame, missing content, or clipped controls appears in any
+   orientation, or in a window of half or a third of the screen. Resize the
+   window while you play.
 2. **Touch:** walk, turn, sprint, jump, mine a block, place/use a block, and
    change hotbar slots. Verify that a quick world tap uses but does not mine,
    a hold mines continuously and stops immediately on release, and a look drag

@@ -12,11 +12,17 @@ enum PadChecks {
 
     private static var failures = 0
     private static var section = ""
+    private static var refill: () -> Void = {}
 
     static func start(in window: UIWindow) {
-        guard arguments.contains("--padcheck") else { return }
+        guard active else { return }
         Task {
+            if let i = arguments.firstIndex(of: "--padshow") {
+                await show(arguments[i + 1], size: arguments[i + 2], in: window)
+                return
+            }
             maps()
+            await layouts(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
         }
@@ -75,6 +81,203 @@ enum PadChecks {
         // A place is a red dot, beside whatever sign is drawn on it.
         let dot = colour(home, side: home > 60 ? 10 : 2)
         check(dot.r > 200 && dot.g < 120, "\(what): a home to the \(name) must be drawn to the \(name), found \(dot)")
+    }
+
+    // ---- layouts -----------------------------------------------------------
+
+    /// Whole, half and a third of the smallest and the largest iPad we support, an 11 inch and
+    /// a 13 inch with an M chip, across and down, and the smallest window the app allows.
+    private static let sizes: [CGSize] = [
+        (1180, 820), (820, 1180), (590, 820), (393, 820), (410, 1180), (820, 590), (1180, 500),
+        (1376, 1032), (1032, 1376), (688, 1032), (458, 1032), (516, 1376), (344, 1376), (1032, 688), (320, 480),
+    ].map { CGSize(width: $0.0, height: $0.1) }
+
+    private static let screens = ["worlds", "play", "pack", "barrel", "pause", "settings", "map"]
+
+    private static func layouts(in window: UIWindow) async {
+        for touch in [TouchControlSize.large, .extraLarge, .compact] {
+            for screen in touch == .large ? screens : ["play"] {
+                begin("\(screen), \(touch.title) controls")
+                guard let views = await open(screen, touch, in: window) else { check(false, "it did not open"); continue }
+                // One size after the other without closing it: the window changing during play.
+                for size in sizes {
+                    window.frame = CGRect(origin: .zero, size: size)
+                    window.layoutIfNeeded()
+                    if screen == "play" { refill() }   // the next frame of the game does this
+                    await pause(0.05)
+                    window.layoutIfNeeded()
+                    for problem in problems(in: views(), window: window) {
+                        check(false, "\(Int(size.width))x\(Int(size.height)): \(problem)")
+                    }
+                    picture(of: window, "\(screen)-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
+                }
+                (window.rootViewController as? BlockfallRootViewController)?.presentedViewController?.dismiss(animated: false)
+                await pause(0.1)
+            }
+        }
+    }
+
+    /// Hold one screen at one size, for a picture from outside: --padshow play 590x820
+    private static func show(_ screen: String, size: String, in window: UIWindow) async {
+        _ = await open(screen, .large, in: window)
+        let parts = size.split(separator: "x").compactMap { Double($0) }
+        if parts.count == 2 { window.frame = CGRect(x: 0, y: 0, width: parts[0], height: parts[1]) }
+        await pause(1)
+        print("PADCHECK shown \(screen) at \(window.bounds.size)")
+    }
+
+    private static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+    /// Bring up a screen filled with long texts, and say which views on it to check.
+    private static func open(_ screen: String, _ touch: TouchControlSize, in window: UIWindow) async -> (() -> [UIView])? {
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { return nil }
+        for name in ["Castle", "The very long bridge to the snowy mountains", "World 3"] {
+            try? FileManager.default.createDirectory(at: worlds.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        if screen == "worlds" {
+            root.showWorldMenu()
+            return { [root.view] }
+        }
+        if root.currentGame == nil {
+            root.showGame(saveDir: worlds.appendingPathComponent("Castle"), fresh: true, seed: 24)
+        }
+        guard let game = root.currentGame, let renderer = game.renderer else { return nil }
+        game.setPaused(false)
+        game.gameView.isPaused = false
+        for _ in 0..<400 where !renderer.isWorldReady { await pause(0.1) }
+        await pause(0.4)
+        game.gameView.isPaused = true   // the last frame stays, and nothing overwrites the texts below
+        game.hud.setTouchControlSize(touch)
+        game.hud.setChestClosed()
+        var state = bf_hud_state()
+        state.health = 20; state.hunger = 18
+        state.inventory_open = screen == "pack" ? 1 : 0
+        state.craftable_count = 6
+        fill(&state.quest_title, "Light the way home")
+        fill(&state.quest_objective, "Place eight torches near the village before night (3 of 8)")
+        fill(&state.look_name, "Pip the Woodcutter")
+        fill(&state.biome_name, "Snowy Mountains")
+        let items: [UInt16] = [3, 24, 13, 73, 0, 22, 4, 0, 19]
+        withUnsafeMutableBytes(of: &state.hotbar) { put(items, $0) }
+        withUnsafeMutableBytes(of: &state.inventory) { put(items + items.reversed() + items + items, $0) }
+        withUnsafeMutableBytes(of: &state.craftable) { put([13, 22, 24, 73, 74, 75], $0) }
+        game.hud.setPlayerInfo(x: 32428, y: 104, z: 31788, facing: .pi / 4)
+        refill = { [weak hud = game.hud] in hud?.update(from: state) }
+        refill()
+        var village = bf_village_view()
+        village.present = 1; village.tier = 2
+        fill(&village.want, "iron")
+        game.hud.setVillage(village)
+
+        switch screen {
+        case "play": return { [game.hud] }
+        case "pack": return { [game.hud.inventoryPanel] }
+        case "barrel":
+            var barrel = bf_chest_view()
+            withUnsafeMutableBytes(of: &barrel.slots) { put(items, $0) }
+            game.hud.setChestOpen(pos: bf_ivec3(), view: barrel)
+            return { [game.hud.chestPanel] }
+        case "pause":
+            game.setPaused(true)
+            game.pauseOverlay.showStatus("Looking for a nearby Blockfall game…")
+            return { [game.pauseOverlay] }
+        case "settings":
+            game.showGraphicsSettings()
+        default:
+            game.showWorldMap()
+        }
+        await pause(1)   // it slides in
+        return { [game.presentedViewController?.view].compactMap { $0 } }
+    }
+
+    private static func fill<T>(_ field: inout T, _ text: String) {
+        withUnsafeMutableBytes(of: &field) { raw in
+            for (i, byte) in text.utf8.prefix(raw.count - 1).enumerated() { raw[i] = byte }
+        }
+    }
+
+    private static func put(_ items: [UInt16], _ raw: UnsafeMutableRawBufferPointer) {
+        let slots = raw.bindMemory(to: bf_hud_slot.self)
+        for (i, item) in items.enumerated() {
+            slots[i] = bf_hud_slot(item: item, count: item == 0 ? 0 : 64, durability: 0xFFFF, _pad: 0)
+        }
+    }
+
+    private struct Piece { let name: String; let frame: CGRect; let scroll: UIScrollView? }
+
+    /// Everything a player reads or touches must be in the window, clear of the rest, whole,
+    /// and big enough for a finger.
+    private static func problems(in roots: [UIView], window: UIWindow) -> [String] {
+        var pieces: [Piece] = [], found: [String] = []
+        let room = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: -0.5, dy: -0.5)
+
+        func walk(_ v: UIView, _ scroll: UIScrollView?) {
+            guard !v.isHidden, v.alpha > 0.01 else { return }
+            let frame = v.convert(v.bounds, to: window)
+            if let s = v as? UIScrollView {
+                if !room.contains(frame) { found.append("a list is not all in the window, \(frame)") }
+                if frame.height < 56 { found.append("a list has no room, \(frame)") }
+                s.subviews.forEach { walk($0, s) }
+                return
+            }
+            var name: String?
+            if let label = v as? UILabel, let text = label.text, !text.isEmpty, text != "+" {
+                name = "\"\(text.prefix(24).replacingOccurrences(of: "\n", with: " "))\""
+                let needs = label.sizeThatFits(CGSize(width: label.bounds.width + 1, height: 10_000))
+                if needs.height > label.bounds.height + 1 || needs.width > label.bounds.width + 1, !label.adjustsFontSizeToFitWidth {
+                    found.append("\(name!) is cut off, it needs \(needs) and has \(label.bounds.size)")
+                }
+            } else if let button = v as? UIButton {
+                name = "button \"\(button.configuration?.title?.replacingOccurrences(of: "\n", with: " ") ?? "")\""
+                if let title = button.titleLabel, let text = title.text, !text.isEmpty {
+                    let needs = title.sizeThatFits(CGSize(width: 10_000, height: 10_000))
+                    // A title may wrap, but not lose words.
+                    let wrapped = title.sizeThatFits(CGSize(width: title.bounds.width, height: 10_000))
+                    if needs.width > title.bounds.width + 1, wrapped.height > title.bounds.height + 1 || !text.contains(" ") {
+                        found.append("\(name!) is cut off, it needs \(needs) and has \(title.bounds.size)")
+                    }
+                }
+            } else if v is UIControl || v is VirtualJoystick || v is IPadMinimapView || v is IPadWorldMapView {
+                name = String(describing: type(of: v))
+            }
+            guard let name else { v.subviews.forEach { walk($0, scroll) }; return }
+            pieces.append(Piece(name: name, frame: frame, scroll: scroll))
+            if (v is UIButton || v is VirtualJoystick) && min(frame.width, frame.height) < 40 {
+                found.append("\(name) is too small to tap, \(frame.size)")
+            }
+            if v is IPadWorldMapView && frame.width < 180 { found.append("the map is too small, \(frame.size)") }
+            if let scroll {
+                let seen = scroll.convert(scroll.bounds, to: window)
+                let sideways = scroll.alwaysBounceHorizontal
+                if !sideways, frame.minX < seen.minX - 0.5 || frame.maxX > seen.maxX + 0.5 {
+                    found.append("\(name) runs off the side of its list")
+                }
+            } else if !room.contains(frame) {
+                found.append("\(name) is not in the window, \(frame)")
+            }
+        }
+        roots.forEach { walk($0, nil) }
+        if pieces.count < 3 { found.append("only \(pieces.count) things on the screen") }
+        for (i, a) in pieces.enumerated() {
+            for b in pieces[(i + 1)...] where a.scroll === b.scroll {
+                let shared = a.frame.intersection(b.frame)
+                if shared.width > 1, shared.height > 1 { found.append("\(a.name) and \(b.name) overlap") }
+            }
+        }
+        return found
+    }
+
+    /// Into the app's own documents folder, to look at.
+    private static func picture(of window: UIWindow, _ name: String) {
+        guard arguments.contains("--pictures"),
+              let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try? image.pngData()?.write(to: folder.appendingPathComponent(name + ".png"))
     }
 }
 #endif

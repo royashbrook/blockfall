@@ -9,12 +9,12 @@ final class GameViewController: UIViewController {
     private let saveDir: URL
     private let freshWorld: Bool
     private let worldSeed: UInt64
-    private var gameView: GameView!
-    private var renderer: Renderer?
+    private(set) var gameView: GameView!
+    private(set) var renderer: Renderer?
     private var audio: GameAudio?
-    private let hud = HUDView()
+    let hud = HUDView()
     private let loadingLabel = UILabel()
-    private let pauseOverlay = PauseOverlay()
+    let pauseOverlay = PauseOverlay()
     private var controllerObservers: [NSObjectProtocol] = []
     private var dialoguePresented = false
     private var sceneIsActive = false
@@ -31,8 +31,6 @@ final class GameViewController: UIViewController {
 
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.left, .right] }
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
-    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -212,7 +210,7 @@ final class GameViewController: UIViewController {
         NSLog("Blockfall: memory warning; render distance reduced to 8 chunks")
     }
 
-    private func setPaused(_ paused: Bool) {
+    func setPaused(_ paused: Bool) {
         hud.resetTouchControls()
         gameView.setPaused(paused)
         pauseOverlay.showStatus("")
@@ -242,7 +240,7 @@ final class GameViewController: UIViewController {
         onExitToWorlds?()
     }
 
-    private func showGraphicsSettings() {
+    func showGraphicsSettings() {
         guard let renderer, presentedViewController == nil else { return }
         hud.resetTouchControls()
         present(GraphicsSettingsViewController(renderer: renderer) { [weak self] visible in
@@ -250,7 +248,7 @@ final class GameViewController: UIViewController {
         }, animated: true)
     }
 
-    private func showWorldMap() {
+    func showWorldMap() {
         guard let renderer, let snapshot = renderer.mapQuery(), presentedViewController == nil else { return }
         hud.resetTouchControls()
         gameView.setPaused(true)

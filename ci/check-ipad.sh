@@ -6,7 +6,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="${1:-$ROOT/build/ipad-derived/Build/Products/Debug-iphonesimulator/Blockfall.app}"
-MODEL="${BF_IPAD_MODEL:-iPad mini (A17 Pro)}"
+MODEL="${BF_IPAD_MODEL:-iPad Air 11-inch (M4)}"
 [ -d "$APP" ] || { echo "ERROR: no app at $APP, run ci/build-ipad.sh Debug first" >&2; exit 1; }
 
 DEVICE="$(xcrun simctl create "Blockfall check $$" "$MODEL")"
