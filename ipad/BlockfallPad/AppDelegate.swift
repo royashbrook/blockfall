@@ -254,10 +254,10 @@ final class WorldMenuViewController: UIViewController {
             destructiveTitle: "Restart"
         ) { [weak self] in
             do {
-                try FileManager.default.removeItem(at: world.saveDir)
-                try Self.prepareDirectory(world.saveDir)
+                try Self.remove(world.saveDir)
+                try? Self.prepareDirectory(world.saveDir)   // the game makes it too
                 self?.onPlay?(world.saveDir, true, UInt64.random(in: 1...UInt64.max))
-            } catch { self?.showError(error.localizedDescription) }
+            } catch { self?.showStillHere(world, error) }
         }
     }
 
@@ -268,10 +268,22 @@ final class WorldMenuViewController: UIViewController {
             destructiveTitle: "Delete"
         ) { [weak self] in
             do {
-                try FileManager.default.removeItem(at: world.saveDir)
+                try Self.remove(world.saveDir)
                 self?.reloadWorlds()
-            } catch { self?.showError(error.localizedDescription) }
+            } catch { self?.showStillHere(world, error) }
         }
+    }
+
+    /// Out of the worlds folder in one step, so a failure leaves the whole world in place.
+    private static func remove(_ world: URL) throws {
+        let gone = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.moveItem(at: world, to: gone)
+        try? FileManager.default.removeItem(at: gone)
+    }
+
+    private func showStillHere(_ world: WorldInfo, _ error: Error) {
+        NSLog("Blockfall: could not remove %@: %@", world.saveDir.path, "\(error)")
+        showError("\"\(world.name)\" could not be removed, so it is still here. Ask a grown-up to help.")
     }
 
     private func confirm(title: String, message: String, destructiveTitle: String, action: @escaping () -> Void) {

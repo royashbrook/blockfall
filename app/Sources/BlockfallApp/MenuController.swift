@@ -259,40 +259,8 @@ private final class WorldRowView: NSView {
         delegate?.worldRowDidTapPlay(name: info.name, saveDir: info.saveDir)
     }
 
-    /// UserDefaults key for the "don't ask again" delete preference. When true,
-    /// deleting a world skips the confirmation sheet. Defaults to false (ask).
-    static let skipDeleteConfirmKey = "skipDeleteConfirm"
-
     @objc private func tappedDelete() {
-        // If the player has opted out of the confirmation, delete right away.
-        if UserDefaults.standard.bool(forKey: WorldRowView.skipDeleteConfirmKey) {
-            delegate?.worldRowDidTapDelete(name: info.name, saveDir: info.saveDir)
-            return
-        }
-
-        guard let window = self.window else { return }
-        let alert = NSAlert()
-        alert.messageText = "Delete \"\(info.name)\"?"
-        alert.informativeText = "This will erase the world forever. You can't undo this!"
-        alert.addButton(withTitle: "Delete")
-        alert.addButton(withTitle: "Keep It")
-        alert.alertStyle = .warning
-
-        // A single checkbox that lets the player skip this sheet next time.
-        let skipBox = NSButton(checkboxWithTitle: "Don't ask me again", target: nil, action: nil)
-        skipBox.state = .off
-        alert.accessoryView = skipBox
-
-        alert.beginSheetModal(for: window) { [weak self] resp in
-            if resp == .alertFirstButtonReturn {
-                guard let self = self else { return }
-                // Remember the choice only when the player confirms the delete.
-                if skipBox.state == .on {
-                    UserDefaults.standard.set(true, forKey: WorldRowView.skipDeleteConfirmKey)
-                }
-                self.delegate?.worldRowDidTapDelete(name: self.info.name, saveDir: self.info.saveDir)
-            }
-        }
+        delegate?.worldRowDidTapDelete(name: info.name, saveDir: info.saveDir)
     }
 }
 
@@ -572,6 +540,21 @@ final class MenuController: NSObject {
 
     /// Called when the player taps Quit.
     var onQuit: (() -> Void)?
+
+    // The world's way out, and the questions around it. The headless checks answer these
+    // themselves (--uitest).
+    lazy var ask: (NSAlert, @escaping (Bool) -> Void) -> Void = { [weak self] alert, answer in
+        guard let window = self?.rootView.window else { return }
+        alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
+    }
+    var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    var tell: (String) -> Void = { msg in
+        let alert = NSAlert()
+        alert.messageText = "Oops!"
+        alert.informativeText = msg
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
 
     /// Re-scan the worlds folder and rebuild the world list.
     func refresh() {
@@ -868,19 +851,11 @@ final class MenuController: NSObject {
         do {
             try fm.createDirectory(atPath: saveDir, withIntermediateDirectories: true, attributes: nil)
         } catch {
-            showError("Couldn't start a new world: \(error.localizedDescription)")
+            tell("Couldn't start a new world: \(error.localizedDescription)")
             return
         }
         let seed = UInt64.random(in: 1...999_999)
         onPlayWorld?(saveDir, name, true, seed)
-    }
-
-    private func showError(_ msg: String) {
-        let alert = NSAlert()
-        alert.messageText = "Oops!"
-        alert.informativeText = msg
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
     }
 
     @objc private func showHowToPlay() {
@@ -904,13 +879,28 @@ extension MenuController: WorldRowDelegate {
         onPlayWorld?(saveDir, name, false, 0)   // existing world → load its save
     }
 
+    /// Always asks. The world goes to the Trash, so a wrong click can be undone.
     func worldRowDidTapDelete(name: String, saveDir: String) {
-        do {
-            try FileManager.default.removeItem(atPath: saveDir)
-        } catch {
-            // If removal fails, just refresh the list anyway to stay consistent.
+        let alert = NSAlert()
+        alert.messageText = "Move \"\(name)\" to the Trash?"
+        alert.informativeText = "It will be gone from this list. A grown-up can get it back from the Trash."
+        alert.addButton(withTitle: "Move to Trash")
+        alert.addButton(withTitle: "Keep It")
+        alert.alertStyle = .warning
+        // Return keeps the world.
+        alert.buttons[0].hasDestructiveAction = true
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
+        ask(alert) { [weak self] yes in
+            guard let self, yes else { return }
+            do {
+                try self.moveToTrash(URL(fileURLWithPath: saveDir))
+            } catch {
+                NSLog("Blockfall: could not trash %@: %@", saveDir, "\(error)")
+                self.tell("\"\(name)\" could not go to the Trash, so it is still here. Ask a grown-up to help.")
+            }
+            self.refresh()
         }
-        refresh()
     }
 }
 

@@ -1221,6 +1221,11 @@ if CommandLine.arguments.contains("--selftest") {
     let ok = runHeadlessSelfTest()
     exit(ok ? 0 : 1)
 }
+// #360: menus, panels and keys, with pictures when a folder follows. See UITests.swift.
+if let idx = CommandLine.arguments.firstIndex(of: "--uitest") {
+    let folder = idx + 1 < CommandLine.arguments.count ? CommandLine.arguments[idx + 1] : nil
+    exit(UITests(shots: folder).run() ? 0 : 1)
+}
 if CommandLine.arguments.contains("--rendertest") {
     let ok = runRenderSelfTest()
     exit(ok ? 0 : 1)

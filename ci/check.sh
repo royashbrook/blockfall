@@ -59,6 +59,15 @@ otool -l "$BIN" | grep '@executable_path/../Frameworks' >/dev/null || FAIL=1
 # #239 dialogue smoke: the REAL dialogue overlay opens offscreen with its exit
 # affordances and closes on walk-away (no display needed).
 "$BIN" --dialogueprobe || FAIL=1
+# #360 menus, panels and keys. A copy of the app with another id and home folder, so the
+# checks can't reach anyone's worlds or settings.
+UITEST="$(mktemp -d)"
+cp -R "$ROOT/build/Blockfall.app" "$UITEST/"
+plutil -replace CFBundleIdentifier -string com.blockfall.uitest "$UITEST/Blockfall.app/Contents/Info.plist"
+mkdir "$UITEST/home"
+CFFIXED_USER_HOME="$UITEST/home" "$UITEST/Blockfall.app/Contents/MacOS/Blockfall" --uitest || FAIL=1
+defaults delete com.blockfall.uitest >/dev/null 2>&1 || true
+rm -rf "$UITEST"
 # Offscreen render test: proves chunk meshes actually draw (needs a Metal
 # device; skipped automatically where none is present, e.g. some CI runners).
 if "$BIN" --rendertest; then :; else
