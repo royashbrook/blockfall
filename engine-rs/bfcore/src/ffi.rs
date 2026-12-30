@@ -339,13 +339,13 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
     let dir = cstr_or(e.cfg.save_dir, "");
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
-    let meta_path = format!("{}/world.meta", dir);
-    match std::fs::metadata(&meta_path) {
-        Ok(_) => {
-            if !e.world.load(&dir) {
-                set_err("corrupt save");
-                return bf_result::BF_ERR_CORRUPT_SAVE;
-            }
+    // Until this works there is no world, so nothing can be saved over the files.
+    e.world_ready = false;
+    match e.world.try_load(&dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            set_err(&err.to_string());
+            return bf_result::BF_ERR_CORRUPT_SAVE;
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let seed = if e.cfg.world_seed != 0 {
@@ -355,8 +355,8 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
             };
             e.world.init_world(seed);
         }
-        Err(_) => {
-            set_err("save metadata error");
+        Err(err) => {
+            set_err(&err.to_string());
             return bf_result::BF_ERR_IO;
         }
     }
@@ -373,8 +373,15 @@ pub unsafe extern "C" fn bf_world_save(e: bf_engine) -> bf_result {
             return bf_result::BF_ERR_BAD_ARG;
         }
     };
-    let dir = cstr_or(e.cfg.save_dir, "");
-    let ok = e.world.save(&dir);
+    if !e.world_ready {
+        set_err("no world is loaded");
+        return bf_result::BF_ERR_NOT_READY;
+    }
+    let saved = e.world.try_save(&cstr_or(e.cfg.save_dir, ""));
+    let ok = saved.is_ok();
+    if let Err(err) = saved {
+        set_err(&err.to_string());
+    }
     if let Some(fn_) = e.evt_fn {
         let ev = bf_event {
             kind: bf_event_kind::BF_EVT_SAVE_DONE,

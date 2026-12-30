@@ -20,7 +20,6 @@ const SIGXFSZ: i32 = 25;
 const SIG_IGN: usize = 1;
 
 #[test]
-#[ignore = "#358 item 3"]
 fn a_save_that_fails_on_a_full_disk_keeps_the_last_good_save() {
     let mut c = ContentRegistry::new();
     assert!(c.load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../content")));

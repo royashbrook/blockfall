@@ -375,8 +375,7 @@ impl<'c> World<'c> {
 
     // ---- persistence (map.dat) ----------------------------------------------
 
-    pub(super) fn save_map_dat(&self, dir: &str) -> bool {
-        use std::io::Write;
+    pub(super) fn map_dat(&self) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::with_capacity(MAP_EXPLORED_BYTES + 256);
         buf.extend_from_slice(b"BFMD");
         buf.extend_from_slice(&(MAP_EXPLORED_BYTES as u32).to_le_bytes());
@@ -411,23 +410,12 @@ impl<'c> World<'c> {
             buf.push(state.stock_to);
             buf.push(0);
         }
-        let path = format!("{}/map.dat", dir);
-        let mut f = match std::fs::File::create(&path) {
-            Ok(f) => f,
-            Err(_) => return false,
-        };
-        f.write_all(&buf).is_ok()
+        buf
     }
 
-    pub(super) fn load_map_dat(&mut self, dir: &str) {
-        let bytes = match std::fs::read(format!("{}/map.dat", dir)) {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let mut r = super::persistence::ByteReader::new(&bytes);
-        if r.take(4) != Some(b"BFMD") {
-            return;
-        }
+    pub(super) fn load_map_dat(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let mut r = super::persistence::ByteReader::new(bytes);
+        r.magic(b"BFMD");
         let n = r.u32().unwrap_or(0) as usize;
         if let Some(bits) = r.take(n) {
             let take = n.min(MAP_EXPLORED_BYTES);
@@ -460,9 +448,12 @@ impl<'c> World<'c> {
                     .push((Self::wrap_block(ax), Self::wrap_block(az)));
             }
         }
+        // Only up to here: the caravans after this are not something a player made, and
+        // a trailer that is cut short just starts them over.
+        r.whole("map.dat")?;
         self.rebuild_road_routes();
-        if r.take(4) != Some(b"BFT1") {
-            return;
+        if !r.trailer(b"BFT1") {
+            return Ok(());
         }
         let count = r.u32().unwrap_or(0).min(256);
         for _ in 0..count {
@@ -506,5 +497,6 @@ impl<'c> World<'c> {
                 stock_to,
             });
         }
+        Ok(())
     }
 }

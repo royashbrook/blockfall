@@ -18,6 +18,7 @@ final class GameViewController: UIViewController {
     private var controllerObservers: [NSObjectProtocol] = []
     private var dialoguePresented = false
     private var sceneIsActive = false
+    private var loadFailure: String?
 
     init(saveDir: URL, freshWorld: Bool = false, worldSeed: UInt64 = 0) {
         self.saveDir = saveDir
@@ -126,6 +127,12 @@ final class GameViewController: UIViewController {
                 fresh: freshWorld,
                 seed: worldSeed
             )
+            if let why = renderer.loadFailure {
+                renderer.shutdown()
+                loadingLabel.isHidden = true
+                loadFailure = why   // shown in viewDidAppear, then back to the worlds
+                return
+            }
             renderer.hud = hud
             hud.setMapRenderer(renderer)
             hud.onChestTake = { [weak renderer] slot in renderer?.enqueueChestTake(slot) }
@@ -146,6 +153,18 @@ final class GameViewController: UIViewController {
         } catch {
             showFatal("Could not create the Blockfall save: \(error.localizedDescription)")
         }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let why = loadFailure else { return }
+        loadFailure = nil
+        let alert = UIAlertController(
+            title: Renderer.loadFailureTitle, message: why, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.onExitToWorlds?()
+        })
+        present(alert, animated: true)
     }
 
     deinit {

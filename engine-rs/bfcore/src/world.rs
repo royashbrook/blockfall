@@ -56,6 +56,7 @@ mod regions;
 mod regrowth;
 mod render_frame;
 mod roads;
+mod save_files;
 mod shadows;
 mod streaming;
 mod time;

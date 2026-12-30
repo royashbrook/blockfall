@@ -1025,6 +1025,11 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: Engine create
 
+    static let loadFailureTitle = "This world can't be opened"
+    /// Why the world did not load, in words for the player. Known as soon as init
+    /// returns: the app shows it and does not enter the world.
+    private(set) var loadFailure: String?
+
     private func createEngine() {
         var cfg = bf_engine_config()
         cfg.abi_version = BF_ABI_VERSION
@@ -1068,9 +1073,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         // an existing world loads its save.
         if freshWorld {
             _ = bf_world_new(e, worldSeed)
-            _ = bf_world_save(e)          // write an initial save so the world persists immediately
-        } else {
-            _ = bf_world_load(e)
+            saveWorld()                   // write an initial save so the world persists immediately
+        } else if bf_world_load(e) != BF_OK {
+            loadFailure = "Its save could not be read (\(String(cString: bf_last_error(e)))). "
+                + "Nothing was changed, so what is in the folder is still there. "
+                + "Ask a grown-up to help."
         }
         // #238: difficulty is engine-runtime-only; re-apply this world's saved pick.
         bf_set_difficulty(e, difficulty)
@@ -1143,13 +1150,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let e = engine else { return false }
         let result = bf_world_save(e)
         if result != BF_OK {
-            NSLog("Blockfall: world checkpoint failed (%d)", result.rawValue)
+            NSLog("Blockfall: world checkpoint failed (%d): %@", result.rawValue,
+                  String(cString: bf_last_error(e)))
         }
         return result == BF_OK
     }
 
     func shutdown() {
         guard let e = engine else { return }
+        if loadFailure == nil { saveWorld() }
         engine = nil   // stop draw(in:) from touching the engine from here on
         // The frame loop only waitUntilScheduled()s before present, so the GPU may
         // still be reading chunk mesh buffers that bf_engine_destroy is about to
@@ -1158,7 +1167,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         // when quitting to the menu mid-frame).
         let fence = queue.makeCommandBuffer()
         fence?.commit(); fence?.waitUntilCompleted()
-        _ = bf_world_save(e)
         bf_engine_destroy(e)
     }
     deinit { shutdown() }

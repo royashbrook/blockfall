@@ -160,15 +160,19 @@ fn engine(d: &str) -> (bf_engine, Vec<CString>) {
     (e, vec![content, save, name])
 }
 
-fn meta_seed(d: &str) -> Option<u64> {
-    let b = std::fs::read(format!("{d}/world.meta")).ok()?;
-    Some(u64::from_le_bytes(b.get(4..12)?.try_into().ok()?))
+fn folder(d: &str) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut v: Vec<_> = std::fs::read_dir(d)
+        .unwrap()
+        .flatten()
+        .map(|e| (e.path(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    v.sort();
+    v
 }
 
-/// world.meta is cut to zero bytes (what a power cut or a full disk leaves, because
-/// save() truncates it first). The app ignores the load error, then saves on quit.
+/// world.meta is empty, as a power cut or a full disk left it before saves were whole.
+/// Even an app that plays on after the failed load and saves on quit changes nothing.
 #[test]
-#[ignore = "#358 item 3"]
 fn opening_a_damaged_world_does_not_wipe_what_is_left() {
     let d = dir("damaged");
     unsafe {
@@ -177,13 +181,13 @@ fn opening_a_damaged_world_does_not_wipe_what_is_left() {
         assert_eq!(bf_world_save(e), bf_result::BF_OK);
         bf_engine_destroy(e);
     }
-    let player_before = std::fs::read(format!("{d}/player.dat")).unwrap();
     std::fs::write(format!("{d}/world.meta"), b"").unwrap();
-    let (r, f);
+    let before = folder(&d);
+    let (r, f, why);
     unsafe {
-        // Renderer.setupEngine: `_ = bf_world_load(e)`; frames; shutdown: `_ = bf_world_save(e)`.
         let (e, _k) = engine(&d);
         r = bf_world_load(e);
+        why = std::ffi::CStr::from_ptr(bf_last_error(e)).to_str().unwrap().to_string();
         let a = allocator();
         bf_set_gpu_allocator(e, &a);
         let mut fr: bf_render_frame = std::mem::zeroed();
@@ -192,22 +196,19 @@ fn opening_a_damaged_world_does_not_wipe_what_is_left() {
             bf_frame_acquire_render(e, &mut fr);
             bf_frame_end(e);
         }
-        println!("chunks drawn after the failed load: {}", fr.draw_count);
         f = bf_world_save(e);
         bf_engine_destroy(e);
     }
-    let player_after = std::fs::read(format!("{d}/player.dat")).unwrap();
-    let seed = meta_seed(&d);
+    let after = folder(&d);
     let _ = std::fs::remove_dir_all(&d);
-    println!("load={r:?} save={f:?} seed_after={seed:?}");
     assert_eq!(r, bf_result::BF_ERR_CORRUPT_SAVE);
-    assert_eq!(player_before, player_after, "player.dat was overwritten with a blank player");
-    assert_ne!(seed, Some(0), "world.meta was rewritten with seed 0, a different world");
+    assert!(why.contains("world.meta"), "the error names the file: {why}");
+    assert_eq!(f, bf_result::BF_ERR_NOT_READY);
+    assert!(before == after, "the files were changed after the load failed");
 }
 
-/// Half-written files other than world.meta: does load say anything?
+/// Cut any file short, or lose one that every save has, and loading says which.
 #[test]
-#[ignore = "#358 item 3"]
 fn half_written_files_are_reported_not_silently_reset() {
     let (c, x) = registry();
     let d = dir("half");
@@ -220,25 +221,121 @@ fn half_written_files_are_reported_not_silently_reset() {
     w.debug_give(gem, 40);
     assert!(w.save(&d));
     let mut silent = Vec::new();
-    let mut names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).collect();
-    names.sort();
-    for p in names {
-        let good = std::fs::read(&p).unwrap();
-        std::fs::write(&p, b"").unwrap(); // File::create ran, the write never landed
-        let mut back = new_world(&c, &x);
-        let ok = back.load(&d);
-        let lost_block = back.debug_block_at(bx, by, bz) != world::BRICK;
-        let lost_gems = back.debug_item_count(gem) != 40;
-        if ok && (lost_block || lost_gems) {
-            silent.push(format!(
-                "{} (block lost: {lost_block}, items lost: {lost_gems})",
-                p.file_name().unwrap().to_string_lossy()
-            ));
+    for (p, good) in folder(&d) {
+        let name = p.file_name().unwrap().to_str().unwrap().to_string();
+        let mut check = |what: &str| match new_world(&c, &x).try_load(&d) {
+            Err(e) if e.to_string().contains(&name) => {}
+            other => silent.push(format!("{name} {what}: {other:?}")),
+        };
+        for keep in [0, 3, good.len() / 2] {
+            std::fs::write(&p, &good[..keep]).unwrap();
+            check(&format!("cut to {keep} of {} bytes", good.len()));
+        }
+        if name == "world.meta" || name == "player.dat" {
+            std::fs::remove_file(&p).unwrap();
+            check("missing");
         }
         std::fs::write(&p, &good).unwrap();
     }
+    let mut back = new_world(&c, &x);
+    let ok = back.load(&d);
     let _ = std::fs::remove_dir_all(&d);
-    assert!(silent.is_empty(), "load returned OK but silently lost data for: {silent:#?}");
+    assert!(silent.is_empty(), "these were not reported: {silent:#?}");
+    assert!(ok, "control: the whole save loads");
+    assert_eq!(back.debug_block_at(bx, by, bz), world::BRICK);
+    assert_eq!(back.debug_item_count(gem), 40);
+}
+
+/// Kill the game while it is saving, many times. The world always opens, and everything
+/// in it is from the same save. Each save changes two chunks and the backpack together.
+#[test]
+fn a_game_killed_while_saving_leaves_a_whole_world() {
+    let (c, x) = registry();
+    let place = |w: &mut World, odd: bool| {
+        let gem = w.debug_item_id("crystal_shard");
+        w.debug_clear_inventory();
+        w.debug_give(gem, if odd { 1 } else { 2 });
+        let b = if odd { world::BRICK } else { world::GLOW };
+        w.debug_edit(5, 40, 5, b);
+        w.debug_edit(500, 40, 5, b);
+    };
+    if let Ok(d) = std::env::var("BF_KEEP_SAVING") {
+        let mut w = new_world(&c, &x);
+        assert!(w.load(&d));
+        for i in 0.. {
+            place(&mut w, i % 2 == 1);
+            assert!(w.save(&d));
+            if i == 0 {
+                println!("saving");
+            }
+        }
+    }
+    let d = dir("killed");
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    place(&mut w, true);
+    assert!(w.save(&d));
+    let mut journals = 0;
+    for round in 0..12u64 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_game_killed_while_saving_leaves_a_whole_world", "--nocapture"])
+            .env("BF_KEEP_SAVING", &d)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait until it saves in a loop, then a little longer, different every time.
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        for line in std::io::BufRead::lines(out) {
+            if line.unwrap().contains("saving") {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20 + round * 7));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        journals += i32::from(std::path::Path::new(&format!("{d}/save.journal")).exists());
+        let mut back = new_world(&c, &x);
+        back.try_load(&d).unwrap();
+        let gem = back.debug_item_id("crystal_shard");
+        let got = (
+            back.debug_block_at(5, 40, 5),
+            back.debug_block_at(500, 40, 5),
+            back.debug_item_count(gem),
+        );
+        assert!(
+            got == (world::BRICK, world::BRICK, 1) || got == (world::GLOW, world::GLOW, 2),
+            "round {round}: a mix of two saves: {got:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    println!("{journals} of 12 kills landed between two files of a save");
+}
+
+/// Worlds from before the map wrapped around hold chunks under negative names. The next
+/// save writes them under the new name, and the old file must not win after that.
+#[test]
+fn a_chunk_saved_under_its_old_name_does_not_undo_a_newer_one() {
+    let (c, x) = registry();
+    let d = dir("old-name");
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    w.debug_edit(32767, 40, 5, world::GLOW);
+    assert!(w.save(&d));
+    let mut old = std::fs::read(format!("{d}/c_2047_2_0.chunk")).unwrap();
+    old[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+    std::fs::write(format!("{d}/c_-1_2_0.chunk"), old).unwrap();
+    w.debug_edit(32767, 40, 5, world::BRICK);
+    assert!(w.save(&d));
+    // The files are read in no fixed order, so look more than once.
+    let got: Vec<_> = (0..12)
+        .map(|_| {
+            let mut back = new_world(&c, &x);
+            assert!(back.load(&d));
+            back.debug_block_at(32767, 40, 5)
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(got, [world::BRICK; 12]);
 }
 
 /// #339 fortress: stand in a loaded world whose south gate is closed (the state it is

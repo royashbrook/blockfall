@@ -230,6 +230,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let r = Renderer(view: mtkView, device: device, saveDir: saveDir, audio: audio,
                          fresh: fresh, seed: seed)
+        if let why = r.loadFailure {
+            // The menu is still on screen: say it there and stay out of the world.
+            r.shutdown()
+            stopUncappedDrawPump()
+            let alert = NSAlert()
+            alert.messageText = Renderer.loadFailureTitle
+            alert.informativeText = why
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
         mtkView.delegate = r
         mtkView.onHost = { [weak r] in r?.startHost() }
         mtkView.onJoin = { [weak r] in r?.joinLAN() }

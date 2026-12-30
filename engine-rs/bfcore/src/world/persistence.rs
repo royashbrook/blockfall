@@ -1,23 +1,44 @@
+use super::save_files::{damaged, read_save, write_save, SaveFiles};
 use super::*;
+use std::io;
 
 impl<'c> World<'c> {
-    // Only player-EDITED chunks are persisted; pure-procedural chunks regen from seed.
+    /// try_save, for callers that only need to know whether it worked.
+    pub fn save(&self, dir: &str) -> bool {
+        self.try_save(dir).is_ok()
+    }
+
+    /// try_load, for callers that only need to know whether it worked.
+    pub fn load(&mut self, dir: &str) -> bool {
+        self.try_load(dir).is_ok()
+    }
+
+    /// Save the world, all of it or nothing.
     // A guest has nothing to save: their own world was saved when they joined, and the
     // one on screen is the host's.
-    pub fn save(&self, dir: &str) -> bool {
-        use std::io::Write;
+    pub fn try_save(&self, dir: &str) -> io::Result<()> {
         if self.guest {
-            return true;
+            return Ok(());
         }
-        if std::fs::create_dir_all(dir).is_err() {
-            return false;
+        write_save(dir, &self.save_files())
+    }
+
+    /// Load the world in `dir`. NotFound: nothing was ever saved there. InvalidData: a
+    /// file is damaged; the error names it, and no world is loaded.
+    pub fn try_load(&mut self, dir: &str) -> io::Result<()> {
+        let files = read_save(dir)?;
+        self.clear_world();
+        let result = self.read_files(&files);
+        if result.is_err() {
+            self.clear_world();
         }
+        result
+    }
+
+    // Only player-EDITED chunks are persisted; pure-procedural chunks regen from seed.
+    fn save_files(&self) -> SaveFiles {
+        let mut files = SaveFiles::new();
         {
-            let path = format!("{}/world.meta", dir);
-            let mut f = match std::fs::File::create(&path) {
-                Ok(f) => f,
-                Err(_) => return false,
-            };
             let mut buf: Vec<u8> = Vec::new();
             buf.extend_from_slice(b"BFWM");
             buf.extend_from_slice(&self.seed.to_le_bytes());
@@ -32,12 +53,9 @@ impl<'c> World<'c> {
             // old saves still load and new saves resume at the exact world time.
             buf.extend_from_slice(b"BFTM");
             buf.extend_from_slice(&self.world_clock.to_le_bytes());
-            if f.write_all(&buf).is_err() {
-                return false;
-            }
+            files.push(("world.meta".into(), buf));
         }
         {
-            let path = format!("{}/player.dat", dir);
             let mut buf: Vec<u8> = Vec::new();
             buf.extend_from_slice(b"BFPL");
             buf.extend_from_slice(&self.pos.x.to_le_bytes());
@@ -101,34 +119,14 @@ impl<'c> World<'c> {
                 buf.extend_from_slice(&slot.count.to_le_bytes());
                 buf.extend_from_slice(&slot.durability.to_le_bytes());
             }
-            let mut f = match std::fs::File::create(&path) {
-                Ok(f) => f,
-                Err(_) => return false,
-            };
-            if f.write_all(&buf).is_err() {
-                return false;
-            }
+            files.push(("player.dat".into(), buf));
         }
         for &cc in &self.edited {
-            let ch = match self.store.get(cc) {
-                Some(c) => c,
-                None => continue,
-            };
-            let bytes = ch.serialize();
-            if bytes.is_empty() {
-                continue;
-            }
-            let name = format!("{}/c_{}_{}_{}.chunk", dir, cc.x, cc.y, cc.z);
-            let mut f = match std::fs::File::create(&name) {
-                Ok(f) => f,
-                Err(_) => return false,
-            };
-            if f.write_all(&bytes).is_err() {
-                return false;
+            if let Some(ch) = self.store.get(cc) {
+                files.push((Self::chunk_file(cc), ch.serialize()));
             }
         }
         {
-            let path = format!("{}/chests.dat", dir);
             let mut buf: Vec<u8> = Vec::new();
             buf.extend_from_slice(b"BFCH");
             let filled: Vec<(&(i32, i32, i32), &ChestData)> =
@@ -145,16 +143,9 @@ impl<'c> World<'c> {
                     buf.extend_from_slice(&s.durability.to_le_bytes());
                 }
             }
-            let mut f = match std::fs::File::create(&path) {
-                Ok(f) => f,
-                Err(_) => return false,
-            };
-            if f.write_all(&buf).is_err() {
-                return false;
-            }
+            files.push(("chests.dat".into(), buf));
         }
         {
-            let path = format!("{}/villages.dat", dir);
             let mut buf: Vec<u8> = Vec::new();
             buf.extend_from_slice(b"BFV3");
             buf.extend_from_slice(&(self.villages.len() as u32).to_le_bytes());
@@ -167,35 +158,20 @@ impl<'c> World<'c> {
                 buf.extend_from_slice(&v.progress.to_le_bytes());
                 buf.push(u8::from(v.fortified));
             }
-            let mut f = match std::fs::File::create(&path) {
-                Ok(f) => f,
-                Err(_) => return false,
-            };
-            if f.write_all(&buf).is_err() {
-                return false;
-            }
+            files.push(("villages.dat".into(), buf));
         }
-        // #182 world map + warp totems: explored bits + markers (map.dat).
-        if !self.save_map_dat(dir) {
-            return false;
-        }
-        true
+        // #182 world map + warp totems: explored bits + markers.
+        files.push(("map.dat".into(), self.map_dat()));
+        files
     }
 
-    pub fn load(&mut self, dir: &str) -> bool {
-        let meta = match std::fs::read(format!("{}/world.meta", dir)) {
-            Ok(b) => b,
-            Err(_) => return false,
-        };
-        let mut r = ByteReader::new(&meta);
-        if r.take(4) != Some(b"BFWM") {
-            return false;
-        }
-        self.clear_world();
-        self.seed = match r.u64() {
-            Some(v) => v,
-            None => return false,
-        };
+    // chests, villages and map came later than the first saves, so those files may be
+    // missing. Every file that is there has to be whole.
+    fn read_files(&mut self, files: &HashMap<String, Vec<u8>>) -> io::Result<()> {
+        let meta = files.get("world.meta").ok_or_else(|| damaged("world.meta"))?;
+        let mut r = ByteReader::new(meta);
+        r.magic(b"BFWM");
+        self.seed = r.u64().unwrap_or(0);
         if let Some(g) = self.gen.as_mut() {
             g.seed(self.seed);
         }
@@ -212,16 +188,18 @@ impl<'c> World<'c> {
         }
         // #263: BFTM is an optional trailer. Saves written before it simply keep
         // the fresh-world clock, while corrupt/non-finite clocks are ignored.
-        if r.take(4) == Some(b"BFTM") {
+        if r.trailer(b"BFTM") {
             if let Some(clock) = r.f64().filter(|clock| clock.is_finite() && *clock >= 0.0) {
                 self.world_clock = clock;
             }
         }
+        r.whole("world.meta")?;
         let mut quest_loaded = false;
         let mut saved_spawn = None;
-        if let Ok(pl) = std::fs::read(format!("{}/player.dat", dir)) {
-            let mut p = ByteReader::new(&pl);
-            if p.take(4) == Some(b"BFPL") {
+        {
+            let pl = files.get("player.dat").ok_or_else(|| damaged("player.dat"))?;
+            let mut p = ByteReader::new(pl);
+            if p.magic(b"BFPL") {
                 self.pos.x = p.f32().unwrap_or(self.pos.x);
                 self.pos.y = p.f32().unwrap_or(self.pos.y);
                 self.pos.z = p.f32().unwrap_or(self.pos.z);
@@ -251,17 +229,20 @@ impl<'c> World<'c> {
                         );
                     }
                 }
-                if p.take(4) == Some(b"BFQ1") {
+                if p.trailer(b"BFQ1") {
                     let aq = p.u32().unwrap_or(0);
                     let qc = p.u32().unwrap_or(0);
                     let aqd = p.u8().unwrap_or(0);
                     let opn = p.u32().unwrap_or(0);
                     self.start_quest(aq as usize);
-                    // #216: cap by the array size so a garbage count cannot spin.
-                    for i in 0..opn.min(self.obj_progress.len() as u32) {
-                        let v = p.u32().unwrap_or(0);
-                        if (i as usize) < self.obj_progress.len() {
-                            self.obj_progress[i as usize] = v;
+                    // Read every saved value, even past a quest that has fewer steps now,
+                    // or everything after this would be read from the wrong place.
+                    for i in 0..opn {
+                        let Some(v) = p.u32() else {
+                            break; // #216: a garbage count must not spin
+                        };
+                        if let Some(slot) = self.obj_progress.get_mut(i as usize) {
+                            *slot = v;
                         }
                     }
                     self.quests_completed = qc as i32;
@@ -278,10 +259,10 @@ impl<'c> World<'c> {
                         self.obj_progress.clear();
                     }
                     let an = p.u32().unwrap_or(0);
-                    for i in 0..an.min(K_ACHIEVEMENT_COUNT as u32) {
-                        // #216 cap
-                        let dn = p.u8().unwrap_or(0);
-                        let pr = p.i32().unwrap_or(0);
+                    for i in 0..an {
+                        let (Some(dn), Some(pr)) = (p.u8(), p.i32()) else {
+                            break; // #216
+                        };
                         if (i as usize) < K_ACHIEVEMENT_COUNT {
                             self.ach_done[i as usize] = dn != 0;
                             self.ach_progress[i as usize] = pr;
@@ -294,13 +275,13 @@ impl<'c> World<'c> {
                         }
                     }
                     quest_loaded = true;
-                    if p.take(4) == Some(b"BFSP") {
+                    if p.trailer(b"BFSP") {
                         if let (Some(x), Some(y), Some(z)) = (p.f32(), p.f32(), p.f32()) {
                             if x.is_finite() && y.is_finite() && z.is_finite() {
                                 saved_spawn = Some(V3::new(x, y, z));
                             }
                         }
-                        if p.take(4) == Some(b"BFSQ") {
+                        if p.trailer(b"BFSQ") {
                             let active_id = p.u32().unwrap_or(0);
                             self.side_quest_giver_npc = p.i32().unwrap_or(0);
                             self.side_quest_home_x = p.i32().unwrap_or(0);
@@ -329,7 +310,7 @@ impl<'c> World<'c> {
                                     self.side_quests_done.insert(id);
                                 }
                             }
-                            if p.take(4) == Some(b"BFEQ") {
+                            if p.trailer(b"BFEQ") {
                                 for i in 0..self.equipment.len() {
                                     let stack = ItemStack {
                                         item: p.u16().unwrap_or(0),
@@ -351,6 +332,7 @@ impl<'c> World<'c> {
                     }
                 }
             }
+            p.whole("player.dat")?;
         }
         // #179: canonicalize loaded positions onto the torus (pre-wrap saves
         // with coords already in [0, WORLD_PERIOD) are untouched).
@@ -370,30 +352,21 @@ impl<'c> World<'c> {
         if self.health <= 0.0 {
             self.health = 20.0;
         }
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for entry in rd.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("chunk") {
-                    continue;
-                }
-                let bytes = match std::fs::read(&path) {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                };
-                if bytes.is_empty() {
-                    continue;
-                }
-                if let Some(ch) = PaletteChunk::deserialize(&bytes) {
-                    // #179: canonical key (old saves may hold negative coords).
-                    // recompute_stream_set below meshes the ones in range.
-                    self.edited.insert(Self::canon_chunk(ch.coord()));
-                    self.store.insert(ch);
-                }
+        for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".chunk")) {
+            let ch = PaletteChunk::deserialize(bytes).ok_or_else(|| damaged(name))?;
+            // #179: canonical key (old saves may hold negative coords). Such a chunk is
+            // saved again under its canonical name, so if both are here that one is newer.
+            let cc = Self::canon_chunk(ch.coord());
+            if self.edited.contains(&cc) && *name != Self::chunk_file(cc) {
+                continue;
             }
+            // recompute_stream_set below meshes the ones in range.
+            self.edited.insert(cc);
+            self.store.insert(ch);
         }
-        if let Ok(b) = std::fs::read(format!("{}/chests.dat", dir)) {
-            let mut cr = ByteReader::new(&b);
-            if cr.take(4) == Some(b"BFCH") {
+        if let Some(b) = files.get("chests.dat") {
+            let mut cr = ByteReader::new(b);
+            if cr.magic(b"BFCH") {
                 let n = cr.u32().unwrap_or(0);
                 let slots = (cr.u32().unwrap_or(CHEST_SLOTS as u32) as usize).min(CHEST_SLOTS); // #216 cap
                 for _ in 0..n {
@@ -424,9 +397,10 @@ impl<'c> World<'c> {
                         .insert((Self::wrap_block(x), y, Self::wrap_block(z)), data);
                 }
             }
+            cr.whole("chests.dat")?;
         }
-        if let Ok(b) = std::fs::read(format!("{}/villages.dat", dir)) {
-            let mut cr = ByteReader::new(&b);
+        if let Some(b) = files.get("villages.dat") {
+            let mut cr = ByteReader::new(b);
             let magic = cr.take(4);
             if magic == Some(b"BFVL") || magic == Some(b"BFV2") || magic == Some(b"BFV3") {
                 let has_lights = magic == Some(b"BFV2") || magic == Some(b"BFV3");
@@ -455,7 +429,10 @@ impl<'c> World<'c> {
                         },
                     );
                 }
+            } else {
+                return Err(damaged("villages.dat"));
             }
+            cr.whole("villages.dat")?;
         }
         let wards: Vec<(i32, i32)> = self
             .villages
@@ -476,8 +453,10 @@ impl<'c> World<'c> {
         // edits, preserving player builds and legacy plot changes conservatively.
         self.refresh_all_resident_settlement_growth();
         // #182 map progress (explored bits + totems + visited villages).
-        // Missing/old saves simply start with an empty map (load_map_dat resets).
-        self.load_map_dat(dir);
+        // Saves from before the map simply start with an empty one.
+        if let Some(b) = files.get("map.dat") {
+            self.load_map_dat(b)?;
+        }
         // #255/#256 road geometry is rebuilt from seed + effective settlement
         // class after map.dat is loaded, so discovered natural cities participate.
         self.rebuild_road_routes();
@@ -505,21 +484,45 @@ impl<'c> World<'c> {
             self.start_quest(0);
         }
         self.recompute_stream_set();
-        true
+        Ok(())
+    }
+
+    fn chunk_file(cc: ChunkCoord) -> String {
+        format!("c_{}_{}_{}.chunk", cc.x, cc.y, cc.z)
     }
 }
 
+/// Reads save files. It remembers when a file ended too early or was not the expected
+/// kind, so a loader can read on with defaults and ask `whole` once at the end.
 pub(super) struct ByteReader<'a> {
     buf: &'a [u8],
     pos: usize,
+    bad: bool,
 }
 
 impl<'a> ByteReader<'a> {
     pub(super) fn new(buf: &'a [u8]) -> Self {
-        ByteReader { buf, pos: 0 }
+        ByteReader { buf, pos: 0, bad: false }
+    }
+    /// The four letters a file starts with. Anything else means it is damaged.
+    pub(super) fn magic(&mut self, tag: &[u8; 4]) -> bool {
+        let found = self.take(4) == Some(tag);
+        self.bad |= !found;
+        found
+    }
+    /// The four letters of a part added later. A file from before it just ends here.
+    pub(super) fn trailer(&mut self, tag: &[u8; 4]) -> bool {
+        self.pos < self.buf.len() && self.take(4) == Some(tag)
+    }
+    pub(super) fn whole(&self, name: &str) -> io::Result<()> {
+        if self.bad {
+            return Err(damaged(name));
+        }
+        Ok(())
     }
     pub(super) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.pos + n > self.buf.len() {
+        if n > self.buf.len() - self.pos {
+            self.bad = true;
             return None;
         }
         let s = &self.buf[self.pos..self.pos + n];
