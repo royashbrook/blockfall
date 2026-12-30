@@ -1,5 +1,5 @@
 //! Times the engine's mesher, the flattening step, the Rust twin and the Blood mesher in
-//! alternating rounds. One round is a few milliseconds of each, so a busy machine hits them alike.
+//! turn, call by call on the same chunk, so a busy machine hits them alike.
 //!
 //!   bench [seconds per case] [label]
 
@@ -66,51 +66,56 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
         verts += t.vertices as u64;
     }
 
-    let mut pass = |which: usize, jobs: &mut [Job]| -> f64 {
+    let mut call = |which: usize, j: &Job| -> f64 {
         let t0 = Instant::now();
-        for j in jobs.iter() {
-            match which {
-                0 => {
-                    black_box(GreedyMesher::new().mesh(j.at, &j.snap, false));
-                }
-                1 => {
-                    black_box(scratch.fill(j.at, &j.snap));
-                }
-                2 => {
-                    black_box(rust_flat::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
-                }
-                4 => {
-                    black_box(rust_flat::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
-                }
-                5 => {
-                    black_box(blood::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
-                }
-                _ => {
-                    black_box(blood::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+        match which {
+            0 => drop(black_box(GreedyMesher::new().mesh(j.at, &j.snap, false))),
+            1 => {
+                black_box(scratch.fill(j.at, &j.snap));
+            }
+            2 => {
+                black_box(rust_flat::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+            }
+            3 => {
+                black_box(blood::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+            }
+            4 => {
+                black_box(rust_flat::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+            }
+            _ => {
+                black_box(blood::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+            }
+        }
+        t0.elapsed().as_secs_f64() * 1e6
+    };
+
+    // Every call is followed by the other side's call on the same chunk, and the order flips
+    // each time. A round is one pass over the chunks, or 20 calls each when there is only one.
+    let reps = if jobs.len() == 1 { 20 } else { 1 };
+    let mut times: [Vec<f64>; 6] = Default::default();
+    let mut fastest = vec![[f64::MAX; 6]; jobs.len()];
+    let start = Instant::now();
+    let mut turn = 0usize;
+    while times[0].len() < 5 || start.elapsed() < budget {
+        let mut sum = [0.0; 6];
+        turn += 1;
+        for _ in 0..reps {
+            for (j, best) in jobs.iter().zip(&mut fastest) {
+                turn += 1;
+                for k in 0..6 {
+                    let w = if turn % 2 == 0 { k } else { 5 - k };
+                    let us = call(w, j);
+                    sum[w] += us;
+                    best[w] = best[w].min(us);
                 }
             }
         }
-        t0.elapsed().as_secs_f64()
-    };
-
-    // Repeat short passes so that one sample lasts about 2 ms.
-    let reps: Vec<usize> = (0..6)
-        .map(|w| {
-            pass(w, jobs);
-            ((0.002 / pass(w, jobs)).ceil() as usize).clamp(1, 1000)
-        })
-        .collect();
-    let mut times: [Vec<f64>; 6] = Default::default();
-    let start = Instant::now();
-    while times[0].len() < 5 || start.elapsed() < budget {
-        // Every other round runs backwards, so neither side always goes second.
-        let backwards = times[0].len() % 2 == 1;
-        for k in 0..6 {
-            let w = if backwards { 5 - k } else { k };
-            let total: f64 = (0..reps[w]).map(|_| pass(w, jobs)).sum();
-            times[w].push(total / (reps[w] * jobs.len()) as f64 * 1e6);
+        for w in 0..6 {
+            times[w].push(sum[w] / (reps * jobs.len()) as f64);
         }
     }
+    // What an undisturbed pass costs: each chunk's fastest call, averaged over the chunks.
+    let calm = |w: usize| fastest.iter().map(|b| b[w]).sum::<f64>() / jobs.len() as f64;
 
     let median = |v: &[f64]| {
         let mut v = v.to_vec();
@@ -122,17 +127,19 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
     };
     for (w, t) in times.iter().enumerate() {
         println!(
-            "BENCH {label} | {name} | {} | min {:.2} us | median {:.2} us | rounds {}",
+            "BENCH {label} | {name} | {} | min {:.2} us | median {:.2} us | rounds {} | calm {:.2} us",
             NAMES[w],
             t.iter().copied().fold(f64::MAX, f64::min),
             median(t),
-            t.len()
+            t.len(),
+            calm(w)
         );
     }
     println!(
-        "BENCH {label} | {name} | blood / rust, median of rounds: twin {:.3}, rows {:.3} | chunks {} | {} vertices",
+        "BENCH {label} | {name} | blood / rust, median of rounds: twin {:.3}, rows {:.3} | calm rows {:.3} | chunks {} | {} vertices",
         ratio(3, 2),
         ratio(5, 4),
+        calm(5) / calm(4),
         jobs.len(),
         verts
     );

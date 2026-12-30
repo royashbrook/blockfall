@@ -2,7 +2,7 @@
 # The whole comparison: build both sides, check every byte, then time them in alternating rounds.
 #   ./compare.sh build            Blood library, exact tests, one bench per Rust setting
 #   ./compare.sh run [rounds]     one outer round is about a minute; default 5
-#   ./compare.sh report           min and median per case and Rust setting
+#   ./compare.sh report           per case and Rust setting: fastest calls ("calm"), median, ratio
 set -euo pipefail
 cd "$(dirname "$0")"
 here=$PWD
@@ -10,7 +10,7 @@ here=$PWD
 # `-in` is the same Rust with its passes inlined into one function.
 settings=(plain plain-in thin thin-in lto-native lto-native-in)
 results="$here/target/results.txt"
-export CARGO_BUILD_JOBS=4 BFMESH_LIB_DIR="$here/target"
+export CARGO_BUILD_JOBS="${JOBS:-2}" BLOOD_JOBS="${JOBS:-2}" BFMESH_LIB_DIR="$here/target"
 
 bench() { # setting, extra environment...
     local name=$1
@@ -22,7 +22,7 @@ bench() { # setting, extra environment...
 case "${1:-}" in
 build)
     ./build.sh target
-    (cd harness && cargo test --release --offline --test exact -- --nocapture 2>&1 | grep -E "EXACT|test result|FAILED|panicked")
+    (cd harness && cargo test --release --offline --test exact -- --nocapture --test-threads 2 2>&1 | grep -E "EXACT|test result|FAILED|panicked")
     fat=(CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1)
     for tail in "" "-in"; do
         features=${tail:+--features inlined}
@@ -42,18 +42,15 @@ run)
     ;;
 report)
     awk -F' [|] ' '
+        function keep(k, a, b) { if (!(k in lo) || a < lo[k]) lo[k] = a; v[k, ++n[k]] = b }
         /^BENCH/ && $4 ~ /^min/ {
-            split($1, a, " "); split($4, m, " "); split($5, d, " ")
-            k = $2 " | " $3 " | " a[2]
-            if (!(k in lo) || m[2] + 0 < lo[k]) lo[k] = m[2] + 0
-            v[k, ++n[k]] = d[2] + 0
+            split($1, a, " "); split($5, d, " "); split($7, c, " ")
+            keep($2 " | " $3 " | " a[2], c[2] + 0, d[2] + 0)
         }
         /^BENCH/ && $3 ~ /^blood \/ rust/ {
-            split($1, a, " "); split($3, t, /[ ,]+/)
-            k = $2 " | blood / rust, rows | " a[2]
-            x = t[length(t)] + 0
-            if (!(k in lo) || x < lo[k]) lo[k] = x
-            v[k, ++n[k]] = x
+            split($1, a, " "); m = split($3, r, " "); split($4, c, " ")
+            keep($2 " | blood / rust, rows, per round | " a[2], r[m] + 0, r[m] + 0)
+            keep($2 " | blood / rust, rows, calm | " a[2], c[3] + 0, c[3] + 0)
         }
         END {
             for (k in n) {
@@ -61,7 +58,7 @@ report)
                 for (i = 1; i <= c; i++) s[i] = v[k, i]
                 for (i = 2; i <= c; i++) { x = s[i]; for (j = i - 1; j > 0 && s[j] > x; j--) s[j + 1] = s[j]; s[j + 1] = x }
                 mid = c % 2 ? s[(c + 1) / 2] : (s[c / 2] + s[c / 2 + 1]) / 2
-                printf "%s | min %.2f | median %.2f | runs %d\n", k, lo[k], mid, c
+                printf "%s | best %.3f | median %.3f | highest %.3f | runs %d\n", k, lo[k], mid, s[c], c
             }
         }' "$results" | sort
     ;;

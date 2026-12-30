@@ -1,5 +1,5 @@
 //! Compares the Blood chunk mesher with the engine's Rust one, and with a Rust twin of the
-//! Blood algorithm. See ../README.md.
+//! Blood algorithm. Run ../compare.sh.
 
 pub mod blood;
 pub mod cases;

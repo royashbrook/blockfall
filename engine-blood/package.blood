@@ -1,4 +1,4 @@
-/// The Blockfall chunk mesher, ported to Blood as a measured experiment. See README.md.
+/// The Blockfall chunk mesher, ported to Blood as a measured experiment. compare.sh runs the comparison.
 Package {
     name: "bfmesh"
     src: "src"
