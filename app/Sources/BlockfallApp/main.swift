@@ -409,7 +409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildPauseOverlayDeferred()
     }
 
-    private func rebuildPauseOverlayDeferred() {
+    func rebuildPauseOverlayDeferred() {
         guard pauseOverlay != nil, !pauseRebuildPending else { return }
         pauseRebuildPending = true
         DispatchQueue.main.async { [weak self] in
@@ -423,6 +423,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pauseGame() {
+        // The character editor sits on the pause menu: leaving it leaves the menu up.
+        if charEditorOverlay != nil { closeCharacterEditor(); return }
         // ESC toggles: if the pause overlay is already up, ESC resumes (keep playing)
         // instead of being a no-op. Lets the player open the pause menu, click a graphics
         // checkbox, and ESC straight back to the game without reaching for the mouse.
@@ -689,7 +691,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             optionsStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
             optionsW,
         ])
-        container.addSubview(ov)
+        // Built again after a resize, which must not cover an open character editor.
+        if let editor = charEditorOverlay {
+            container.addSubview(ov, positioned: .below, relativeTo: editor)
+        } else {
+            container.addSubview(ov)
+        }
         pauseOverlay = ov
         ov.layoutSubtreeIfNeeded()
     }
@@ -786,8 +793,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let gv = gameView { window.makeFirstResponder(gv) }
     }
 
-    // #71 character editor: a focused overlay with a live portrait preview and a row of
-    // +/- pickers for each trait. Changes save and apply to the player immediately.
+    // #71 character editor: a focused overlay with a live portrait preview beside a list of
+    // +/- pickers, one for each trait. The list scrolls when the window is small; the title
+    // and the buttons under it always stay in view. Changes save and apply to the player immediately.
     @objc private func openCharacterEditor() {
         guard let parent = window.contentView else { return }
         editorAppearance = CharacterAppearance.load()
@@ -796,6 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ov.autoresizingMask = [.width, .height]
         ov.wantsLayer = true
         ov.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: 0.82).cgColor
+        ov.appearance = NSAppearance(named: .darkAqua)
 
         let title = NSTextField(labelWithString: "Customize Character")
         title.font = .boldSystemFont(ofSize: 24); title.textColor = .white
@@ -804,13 +813,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preview.character = editorAppearance
         preview.wantsLayer = true; preview.layer?.cornerRadius = 12
         preview.translatesAutoresizingMaskIntoConstraints = false
-        preview.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        preview.heightAnchor.constraint(equalToConstant: 180).isActive = true
         charPreview = preview
 
         charRowLabels = []
-        var rows: [NSView] = [title, preview]
-        for (i, name) in charTraitNames.enumerated() { rows.append(charTraitRow(i, name)) }
+        let rows = NSStackView(views: charTraitNames.enumerated().map { charTraitRow($0, $1) })
+        rows.orientation = .vertical; rows.spacing = 12; rows.alignment = .centerX
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let doc = PauseDocumentView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(rows)
+        scroll.documentView = doc
         // Randomize previews a look; Save commits it; Cancel backs out without changing
         // your real appearance.
         let actions = NSStackView(views: [
@@ -819,15 +836,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             charActionButton("Cancel",    #selector(closeCharacterEditor)),
         ])
         actions.orientation = .horizontal; actions.spacing = 10; actions.alignment = .centerY
-        rows.append(actions)
 
-        let stack = NSStackView(views: rows)
-        stack.orientation = .vertical; stack.spacing = 12; stack.alignment = .centerX
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        ov.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: ov.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: ov.centerYAnchor),
+        let card = NSView()
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.95).cgColor
+        card.layer?.cornerRadius = 18
+        ov.addSubview(card)
+        for v in [title, preview, scroll, actions] { card.addSubview(v) }
+        for v in [card, title, actions] { v.translatesAutoresizingMaskIntoConstraints = false }
+        // Wanted sizes, below the window's own size (500) so they never hold it open.
+        let wanted = [
+            card.widthAnchor.constraint(equalToConstant: 640),
+            scroll.heightAnchor.constraint(equalTo: rows.heightAnchor),
+            preview.widthAnchor.constraint(equalToConstant: 200),
+        ]
+        for c in wanted { c.priority = .init(490) }
+        NSLayoutConstraint.activate(wanted + [
+            card.centerXAnchor.constraint(equalTo: ov.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: ov.centerYAnchor),
+            card.widthAnchor.constraint(lessThanOrEqualTo: ov.widthAnchor, constant: -16),
+            card.heightAnchor.constraint(lessThanOrEqualTo: ov.heightAnchor, constant: -16),
+
+            title.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            title.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            preview.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            preview.heightAnchor.constraint(equalTo: preview.widthAnchor),
+            preview.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            scroll.leadingAnchor.constraint(equalTo: preview.trailingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            scroll.widthAnchor.constraint(greaterThanOrEqualTo: rows.widthAnchor, constant: 16),
+            scroll.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            actions.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 12),
+            actions.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            actions.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            rows.topAnchor.constraint(equalTo: doc.topAnchor),
+            rows.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            rows.centerXAnchor.constraint(equalTo: doc.centerXAnchor),
         ])
         parent.addSubview(ov)
         charEditorOverlay = ov
@@ -1056,6 +1102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func quitToMenu() {
         stopUncappedDrawPump()
         pauseOverlay?.removeFromSuperview(); pauseOverlay = nil
+        charEditorOverlay?.removeFromSuperview(); charEditorOverlay = nil
         mapOverlay?.removeFromSuperview(); mapOverlay = nil   // #182
         tradeOverlay?.removeFromSuperview(); tradeOverlay = nil   // #203
         minimapOverlay?.stop(); minimapOverlay?.removeFromSuperview(); minimapOverlay = nil  // #187

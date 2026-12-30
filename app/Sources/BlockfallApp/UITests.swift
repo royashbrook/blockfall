@@ -34,6 +34,7 @@ final class UITests {
             heldKeys(device)
             onePress(device)
             pauseMenu(device)
+            characterEditor(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -376,5 +377,43 @@ final class UITests {
         let words = NSRect(x: r.minX + 20, y: r.minY + 5, width: r.width - 28, height: r.height - 10)
         let ratio = contrast(in: rep, words.applying(CGAffineTransform(scaleX: scale, y: scale)))
         check(ratio >= 4.5, "\(title) has a contrast of only \(String(format: "%.1f", ratio)) (\(place))")
+    }
+
+    private func characterEditor(_ device: MTLDevice) {
+        begin("the character editor")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let root = app.window.contentView else { check(false, "no game"); return }
+        func open() {
+            button("Customize Character", in: root)?.performClick(nil)
+            check(app.charEditorOverlay != nil, "the editor must open")
+        }
+        func press(_ title: String) { app.charEditorOverlay.flatMap { button(title, in: $0) }?.performClick(nil) }
+        send(.keyDown, esc, to: app)
+        open()
+        for size in [NSSize(width: 1280, height: 800), NSSize(width: 700, height: 500), NSSize(width: 560, height: 440)] {
+            shot(root, size, "character-\(Int(size.width))")
+            app.rebuildPauseOverlayDeferred()   // what a resize does
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            for title in ["Randomize", "Save", "Cancel"] {
+                guard let editor = app.charEditorOverlay, let b = button(title, in: editor) else {
+                    check(false, "no \(title) button"); continue
+                }
+                let middle = b.convert(NSPoint(x: b.bounds.midX, y: b.bounds.midY), to: root.superview)
+                check(root.bounds.contains(b.convert(b.bounds, to: root)) && root.hitTest(middle) === b,
+                      "\(title) can't be clicked at \(Int(size.width))x\(Int(size.height))")
+            }
+        }
+        let before = CharacterAppearance.load()
+        press("Randomize")
+        send(.keyDown, esc, to: app)
+        check(app.charEditorOverlay == nil, "Esc must leave the editor")
+        check(app.pauseOverlay != nil && app.gameView?.worldIsPaused == true, "the game must stay paused after Esc")
+        check(CharacterAppearance.load() == before, "Esc must not keep the new look")
+        open()
+        press("Randomize"); press("Randomize")
+        press("Save")
+        check(app.charEditorOverlay == nil && app.pauseOverlay != nil, "Save must go back to the pause menu")
+        check(CharacterAppearance.load() != before, "Save must keep the new look")
     }
 }
