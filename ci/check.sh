@@ -46,6 +46,14 @@ grep -q "sparkle-project/Sparkle\", exact: \"$(plutil -extract CFBundleShortVers
 [ -f "$ROOT/build/Blockfall.app/Contents/Resources/Sparkle-LICENSE.txt" ] || FAIL=1
 [ "$(plutil -extract SUFeedURL raw "$PLIST")" = \
   "https://github.com/royashbrook/blockfall/releases/latest/download/appcast.xml" ] || FAIL=1
+# Playing together needs both keys: without them macOS hides the local network from the app.
+SERVICE="$(awk -F'"' '/serviceType = /{ sub(/\.$/, "", $2); print $2 }' "$ROOT/app/Sources/BlockfallApp/NetDiscovery.swift")"
+for P in "$PLIST" "$ROOT/ipad/BlockfallPad/Info.plist"; do
+  if [ -z "$SERVICE" ] || [ "$(plutil -extract NSBonjourServices.0 raw "$P")" != "$SERVICE" ] \
+     || ! plutil -extract NSLocalNetworkUsageDescription raw "$P" >/dev/null; then
+    echo "FAIL: $P must list the Bonjour service $SERVICE and say why it uses the network"; FAIL=1
+  fi
+done
 otool -l "$BIN" | grep '@executable_path/../Frameworks' >/dev/null || FAIL=1
 "$BIN" --selftest || FAIL=1
 # #239 dialogue smoke: the REAL dialogue overlay opens offscreen with its exit

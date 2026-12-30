@@ -68,6 +68,8 @@ cat > "$APP_OUT/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSBonjourServices</key><array><string>_blockfall._udp</string></array>
+  <key>NSLocalNetworkUsageDescription</key><string>Blockfall uses your local network to find and join family multiplayer games.</string>
   <key>SUFeedURL</key><string>https://github.com/royashbrook/blockfall/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>7tBlyVffiHJNDDc76Chm2CZ7Y61/xfUVk3sPWvC9dm8=</string>
 </dict></plist>
