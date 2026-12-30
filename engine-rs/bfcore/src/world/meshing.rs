@@ -1,4 +1,10 @@
 use super::*;
+use std::cell::RefCell;
+
+thread_local! {
+    // One mesher per worker thread, used again for every job. It goes when the thread does.
+    static MESHER: RefCell<GreedyMesher> = RefCell::new(GreedyMesher::new());
+}
 
 impl<'c> World<'c> {
     pub(super) fn gpu_alloc(&self, bytes: u32) -> bf_gpu_buffer {
@@ -438,7 +444,7 @@ impl<'c> World<'c> {
             add(&mut chunks, d);
         }
         let mut filled_loot_barrels = HashSet::new();
-        if let Some(chunk) = chunks.get(&cc) {
+        if let Some(chunk) = chunks.get(&cc).filter(|ch| ch.palette().contains(&CHEST)) {
             for z in 0..KCHUNK_DIM as usize {
                 for y in 0..KCHUNK_DIM as usize {
                     for x in 0..KCHUNK_DIM as usize {
@@ -474,9 +480,8 @@ impl<'c> World<'c> {
         }
         let version = self.mesh_version(cc);
         self.mesh_inflight.insert(cc);
-        let mesher = GreedyMesher::new();
         let job = move || {
-            let (mr, vbytes, ibytes) = mesher.mesh(cc, &snap, false);
+            let (mr, vbytes, ibytes) = MESHER.with_borrow_mut(|m| m.mesh(cc, &snap, false));
             let empty = mr.empty || mr.index_count == 0;
             let _ = tx.send(MeshJobResult {
                 cc,

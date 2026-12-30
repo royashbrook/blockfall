@@ -236,6 +236,21 @@ impl mesher::Chunk for PaletteChunk {
     fn is_uniform(&self) -> bool {
         PaletteChunk::is_uniform(self)
     }
+    fn may_hold(&self, id: BlockId) -> bool {
+        self.palette().contains(&id)
+    }
+    fn packed_light(&self, x: usize, y: usize, z: usize) -> u8 {
+        self.light_row(y, z).map_or(mesher::OPEN_SKY, |row| row[x])
+    }
+    fn read_row(&self, y: usize, z: usize, out: &mut [BlockId; 16]) {
+        PaletteChunk::read_row(self, y, z, out);
+    }
+    fn read_light_row(&self, y: usize, z: usize, out: &mut [u8; 16]) {
+        match self.light_row(y, z) {
+            Some(row) => *out = *row,
+            None => out.fill(mesher::OPEN_SKY),
+        }
+    }
 }
 
 impl mesher::ChunkStore for ChunkStore {

@@ -98,7 +98,7 @@ fn duration_ms(d: Duration) -> f64 {
 }
 
 fn report_mesh_case(label: &str, store: &ChunkStore, cc: ChunkCoord, n: usize) {
-    let mesher = GreedyMesher::new();
+    let mut mesher = GreedyMesher::new();
     let (warm, _, _) = mesher.mesh(cc, store, false);
     assert!(!warm.empty, "{label} produced an empty mesh");
 

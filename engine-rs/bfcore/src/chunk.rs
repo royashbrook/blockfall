@@ -54,6 +54,42 @@ impl PaletteChunk {
     pub fn is_uniform(&self) -> bool {
         self.bits == 0
     }
+
+    /// Every id the chunk has held. It may name some that are gone.
+    pub fn palette(&self) -> &[BlockId] {
+        &self.palette
+    }
+
+    /// Unpack the 16 blocks along x at (y, z). Cheaper than 16 calls to `get`.
+    #[inline]
+    pub fn read_row(&self, ly: usize, lz: usize, out: &mut [BlockId; CHUNK_DIM]) {
+        if self.bits == 0 {
+            out.fill(self.palette[0]);
+            return;
+        }
+        let bits = self.bits as usize;
+        let per_word = 64 / bits;
+        let mask = (1u64 << bits) - 1;
+        let start = Self::voxel(0, ly, lz);
+        for (k, part) in out.chunks_mut(per_word).enumerate() {
+            let n = start + k * per_word;
+            let mut w = self.data[n / per_word] >> ((n % per_word) * bits);
+            for b in part {
+                *b = self.palette[(w & mask) as usize];
+                w >>= bits;
+            }
+        }
+    }
+
+    /// Packed light (sky << 4 | block) along x at (y, z), or None while the chunk is unlit.
+    #[inline]
+    pub fn light_row(&self, ly: usize, lz: usize) -> Option<&[u8; CHUNK_DIM]> {
+        if self.light.is_empty() {
+            return None;
+        }
+        let at = Self::voxel(0, ly, lz);
+        self.light[at..at + CHUNK_DIM].try_into().ok()
+    }
     pub fn revision(&self) -> u32 {
         self.revision
     }
