@@ -204,6 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowResizedWhilePaused(_:)),
             name: NSWindow.didResizeNotification, object: window)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(macWillSleep(_:)),
+            name: NSWorkspace.willSleepNotification, object: nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         // --playtest: boot straight into a fresh world (skips the menu) so the
@@ -1036,10 +1039,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Losing focus (Cmd-Tab/Cmd-H) means keyUp/mouseUp won't arrive — clear held
     // input and release the mouse so the player doesn't return to a stuck-walking
     // character or a hidden cursor.
+    // It is also a good moment to save. (While playing, the engine saves every minute.)
     func applicationWillResignActive(_: Notification) {
+        renderer?.saveWorld()
         gameView?.clearInput()
         if gameView?.isCaptured == true { gameView?.releaseMouse() }
     }
+
+    // Closing the lid with the game in front does not resign it first. The battery may
+    // run out before the Mac wakes, so this save is finished before it sleeps.
+    @objc private func macWillSleep(_: Notification) { renderer?.saveWorld() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
 

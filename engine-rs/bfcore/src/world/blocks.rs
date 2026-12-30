@@ -43,6 +43,7 @@ impl<'c> World<'c> {
         self.mark_dirty(cc);
         self.urgent_dirty.insert(cc); // player-visible edit: jump the mesh queue
         self.edited.insert(cc);
+        self.unsaved.insert(cc);
         // A block changed: re-stamp this chunk's column into the toroidal shadow grid.
         self.shadow.refill_cols.insert((cc.x, cc.z));
         if !from_remote {

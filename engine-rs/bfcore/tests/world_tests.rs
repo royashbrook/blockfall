@@ -3542,6 +3542,11 @@ fn artisan_growth_preserves_player_blocks_through_promotion_and_load() {
     let _ = world.debug_generate_chunk_at(player.0, player.1, player.2);
     let _ = world.debug_generate_chunk_at(clean.0, clean.1, clean.2);
     world.debug_edit(player.0, player.1, player.2, world::BRICK);
+    // A player block in the clean plot's chunk too, and all of it saved once: the shops
+    // that grow into those chunks after that have to reach the next save.
+    let beside = clean.2 + if clean.2.rem_euclid(16) == 15 { -1 } else { 1 };
+    world.debug_edit(clean.0, clean.1, beside, world::BRICK);
+    assert!(world.save(&path));
 
     world.debug_set_village_tier(ax, az, 2);
     assert_eq!(

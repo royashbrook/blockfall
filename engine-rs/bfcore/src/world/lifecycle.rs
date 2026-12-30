@@ -78,6 +78,10 @@ impl<'c> World<'c> {
             seed: 0,
             save_dir: None,
             guest: false,
+            unsaved: HashSet::new(),
+            saved_in: None,
+            saving: None,
+            since_autosave: 0.0,
             pos: V3::new(0.0, 12.0, 0.0),
             yaw: 0.0,
             pitch: 0.0,
@@ -364,6 +368,8 @@ impl<'c> World<'c> {
     /// the player (settings, callbacks, backpack) is carried over, so anything added
     /// to World later starts fresh without being listed here.
     pub(super) fn clear_world(&mut self) {
+        // Its folder may be used again right away, so no thread may still be writing.
+        let _ = self.finish_saving();
         for rec in self.meshes.values().filter(|r| r.has_buffers) {
             self.gpu_free(rec.vbuf.handle);
             self.gpu_free(rec.ibuf.handle);

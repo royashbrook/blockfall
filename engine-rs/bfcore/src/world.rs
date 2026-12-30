@@ -622,6 +622,13 @@ pub struct World<'c> {
     save_dir: Option<String>,
     // The world on screen belongs to the host this player joined: never save it here.
     guest: bool,
+    // Edited chunks that `saved_in` does not have yet. Everything else is in there, so
+    // a save only writes these and the few small files.
+    unsaved: HashSet<ChunkCoord>,
+    saved_in: Option<String>,
+    // A save still being written on its own thread, and the chunks it holds.
+    saving: Option<(std::thread::JoinHandle<std::io::Result<()>>, Vec<ChunkCoord>)>,
+    since_autosave: f64,
 
     pos: V3,
     yaw: f32,

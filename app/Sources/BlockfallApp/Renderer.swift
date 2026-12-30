@@ -1115,6 +1115,11 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     var onDialogue: ((Int) -> Void)?   // #82 villager dialogue hook (npc_id), wired by the app
     func handleEvent(_ ev: bf_event) {
+        // Every failed save ends up here, the engine's own ones too. The player gets a
+        // message from the engine; the reason goes in the log.
+        if ev.kind == BF_EVT_SAVE_DONE, ev.i != 0, let e = engine {
+            NSLog("Blockfall: the world was not saved: %@", String(cString: bf_last_error(e)))
+        }
         guard ev.kind == BF_EVT_SFX else { return }
         switch ev.i {
         case 0:                                    // packed: (blockId<<4 | soundClass)
@@ -1148,12 +1153,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     @discardableResult
     func saveWorld() -> Bool {
         guard let e = engine else { return false }
-        let result = bf_world_save(e)
-        if result != BF_OK {
-            NSLog("Blockfall: world checkpoint failed (%d): %@", result.rawValue,
-                  String(cString: bf_last_error(e)))
-        }
-        return result == BF_OK
+        return bf_world_save(e) == BF_OK
     }
 
     func shutdown() {

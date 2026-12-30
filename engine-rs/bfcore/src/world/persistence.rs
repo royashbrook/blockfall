@@ -4,7 +4,7 @@ use std::io;
 
 impl<'c> World<'c> {
     /// try_save, for callers that only need to know whether it worked.
-    pub fn save(&self, dir: &str) -> bool {
+    pub fn save(&mut self, dir: &str) -> bool {
         self.try_save(dir).is_ok()
     }
 
@@ -13,21 +13,88 @@ impl<'c> World<'c> {
         self.try_load(dir).is_ok()
     }
 
-    /// Save the world, all of it or nothing.
+    /// Save the world, all of it or nothing, and be done when this returns.
     // A guest has nothing to save: their own world was saved when they joined, and the
     // one on screen is the host's.
-    pub fn try_save(&self, dir: &str) -> io::Result<()> {
+    pub fn try_save(&mut self, dir: &str) -> io::Result<()> {
         if self.guest {
             return Ok(());
         }
-        write_save(dir, &self.save_files())
+        // If an autosave just failed, its chunks are unsaved again and go in this one.
+        let _ = self.finish_saving();
+        let chunks = self.take_unsaved(dir);
+        let result = write_save(dir, &self.save_files(&chunks));
+        if let Err(e) = &result {
+            self.unsaved.extend(chunks);
+            self.tell_not_saved(e);
+        }
+        result
+    }
+
+    fn tell_not_saved(&mut self, e: &io::Error) {
+        self.toast(match e.kind() {
+            io::ErrorKind::StorageFull => "The disk is full! Your world was not saved.",
+            _ => "Your world could not be saved!",
+        });
+    }
+
+    /// Save every minute of play. The files are put together here, which takes well
+    /// under a millisecond, and written on their own thread, so no frame waits for the
+    /// disk. Returns how a save went on the first frame after it is done.
+    pub fn autosave(&mut self, dt: f64) -> Option<io::Result<()>> {
+        const EVERY_SECONDS: f64 = 60.0;
+        self.since_autosave += dt;
+        if self.saving.is_none() && self.since_autosave >= EVERY_SECONDS {
+            self.since_autosave = 0.0;
+            let dir = self.save_dir.clone()?;
+            let chunks = self.take_unsaved(&dir);
+            let files = self.save_files(&chunks);
+            let thread = std::thread::spawn(move || write_save(&dir, &files));
+            self.saving = Some((thread, chunks));
+        }
+        if !self.saving.as_ref()?.0.is_finished() {
+            return None;
+        }
+        let result = self.finish_saving();
+        if let Err(e) = &result {
+            self.tell_not_saved(e);
+        }
+        Some(result)
+    }
+
+    /// Wait for the save that is being written, if there is one.
+    pub fn finish_saving(&mut self) -> io::Result<()> {
+        let Some((thread, chunks)) = self.saving.take() else {
+            return Ok(());
+        };
+        let result = thread
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the save stopped halfway")));
+        if result.is_err() {
+            self.unsaved.extend(chunks);
+        }
+        result
+    }
+
+    /// The edited chunks a save in `dir` has to write. All of them if this world was not
+    /// kept there before, or the folder was emptied since.
+    fn take_unsaved(&mut self, dir: &str) -> Vec<ChunkCoord> {
+        if self.saved_in.as_deref() != Some(dir)
+            || !std::path::Path::new(&format!("{dir}/world.meta")).exists()
+        {
+            self.unsaved = self.edited.clone();
+            self.saved_in = Some(dir.to_string());
+        }
+        self.unsaved.drain().collect()
     }
 
     /// Load the world in `dir`. NotFound: nothing was ever saved there. InvalidData: a
     /// file is damaged; the error names it, and no world is loaded.
     pub fn try_load(&mut self, dir: &str) -> io::Result<()> {
+        let _ = self.finish_saving();
         let files = read_save(dir)?;
         self.clear_world();
+        self.saved_in = Some(dir.to_string());
         let result = self.read_files(&files);
         if result.is_err() {
             self.clear_world();
@@ -36,7 +103,7 @@ impl<'c> World<'c> {
     }
 
     // Only player-EDITED chunks are persisted; pure-procedural chunks regen from seed.
-    fn save_files(&self) -> SaveFiles {
+    fn save_files(&self, chunks: &[ChunkCoord]) -> SaveFiles {
         let mut files = SaveFiles::new();
         {
             let mut buf: Vec<u8> = Vec::new();
@@ -121,7 +188,7 @@ impl<'c> World<'c> {
             }
             files.push(("player.dat".into(), buf));
         }
-        for &cc in &self.edited {
+        for &cc in chunks {
             if let Some(ch) = self.store.get(cc) {
                 files.push((Self::chunk_file(cc), ch.serialize()));
             }

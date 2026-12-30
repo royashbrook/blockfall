@@ -128,6 +128,8 @@ type NetQueue = std::rc::Rc<RefCell<Vec<(u16, crate::net::NetChannel, Vec<u8>)>>
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // The app may quit or delete the folder next.
+        let _ = self.world.finish_saving();
         // Drop the World (and the 'static borrows it holds) BEFORE the boxes it
         // borrows from. After this, the boxes drop normally in field order.
         // SAFETY: world is live (constructed in bf_engine_create) and dropped
@@ -382,6 +384,16 @@ pub unsafe extern "C" fn bf_world_save(e: bf_engine) -> bf_result {
     if let Err(err) = saved {
         set_err(&err.to_string());
     }
+    tell_save_done(e, ok);
+    if ok {
+        bf_result::BF_OK
+    } else {
+        bf_result::BF_ERR_IO
+    }
+}
+
+/// After a failure the reason is in bf_last_error.
+fn tell_save_done(e: &Engine, ok: bool) {
     if let Some(fn_) = e.evt_fn {
         let ev = bf_event {
             kind: bf_event_kind::BF_EVT_SAVE_DONE,
@@ -393,11 +405,6 @@ pub unsafe extern "C" fn bf_world_save(e: bf_engine) -> bf_result {
             fz: 0.0,
         };
         fn_(e.evt_user, &ev as *const bf_event);
-    }
-    if ok {
-        bf_result::BF_OK
-    } else {
-        bf_result::BF_ERR_IO
     }
 }
 
@@ -426,6 +433,12 @@ pub unsafe extern "C" fn bf_frame_begin(
     e.clock += real_dt;
     if e.world_ready {
         e.world.update(&input, real_dt);
+        if let Some(saved) = e.world.autosave(real_dt) {
+            if let Err(err) = &saved {
+                set_err(&err.to_string());
+            }
+            tell_save_done(e, saved.is_ok());
+        }
         let armor = [e.world.armor_mask(), e.world.armor_tier_bits()];
         if e.player_appearance._reserved != armor {
             e.player_appearance._reserved = armor;

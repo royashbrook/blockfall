@@ -311,6 +311,118 @@ fn a_game_killed_while_saving_leaves_a_whole_world() {
     println!("{journals} of 12 kills landed between two files of a save");
 }
 
+/// Nobody quits, nobody saves: after a minute of play the world is on the disk.
+#[test]
+fn a_minute_of_play_is_saved_without_quitting() {
+    extern "C" fn on_event(saves: *mut c_void, ev: *const bf_event) {
+        unsafe {
+            if (*ev).kind == bf_event_kind::BF_EVT_SAVE_DONE {
+                (*(saves as *mut Vec<i32>)).push((*ev).i);
+            }
+        }
+    }
+    let d = dir("autosave");
+    let mut saves: Vec<i32> = Vec::new();
+    let exists = || std::path::Path::new(&format!("{d}/world.meta")).exists();
+    unsafe {
+        let (e, _k) = engine(&d);
+        bf_set_event_callback(e, Some(on_event), &mut saves as *mut _ as *mut c_void);
+        assert_eq!(bf_world_new(e, 777), bf_result::BF_OK);
+        for _ in 0..590 {
+            bf_frame_begin(e, &idle(), 0.1);
+        }
+        assert!(!exists(), "59 seconds: not yet");
+        for _ in 0..200 {
+            bf_frame_begin(e, &idle(), 0.0); // paused: no time passes
+        }
+        assert!(!exists(), "a paused game does not save over and over");
+        for _ in 0..20 {
+            bf_frame_begin(e, &idle(), 0.1);
+        }
+        for _ in 0..500 {
+            bf_frame_begin(e, &idle(), 0.0);
+            if !saves.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let opens = {
+            let (c, x) = registry();
+            new_world(&c, &x).load(&d)
+        };
+        bf_engine_destroy(e);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(saves, [0], "one save, and it worked");
+        assert!(opens);
+    }
+}
+
+fn wait_for_autosave(w: &mut World) -> std::io::Result<()> {
+    if let Some(done) = w.autosave(60.0) {
+        return done;
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if let Some(done) = w.autosave(0.0) {
+            return done;
+        }
+    }
+}
+
+/// Autosaves only write what changed. Nothing may fall between two of them: not a block
+/// placed while one is being written, and not the blocks of one that failed.
+#[test]
+fn autosaves_that_fail_or_overlap_with_building_lose_nothing() {
+    let (c, x) = registry();
+    let d = dir("autosave-parts");
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    w.set_save_dir(&d);
+    let read = |spots: &[i32]| {
+        let mut back = new_world(&c, &x);
+        back.try_load(&d).unwrap();
+        spots.iter().map(|&bx| back.debug_block_at(bx, 40, 5)).collect::<Vec<_>>()
+    };
+    w.debug_edit(5, 40, 5, world::BRICK);
+    wait_for_autosave(&mut w).unwrap();
+    assert_eq!(read(&[5]), [world::BRICK]);
+
+    // A chunk that did not change is not written again.
+    let first = format!("{d}/c_0_2_0.chunk");
+    let written = std::fs::metadata(&first).unwrap().modified().unwrap();
+    w.debug_edit(100, 40, 5, world::BRICK);
+    wait_for_autosave(&mut w).unwrap();
+    assert_eq!(std::fs::metadata(&first).unwrap().modified().unwrap(), written);
+
+    // Same chunk, changed again right after the save has taken its copy.
+    w.debug_edit(200, 40, 5, world::BRICK);
+    let _ = w.autosave(60.0);
+    w.debug_edit(201, 40, 5, world::BRICK);
+    assert!(w.save(&d));
+    assert_eq!(read(&[5, 100, 200, 201]), [world::BRICK; 4]);
+
+    // The disk refuses one autosave. The player hears it, and the next one has it all.
+    std::fs::create_dir(format!("{d}/save.journal.tmp")).unwrap();
+    w.debug_edit(300, 40, 5, world::BRICK);
+    assert!(wait_for_autosave(&mut w).is_err());
+    let mut f: bf_render_frame = unsafe { std::mem::zeroed() };
+    w.build_frame(&mut f, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), 0.0);
+    let toast = String::from_utf8_lossy(&f.hud.achievement_toast).to_string();
+    assert_eq!(read(&[5, 100, 200, 201]), [world::BRICK; 4], "the save before it is intact");
+    std::fs::remove_dir(format!("{d}/save.journal.tmp")).unwrap();
+    wait_for_autosave(&mut w).unwrap();
+    let got = read(&[5, 100, 200, 201, 300]);
+
+    // Someone emptied the folder while the game was open: write everything again.
+    std::fs::remove_dir_all(&d).unwrap();
+    wait_for_autosave(&mut w).unwrap();
+    let again = read(&[5, 100, 200, 201, 300]);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(toast.contains("could not be saved"), "{toast}");
+    assert_eq!(got, [world::BRICK; 5]);
+    assert_eq!(again, [world::BRICK; 5]);
+}
+
 /// Worlds from before the map wrapped around hold chunks under negative names. The next
 /// save writes them under the new name, and the old file must not win after that.
 #[test]

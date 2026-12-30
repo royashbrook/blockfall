@@ -399,7 +399,9 @@ typedef struct bf_render_frame {
 } bf_render_frame;
 
 /* ---- Frame-tick functions (defined here so bf_render_frame is complete) -- */
-/* [MAIN] Sample continuous input + advance camera/interp. real_dt seconds.  */
+/* [MAIN] Sample continuous input + advance camera/interp. real_dt seconds.
+ * Also saves the world after every minute of play, writing on another thread, and
+ * reports it with BF_EVT_SAVE_DONE.                                         */
 BF_API bf_result bf_frame_begin(bf_engine e, const bf_frame_input* in, double real_dt);
 /* [MAIN] Fill `out` with a borrowed view of this frame's render data.
  * Pointers inside remain valid until bf_frame_end(). DO NOT free.           */
@@ -470,7 +472,7 @@ typedef enum bf_event_kind {
     BF_EVT_REGION_RESTORED= 6,  /* a Dim region flipped to colour            */
     BF_EVT_PEER_JOINED    = 7,  /* co-op                                      */
     BF_EVT_PEER_LEFT      = 8,
-    BF_EVT_SAVE_DONE      = 9,
+    BF_EVT_SAVE_DONE      = 9,  /* i=0 saved, 1 failed (see bf_last_error)    */
     BF_EVT_ERROR          = 10  /* i=bf_result; non-fatal notice              */
 } bf_event_kind;
 

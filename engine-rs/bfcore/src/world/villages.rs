@@ -880,6 +880,9 @@ impl<'c> World<'c> {
                 };
                 if self.apply_settlement_growth_to_chunk(cc, &mut chunk) {
                     self.store.insert(chunk);
+                    if self.edited.contains(&cc) {
+                        self.unsaved.insert(cc);
+                    }
                     self.dirty_chunk_and_resident_neighbours(cc);
                     self.shadow.refill_cols.insert((cc.x, cc.z));
                 }
