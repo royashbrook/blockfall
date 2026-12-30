@@ -119,7 +119,12 @@ final class GuideController: NSObject {
         }
     }
 
+    /// The G that opened the panel is still down: its repeats must not type "ggg" into it.
+    private var openedByHeldG = false
+
     private func handle(_ event: NSEvent) -> NSEvent? {
+        if event.isARepeat, event.keyCode == 5, openedByHeldG { return nil }
+        openedByHeldG = false
         // Don't steal keys while the user is typing into a text field anywhere
         // (including our own input field) — let normal text editing happen.
         if isEditingText() {
@@ -132,8 +137,9 @@ final class GuideController: NSObject {
         }
 
         switch event.keyCode {
-        case 5: // 'G' — toggle the Guide panel
+        case 5 where event.isOnePress: // 'G' — toggle the Guide panel
             togglePanel()
+            openedByHeldG = true
             return nil // swallow so the game doesn't also see this 'G'
         case 53: // Esc — close the panel if it's open (otherwise pass through)
             if panel?.isVisible == true {

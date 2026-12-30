@@ -162,6 +162,7 @@ final class GameView: MTKView {
 
     // ---- keyboard ----------------------------------------------------------
     override func keyDown(with e: NSEvent) {
+        guard e.isOnePress else { return }
         if e.keyCode == K.esc {
             // Esc priority: close the chest panel, then the quest log, then the
             // inventory, else pause. The chest is engine-owned, so we ask the engine to
@@ -294,4 +295,10 @@ final class GameView: MTKView {
         }
     }
     var isCaptured: Bool { captured }
+}
+
+extension NSEvent {
+    /// A key going down once. Holding a key sends it again and again, and with Command it
+    /// belongs to the menus: neither may switch a mode, host a game or open a panel.
+    var isOnePress: Bool { !isARepeat && !modifierFlags.contains(.command) }
 }

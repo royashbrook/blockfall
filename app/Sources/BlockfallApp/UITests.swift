@@ -32,6 +32,7 @@ final class UITests {
             GameView.movesCursor = false
             playingAWorld(device)
             heldKeys(device)
+            onePress(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -266,5 +267,40 @@ final class UITests {
         send(.flagsChanged, 55, .command, to: app)
         send(.flagsChanged, 55, to: app)
         check(!moving(), "still moving after W was let go under Command")
+    }
+
+    private func onePress(_ device: MTLDevice) {
+        begin("one press, one action")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView else { check(false, "no game"); return }
+        var hosted = 0, joined = 0
+        game.onHost = { hosted += 1 }
+        game.onJoin = { joined += 1 }
+        /// How often a key acts: actions for the engine, games hosted and joined, panels.
+        func acts(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], held: Bool) -> Int {
+            _ = game.drainActions(); hosted = 0; joined = 0
+            send(.keyDown, code, flags, again: held, to: app)
+            let panel = app.mapOverlay != nil || app.pauseOverlay != nil
+            app.mapOverlay?.onClose?()
+            if app.pauseOverlay != nil { send(.keyDown, esc, to: app) }
+            return game.drainActions().filter { $0.kind != BF_ACT_MINE_STOP }.count + hosted + joined
+                + (panel ? 1 : 0) + (game.consumeScreenshotRequest() ? 1 : 0)
+        }
+        let keys: [(String, UInt16)] = [("C", 8), ("H", 4), ("J", 38), ("Q", 12), ("T", 17), ("M", 46),
+                                        ("Esc", 53), ("backslash", 42), ("E", 14), ("E", 14), ("1", 18)]
+        for (name, code) in keys {
+            check(acts(code, held: false) == 1, "\(name) must act once when it is pressed")
+            check(acts(code, held: true) == 0, "\(name) must not act again while it is held")
+            check(acts(code, .command, held: false) == 0, "\(name) must not act with Command")
+        }
+        send(.keyDown, M, to: app)
+        send(.keyDown, M, again: true, to: app)
+        check(app.mapOverlay != nil, "holding M must not close the map again")
+        app.mapOverlay?.onClose?()
+        app.openTrade(npcId: 4)
+        send(.keyDown, esc, again: true, to: app)
+        check(app.tradeOverlay != nil, "an Esc held from before must not close the trade panel")
+        app.tradeOverlay?.onClose?()
     }
 }
