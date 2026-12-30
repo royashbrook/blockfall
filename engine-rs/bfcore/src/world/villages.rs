@@ -298,113 +298,70 @@ impl<'c> World<'c> {
         }
     }
 
-    fn fortress_gate_cell(dx: i32, dz: i32) -> bool {
+    /// The columns of the outer wall, as offsets from the city's centre.
+    fn fortress_ring() -> impl Iterator<Item = (i32, i32)> {
         let r = Self::FORTRESS_R;
-        (dx.abs() == r && dz.abs() <= Self::FORTRESS_GATE_HALF_WIDTH)
-            || (dz.abs() == r && dx.abs() <= Self::FORTRESS_GATE_HALF_WIDTH)
+        (-r..=r)
+            .flat_map(move |dz| (-r..=r).map(move |dx| (dx, dz)))
+            .filter(move |&(dx, dz)| dx.abs().max(dz.abs()) == r)
+    }
+
+    /// What stands in one column of the wall, from the first block above the ground up.
+    fn fortress_column(dx: i32, dz: i32) -> Vec<BlockId> {
+        let height = Self::FORTRESS_WALL_HEIGHT as usize;
+        // How far along the wall from the middle of its gate.
+        let along = dx.abs().min(dz.abs());
+        if along <= Self::FORTRESS_GATE_HALF_WIDTH {
+            // A stone lintel and tall posts make each five-wide opening read as a
+            // gatehouse. The raised bars remain visible above the lintel.
+            let mut column = vec![Self::IRON_GATE; height];
+            column.push(Self::WALL_STONE);
+            column
+        } else if along == Self::FORTRESS_GATE_HALF_WIDTH + 1 {
+            // Lamps flank all four gatehouses.
+            let mut column = vec![Self::WALL_STONE; 8];
+            column.push(Self::LAMP);
+            column
+        } else {
+            let battlement = usize::from((dx + dz).rem_euclid(2) == 0);
+            vec![Self::WALL_STONE; height + battlement]
+        }
+    }
+
+    /// The same column as #327 (released in 0.1.0) built it: walls three high, gates
+    /// three wide that opened by lifting the bars. None: it put nothing there.
+    fn legacy_fortress_column(dx: i32, dz: i32, open: bool) -> [Option<BlockId>; 6] {
+        let along = dx.abs().min(dz.abs());
+        let bars = Some(Self::IRON_GATE);
+        let stone = Some(Self::WALL_STONE);
+        if along <= 1 && open {
+            [None, None, None, bars, bars, bars]
+        } else if along <= 1 {
+            [bars, bars, bars, None, None, None]
+        } else {
+            let battlement = stone.filter(|_| (dx + dz).rem_euclid(2) == 0);
+            let lamp = Some(Self::LAMP).filter(|_| along == 2);
+            [stone, stone, stone, battlement, lamp, None]
+        }
+    }
+
+    /// The first block above the ground of a wall column.
+    fn fortress_foot(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> IVec3 {
+        let x = Self::wrap_block(cx + dx);
+        let z = Self::wrap_block(cz + dz);
+        IVec3 { x, y: worldgen::worldgen_surface_height(x, z, self.seed) + 1, z }
+    }
+
+    fn stamp_fortress_column(&mut self, cx: i32, cz: i32, dx: i32, dz: i32) {
+        let foot = self.fortress_foot(cx, cz, dx, dz);
+        for (y, b) in (foot.y..).zip(Self::fortress_column(dx, dz)) {
+            self.set_block_internal(IVec3 { y, ..foot }, b);
+        }
     }
 
     fn stamp_fortress(&mut self, cx: i32, cz: i32) {
-        let r = Self::FORTRESS_R;
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx.abs() != r && dz.abs() != r {
-                    continue;
-                }
-                let wx = Self::wrap_block(cx + dx);
-                let wz = Self::wrap_block(cz + dz);
-                let surf = worldgen::worldgen_surface_height(wx, wz, self.seed);
-                let gate = Self::fortress_gate_cell(dx, dz);
-                for dy in 1..=Self::FORTRESS_WALL_HEIGHT {
-                    self.set_block_internal(
-                        IVec3 {
-                            x: wx,
-                            y: surf + dy,
-                            z: wz,
-                        },
-                        if gate { Self::IRON_GATE } else { Self::WALL_STONE },
-                    );
-                }
-                if !gate && (dx + dz).rem_euclid(2) == 0 {
-                    self.set_block_internal(
-                        IVec3 {
-                            x: wx,
-                            y: surf + Self::FORTRESS_WALL_HEIGHT + 1,
-                            z: wz,
-                        },
-                        Self::WALL_STONE,
-                    );
-                }
-            }
-        }
-        // A stone lintel and tall posts make each five-wide opening read as a
-        // gatehouse. The raised bars remain visible above the lintel.
-        for &(x_gate, side) in &[(true, -1), (true, 1), (false, -1), (false, 1)] {
-            for offset in -Self::FORTRESS_GATE_HALF_WIDTH..=Self::FORTRESS_GATE_HALF_WIDTH {
-                let (wx, wz) = if x_gate {
-                    (cx + side * r, cz + offset)
-                } else {
-                    (cx + offset, cz + side * r)
-                };
-                let wx = Self::wrap_block(wx);
-                let wz = Self::wrap_block(wz);
-                let surf = worldgen::worldgen_surface_height(wx, wz, self.seed);
-                self.set_block_internal(
-                    IVec3 {
-                        x: wx,
-                        y: surf + Self::FORTRESS_WALL_HEIGHT + 1,
-                        z: wz,
-                    },
-                    Self::WALL_STONE,
-                );
-            }
-            for offset in [
-                -Self::FORTRESS_GATE_HALF_WIDTH - 1,
-                Self::FORTRESS_GATE_HALF_WIDTH + 1,
-            ] {
-                let (wx, wz) = if x_gate {
-                    (cx + side * r, cz + offset)
-                } else {
-                    (cx + offset, cz + side * r)
-                };
-                let wx = Self::wrap_block(wx);
-                let wz = Self::wrap_block(wz);
-                let surf = worldgen::worldgen_surface_height(wx, wz, self.seed);
-                for dy in 1..=8 {
-                    self.set_block_internal(
-                        IVec3 {
-                            x: wx,
-                            y: surf + dy,
-                            z: wz,
-                        },
-                        Self::WALL_STONE,
-                    );
-                }
-            }
-        }
-
-        // Lamps flank all four gatehouses.
-        for &(dx, dz) in &[
-            (-3, -r),
-            (3, -r),
-            (-3, r),
-            (3, r),
-            (-r, -3),
-            (-r, 3),
-            (r, -3),
-            (r, 3),
-        ] {
-            let wx = Self::wrap_block(cx + dx);
-            let wz = Self::wrap_block(cz + dz);
-            let surf = worldgen::worldgen_surface_height(wx, wz, self.seed);
-            self.set_block_internal(
-                IVec3 {
-                    x: wx,
-                    y: surf + 9,
-                    z: wz,
-                },
-                Self::LAMP,
-            );
+        for (dx, dz) in Self::fortress_ring() {
+            self.stamp_fortress_column(cx, cz, dx, dz);
         }
     }
 
@@ -562,8 +519,8 @@ impl<'c> World<'c> {
         self.fortress_gate_animation = Some(gate);
     }
 
-    /// Upgrade the exact short-wall signature created by #327. This touches only
-    /// the fortress ring and leaves unrelated player construction alone.
+    /// Raise a fortress from #327 to today's size, once. Only columns that still are
+    /// exactly as they were built: a player's doorway, window or lookout stays.
     pub(super) fn repair_legacy_fortresses(&mut self) {
         let forts: Vec<(i32, i32)> = self
             .villages
@@ -571,28 +528,32 @@ impl<'c> World<'c> {
             .filter_map(|(&(ax, az), state)| state.fortified.then_some((ax, az)))
             .collect();
         for (ax, az) in forts {
-            let x = ax;
-            let z = az + Self::FORTRESS_R;
-            let surf = worldgen::worldgen_surface_height(x, z, self.seed);
-            let old_gate = (1..=6)
-                .any(|dy| self.block_at(IVec3 { x, y: surf + dy, z }) == Self::IRON_GATE)
-                && !(7..=11)
-                    .any(|dy| self.block_at(IVec3 { x, y: surf + dy, z }) == Self::IRON_GATE);
-            let wall_x = ax + Self::FORTRESS_R;
-            let wall_z = az + 10;
-            let wall_y = worldgen::worldgen_surface_height(wall_x, wall_z, self.seed);
-            let short_wall = self.block_at(IVec3 {
-                x: wall_x,
-                y: wall_y + 3,
-                z: wall_z,
-            }) == Self::WALL_STONE
-                && self.block_at(IVec3 {
-                    x: wall_x,
-                    y: wall_y + 5,
-                    z: wall_z,
-                }) != Self::WALL_STONE;
-            if old_gate || short_wall {
-                self.stamp_fortress(ax, az);
+            // The lamps tell which one it is. #327 hung them five up, right beside its
+            // narrow gates. They are now nine up, on the posts.
+            let lamp = |along: i32, dy: i32| {
+                Self::fortress_ring()
+                    .filter(|&(dx, dz)| dx.abs().min(dz.abs()) == along)
+                    .map(|(dx, dz)| self.fortress_foot(ax, az, dx, dz))
+                    .any(|foot| self.block_at(IVec3 { y: foot.y + dy - 1, ..foot }) == Self::LAMP)
+            };
+            if !lamp(2, 5) || lamp(3, 9) {
+                continue;
+            }
+            for (dx, dz) in Self::fortress_ring() {
+                let foot = self.fortress_foot(ax, az, dx, dz);
+                let as_built = [false, true].iter().any(|&open| {
+                    let old = Self::legacy_fortress_column(dx, dz, open);
+                    (0..Self::fortress_column(dx, dz).len()).all(|i| {
+                        let here = self.block_at(IVec3 { y: foot.y + i as i32, ..foot });
+                        match old.get(i).copied().flatten() {
+                            Some(b) => here == b,
+                            None => here == AIR || here == WATER,
+                        }
+                    })
+                });
+                if as_built {
+                    self.stamp_fortress_column(ax, az, dx, dz);
+                }
             }
         }
     }

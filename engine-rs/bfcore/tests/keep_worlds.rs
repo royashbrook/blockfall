@@ -472,10 +472,79 @@ fn an_edit_where_nothing_is_loaded_keeps_the_terrain() {
     }
 }
 
-/// #339 fortress: stand in a loaded world whose south gate is closed (the state it is
-/// built in). The one-time legacy repair must not fire on it.
+/// The fortress of 0.1.0 had lower walls and narrower gates. Opening such a world raises
+/// it once, except where the player changed it, and later changes stay too.
 #[test]
-#[ignore = "#358 item 6"]
+fn an_old_fortress_is_raised_once_around_what_the_player_changed() {
+    const BARS: u16 = 53;
+    const LAMP: u16 = 35;
+    let (c, x) = registry();
+    let d = dir("old-fort");
+    let seed = 11u64;
+    let (_t, ax, az) = worldgen::worldgen_city_near(0, 0, 4096, seed).expect("city");
+    let r = World::debug_fortress_radius();
+    let at = |dx: i32, dz: i32, dy: i32| {
+        let (wx, wz) = (ax + dx, az + dz);
+        (wx, worldgen::worldgen_surface_height(wx, wz, seed) + dy, wz)
+    };
+    let mut w = new_world(&c, &x);
+    w.init_world(seed);
+    w.debug_set_city_fortified(ax, az, true);
+    let ring: Vec<(i32, i32)> =
+        (-r..=r).flat_map(|i| [(i, r), (i, -r), (r, i), (-r, i)]).collect();
+    for &(dx, dz) in &ring {
+        let along = dx.abs().min(dz.abs());
+        for dy in 1..=9 {
+            let b = match dy {
+                1..=3 if along <= 1 => BARS,
+                1..=3 => world::BRICK,
+                4 if along > 1 && (dx + dz) % 2 == 0 => world::BRICK,
+                5 if along == 2 => LAMP,
+                _ => world::AIR,
+            };
+            let p = at(dx, dz, dy);
+            w.debug_edit(p.0, p.1, p.2, b);
+        }
+    }
+    let set = |w: &mut World, dx: i32, dz: i32, dy: i32, b: u16| {
+        let p = at(dx, dz, dy);
+        w.debug_edit(p.0, p.1, p.2, b);
+    };
+    // A doorway, a window, a light on the wall.
+    let theirs = [(r, 25, 1, world::AIR), (r, 25, 2, world::AIR), (-r, 13, 2, 25), (20, r, 5, world::GLOW)];
+    for (dx, dz, dy, b) in theirs {
+        set(&mut w, dx, dz, dy, b);
+    }
+    let read = |w: &World, dx: i32, dz: i32| -> Vec<u16> {
+        (1..=9).map(|dy| at(dx, dz, dy)).map(|p| w.debug_block_at(p.0, p.1, p.2)).collect()
+    };
+    assert!(w.save(&d));
+    let mut back = new_world(&c, &x);
+    assert!(back.load(&d));
+    let b = world::BRICK;
+    let wall = read(&back, r, 31);
+    let gate = read(&back, 0, r);
+    let post = read(&back, 3, r);
+    let kept = theirs.map(|(dx, dz, dy, _)| read(&back, dx, dz)[dy as usize - 1]);
+
+    // Now they take the top off a raised wall, so it looks like an old one again.
+    set(&mut back, r, 31, 4, world::AIR);
+    set(&mut back, r, 31, 5, world::AIR);
+    assert!(back.save(&d));
+    let mut third = new_world(&c, &x);
+    assert!(third.load(&d));
+    let lowered = read(&third, r, 31);
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(wall, [b, b, b, b, b, 0, 0, 0, 0]);
+    assert_eq!(gate, [BARS, BARS, BARS, BARS, BARS, b, 0, 0, 0]);
+    assert_eq!(post, [b, b, b, b, b, b, b, b, LAMP]);
+    assert_eq!(kept, theirs.map(|t| t.3), "the player's changes to the old fortress");
+    assert_eq!(lowered, [b, b, b, 0, 0, 0, 0, 0, 0], "raised a second time");
+}
+
+/// Every gate of a new fortress is closed, which used to pass for an old one: the whole
+/// wall was built again on every load.
+#[test]
 fn a_doorway_cut_in_the_fortress_wall_survives_reload() {
     let (c, x) = registry();
     let d = dir("fort");
