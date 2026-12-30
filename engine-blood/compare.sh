@@ -54,11 +54,11 @@ report)
         }
         END {
             for (k in n) {
-                c = n[k]
-                for (i = 1; i <= c; i++) s[i] = v[k, i]
-                for (i = 2; i <= c; i++) { x = s[i]; for (j = i - 1; j > 0 && s[j] > x; j--) s[j + 1] = s[j]; s[j + 1] = x }
-                mid = c % 2 ? s[(c + 1) / 2] : (s[c / 2] + s[c / 2 + 1]) / 2
-                printf "%s | best %.3f | median %.3f | highest %.3f | runs %d\n", k, lo[k], mid, s[c], c
+                num = n[k]
+                for (i = 1; i <= num; i++) s[i] = v[k, i]
+                for (i = 2; i <= num; i++) { x = s[i]; for (j = i - 1; j > 0 && s[j] > x; j--) s[j + 1] = s[j]; s[j + 1] = x }
+                mid = num % 2 ? s[(num + 1) / 2] : (s[num / 2] + s[num / 2 + 1]) / 2
+                printf "%s | best %.3f | median %.3f | highest %.3f | runs %d\n", k, lo[k], mid, s[num], num
             }
         }' "$results" | sort
     ;;
