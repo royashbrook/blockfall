@@ -1425,7 +1425,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
                  fpsSamples.count, seconds, median, low1, frameMsMedian, encodeMsMedian,
                  gpuMsMedian, drawsMedian, indicesMedian, entitiesMedian, entityPartsMedian,
                  entityTrianglesMedian, peakMem,
-                 (passFps && passMem) ? "PASS (dev box)" : "below gate"))
+                 (passFps && passMem) ? "meets the 60/30 FPS target" : "BELOW the 60/30 FPS target"))
     print(String(format: "HITCH: frame p99 %.2f ms max %.2f ms (%d >=33.3ms); engine p99 %.2f ms max %.2f ms",
                  frameMsP99, frameMsMax, hitchFrames, engineMsP99, engineMsMax))
     print(String(format: "ENGINE PHASES: update p99 %.2f ms max %.2f ms; acquire/remesh p99 %.2f ms max %.2f ms",
@@ -2342,10 +2342,11 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     alloc.user = Unmanaged.passUnretained(registry).toOpaque()
     alloc.alloc = allocTrampoline; alloc.free_ = freeTrampoline
     _ = bf_set_gpu_allocator(e, &alloc)
-    // #183: seed 99, not 2026. The latitude bands (#181) turned seed 2026's fixed test
-    // region into water/sand with zero verifiable ground points, and the inconclusive-skip
-    // (#145) silently ate the coverage. Seed 99 gives ~1020 ground points with ~98 shadowed.
-    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 99
+    // The region has to hold open ground with shadows on it, and that moves when world
+    // generation changes: 2026 turned into water (#183) and later 99 did too. Seed 7 has
+    // about 800 ground points with 400 of them in shadow. Too few is a failure below, so
+    // the next such change asks for a new seed instead of switching the check off.
+    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 7
     _ = bf_world_new(e, seed)
 
     let W = 640, H = 480
@@ -2364,10 +2365,12 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     // resident (draw_count healthy for several consecutive frames) before sampling. Async streaming
     // timing varies across process runs, so a fixed frame budget occasionally sampled an
     // under-streamed world and reported 0 ground points (a false RED). (#145)
+    // The chunks load on other threads, so the limit is time: a fast machine ran through
+    // any number of frames before the first chunk was there.
     // #197: turn to a CANONICAL heading before the walk so the sampled region does
     // not move when the gameplay spawn facing changes (spawn now faces north). Probe
-    // the spawn yaw, then steer to the historical 0.6 heading that gives this seed
-    // its shadowed test region (~1020 points, ~98 shadowed).
+    // the spawn yaw, then steer to the historical 0.6 heading the test
+    // region was picked with.
     do {
         registry.currentFrame = 5000
         var probe = bf_frame_input()
@@ -2384,8 +2387,8 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     }
     var streamHealthy = 0
     var sf = 0
-    let maxStreamFrames = 500
-    while sf < maxStreamFrames {
+    let streamUntil = CACurrentMediaTime() + 60
+    while CACurrentMediaTime() < streamUntil {
         registry.currentFrame = sf
         var input = bf_frame_input()
         input.move_forward = (sf < walkFrames) ? 1 : 0
@@ -2397,6 +2400,7 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
         if sf >= walkFrames {
             if dc > 150 { streamHealthy += 1 } else { streamHealthy = 0 }
             if streamHealthy >= 20 { break }
+            usleep(4000)
         }
         sf += 1
     }
@@ -2649,11 +2653,9 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
 
     if strict {
         if counted < 30 {
-            // Too few points means the region did not stream in for this run (async timing), which
-            // is no data, not a shadow regression. Skip as inconclusive instead of false-failing
-            // the gate; the warm-up above already waits for residency so this is now rare. (#145)
-            print("WORLD-FIXED: SKIP (inconclusive) - only \(counted) verifiable ground points; region under-streamed this run")
-            return true
+            // No data is not a pass. (Without a GPU the test already ended above, as SKIP.)
+            print("WORLD-FIXED FAIL: the check did not run, only \(counted) ground points to compare. If world generation changed, pick another seed.")
+            return false
         }
         // The scene must actually contain shadows, or the test proves nothing.
         if shadowedPts < 5 {

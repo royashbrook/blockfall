@@ -12,6 +12,17 @@ BUILD_NUMBER="${BUILD_NUMBER:-100}"
 export PATH="/opt/homebrew/bin:$PATH"
 FAIL=0
 step() { echo ""; echo "=== $* ==="; }
+NOT_RUN=""
+# A check that needs a GPU prints SKIP and exits 0 on a machine without one. That is not
+# a pass, so it is listed again at the end. gpu_check <name> <flag> <what broke>
+gpu_check() {
+  local out
+  out="$("$BIN" "$2" 2>&1)" || { FAIL=1; out="$out
+   ($3)"; }
+  echo "$out"
+  if grep -q '^SKIP' <<<"$out"; then NOT_RUN="$NOT_RUN
+   - $1"; fi
+}
 
 step "1. Rust engine tests (cargo test)"
 ( cd "$ROOT/engine-rs/bfcore" && cargo test --release ) || FAIL=1
@@ -44,9 +55,8 @@ fi
 # Washout regression (#33): sweep yaw × sun elevation; FAIL if any direction blows
 # out the frame (bright + desaturated). Guards the sun-disc / bloom tuning so a
 # future shader change can't silently reintroduce the turn-toward-sun washout.
-if "$BIN" --washouttest; then :; else
-  FAIL=1; echo "   (WASHOUT regression — sun shading washes out the frame)"
-fi
+gpu_check "sun washout" --washouttest \
+  "WASHOUT regression — sun shading washes out the frame"
 # Shadow-stability regression (#115): walk the player past a tall occluder at high AND low
 # sun; FAIL if a fixed world point's cast shadow moves with player position (the position+sun
 # "wipe"). NOTE: the old camera-following shadow MAP is retired; shadows are now world-space
@@ -58,24 +68,21 @@ fi
 # many camera positions AND yaws and assert a fixed world point's sun shadow is IDENTICAL
 # from every camera. Shadows are a property of the WORLD, never the camera. FAILS if a fixed
 # point's shadow varies with the camera (any wipe/crawl/coverage-ring re-introduction would
-# show as a non-zero spread). Needs a Metal device; self-skips (returns 0) where none present.
-if "$BIN" --worldfixedtest; then :; else
-  FAIL=1; echo "   (WORLD-FIXED-SHADOW regression: a fixed world point's shadow changes with the camera)"
-fi
+# show as a non-zero spread). Needs a Metal device. Fails when it finds nothing to compare.
+gpu_check "shadows stay put" --worldfixedtest \
+  "WORLD-FIXED-SHADOW regression: a fixed world point's shadow changes with the camera"
 # Ground-night regression (#117): at night the water sky-reflection was not day/night gated,
 # so water surfaces over the terrain washed pale toward the sun's E/W azimuth as the camera
 # turned (the player's view-direction-dependent night "ground" wash). Renders a fixed night
 # water view with the real shader vs the reflection forced off and FAILS if they differ at
 # night (the wash) or MATCH at day (daytime reflection lost). Needs a Metal device; self-skips.
-if "$BIN" --groundnighttest; then :; else
-  FAIL=1; echo "   (GROUND-NIGHT regression: night water reflection washes the ground by view direction, #117)"
-fi
+gpu_check "night ground" --groundnighttest \
+  "GROUND-NIGHT regression: night water reflection washes the ground by view direction, #117"
 # (The long-view VISTA shadow-sweep guard #118 is retired with the shadow map: a coverage ring
 #  cannot exist for world-space voxel shadows. The world-fixed guard above covers high vistas too.)
 # Perf smoke: a short measured run (the full gate is a 10-min M1 Air run).
-if "$BIN" --perftest 5; then :; else
-  echo "   (perf smoke failed or no Metal device — non-fatal in headless CI)"
-fi
+"$BIN" --perftest 5 || echo "   (the speed smoke test did not finish)"
+echo "   SPEED SMOKE TEST: information only, it does not count toward green or red."
 
 step "4. lint (Rust warnings are failures)"
 # bfcore builds warning-free; treat any warning in a fresh build as a failure.
@@ -83,5 +90,8 @@ WARN=$( ( cd "$ROOT/engine-rs/bfcore" && cargo build --release 2>&1 ) | grep -ci
 if [ "$WARN" != "0" ]; then echo "LINT: $WARN cargo warning(s)"; FAIL=1; fi
 
 echo ""
+if [ -n "$NOT_RUN" ]; then
+  echo "⚠️  THESE CHECKS DID NOT RUN (no GPU here), so nothing below speaks for them:$NOT_RUN"
+fi
 if [ "$FAIL" = "0" ]; then echo "✅ check.sh GREEN"; else echo "❌ check.sh RED"; fi
 exit $FAIL
