@@ -300,7 +300,7 @@ impl<'c> World<'c> {
             }
             self.store.insert(chunk);
             self.dirty_chunk_and_resident_neighbours(r.cc);
-            self.shadow.refill_cols.insert((r.cc.x, r.cc.z));
+            self.shadow.new_cols.insert((r.cc.x, r.cc.z));
         }
 
         let seed = self.seed;
