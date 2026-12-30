@@ -1,0 +1,7 @@
+/// The Blockfall chunk mesher, ported to Blood as a measured experiment. See README.md.
+Package {
+    name: "bfmesh"
+    src: "src"
+    caps: []
+    ffi: Ffi { symbols: ["bfm_*"] }
+}

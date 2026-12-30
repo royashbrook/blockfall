@@ -1,0 +1,9 @@
+[package]
+name = "bfmesh-harness"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Compares the Blood chunk mesher with the Rust one (experiment, never shipped)"
+
+[dependencies]
+bfcore = { path = "../../engine-rs/bfcore" }

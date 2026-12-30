@@ -1,0 +1,12 @@
+namespace bfmesh
+
+/// Tiny proof that a Blood staticlib can be called through the C ABI.
+@export("bfm_probe")
+pub fn c_probe(xs: [u16], mut out: [u32]) -> u32 {
+    let t: u32 = 0
+    for i in 0..xs.len() {
+        t += xs[i].to_u32()
+    }
+    out[0] = t
+    t + 1
+}

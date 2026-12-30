@@ -1,0 +1,3 @@
+# Blood static libraries need macOS 15 (14.4 at the lowest), so the harness matches it.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"
