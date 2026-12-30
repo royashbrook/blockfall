@@ -617,6 +617,10 @@ pub struct World<'c> {
     last_center: ChunkCoord,
     first_stream: bool,
     seed: u64,
+    // The folder this world is saved in. None until it is made or loaded, and for a guest.
+    save_dir: Option<String>,
+    // The world on screen belongs to the host this player joined: never save it here.
+    guest: bool,
 
     pos: V3,
     yaw: f32,

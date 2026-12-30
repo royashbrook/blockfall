@@ -420,14 +420,6 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn load_map_dat(&mut self, dir: &str) {
-        self.explored = vec![0u8; MAP_EXPLORED_BYTES];
-        self.totems.clear();
-        self.visited_villages.clear();
-        self.totem_next = 0;
-        // Routes are derived from the save being loaded. Do not let the normal
-        // rebuild-preservation path leak live caravan state into an old save
-        // that has no BFT1 trailer (or only a truncated one).
-        self.road_routes.clear();
         let bytes = match std::fs::read(format!("{}/map.dat", dir)) {
             Ok(b) => b,
             Err(_) => return,

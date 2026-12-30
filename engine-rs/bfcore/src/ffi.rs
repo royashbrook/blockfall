@@ -314,8 +314,17 @@ pub unsafe extern "C" fn bf_world_new(e: bf_engine, seed: u64) -> bf_result {
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
     e.world.init_world(s);
-    e.world_ready = true;
+    world_is_ready(e);
     bf_result::BF_OK
+}
+
+/// A world was made or loaded: it may be played, and it belongs in the save folder.
+fn world_is_ready(e: &mut Engine) {
+    let dir = cstr_or(e.cfg.save_dir, "");
+    if !dir.is_empty() {
+        e.world.set_save_dir(&dir);
+    }
+    e.world_ready = true;
 }
 
 #[no_mangle]
@@ -351,7 +360,7 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
             return bf_result::BF_ERR_IO;
         }
     }
-    e.world_ready = true;
+    world_is_ready(e);
     bf_result::BF_OK
 }
 

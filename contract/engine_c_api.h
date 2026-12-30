@@ -116,7 +116,9 @@ BF_API const char* bf_last_error_global(void); /* for create() failures      */
 /* World lifecycle. [MAIN]. */
 BF_API bf_result   bf_world_new (bf_engine e, uint64_t seed);
 BF_API bf_result   bf_world_load(bf_engine e); /* from cfg.save_dir          */
-BF_API bf_result   bf_world_save(bf_engine e); /* explicit checkpoint        */
+/* Explicit checkpoint. As a guest in someone else's world this writes nothing and
+ * returns BF_OK: the player's own world was saved when they joined.          */
+BF_API bf_result   bf_world_save(bf_engine e);
 
 /* ==========================================================================
  * 2. FRAME TICK

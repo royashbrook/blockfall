@@ -279,9 +279,7 @@ impl NetSession {
                     Some(m) => m,
                     None => return,
                 };
-                world.set_mode(Self::game_mode_from_u8(mode));
-                world.init_world(seed); // deterministic: matches host
-                self.joined = true;
+                self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
             }
             Some(PktType::BlockEdit) => {
                 if self.role == NetRole::Host {

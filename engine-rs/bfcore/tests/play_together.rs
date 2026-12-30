@@ -1,6 +1,6 @@
 //! Playing together keeps both players' worlds (#358). The ignored tests describe what
-//! is still missing and belong to #359. No sockets: two sessions are joined through the
-//! real ReliableEndpoint state machine over in-memory queues.
+//! is still missing and belong to #359. Two sessions are joined through the real
+//! ReliableEndpoint state machine over in-memory queues, except where a test says socket.
 
 use bfcore::abi::*;
 use bfcore::content::ContentRegistry;
@@ -170,9 +170,8 @@ fn guest_sees_what_the_host_built_before_they_joined() {
 }
 
 /// The child joins from inside their own world (J only works in a world), plays, quits.
-/// Renderer.shutdown() then saves into the child's own folder.
+/// Their own world is as they left it, with what they built since the last save.
 #[test]
-#[ignore = "#358 item 2"]
 fn joining_a_friend_does_not_destroy_the_guests_own_world() {
     let c = registry();
     let d = std::env::temp_dir().join(format!("bf-guest-{}", std::process::id()));
@@ -187,21 +186,123 @@ fn joining_a_friend_does_not_destroy_the_guests_own_world() {
     let mut guest = new_world(&c);
     assert!(guest.load(&d));
     assert_eq!(guest.world_seed(), 777);
+    guest.set_save_dir(&d);
+    guest.debug_edit(x + 4, y, z + 2, world::BRICK); // not saved yet
     let mut host = new_world(&c);
     host.init_world(SEED);
-    let p = Pair::join(host, guest);
+    let mut p = Pair::join(host, guest);
+    p.guest.debug_edit(x + 2, y, z + 2, world::GLOW); // built in the host's world
     assert!(p.guest.save(&d));
 
     let mut again = new_world(&c);
     assert!(again.load(&d));
     let seed = again.world_seed();
+    let blocks = [2, 4].map(|dx| again.debug_block_at(x + dx, y, z + 2));
     let _ = std::fs::remove_dir_all(&d);
     assert_eq!(seed, 777, "the guest's own save now holds the host's world seed");
+    assert_eq!(blocks, [world::BRICK; 2], "saved block, block placed just before joining");
+}
+
+/// If the player's own world cannot be saved, they stay in it and hear about it.
+#[test]
+fn a_player_whose_world_cannot_be_saved_does_not_leave_it() {
+    let c = registry();
+    let file = std::env::temp_dir().join(format!("bf-not-a-folder-{}", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    let mut w = new_world(&c);
+    w.init_world(777);
+    frames(&mut w, 1); // the first frame has its own toast
+    let (x, y, z) = home(&w);
+    w.debug_edit(x + 2, y, z + 2, world::BRICK);
+    w.set_save_dir(file.join("world").to_str().unwrap());
+    let joined = w.join_world(SEED, bf_game_mode::BF_MODE_CREATIVE);
+    let _ = std::fs::remove_file(&file);
+    assert!(!joined);
+    assert_eq!((w.world_seed(), w.debug_block_at(x + 2, y, z + 2)), (777, world::BRICK));
+    let toast = frames(&mut w, 1).hud.achievement_toast;
+    assert!(String::from_utf8_lossy(&toast).contains("could not be saved, so you stayed."));
+}
+
+/// The same promise through the app's own calls, over a real socket: the world is saved
+/// on joining, and no save after that touches the folder.
+#[test]
+fn nothing_is_written_to_a_guests_folder_while_they_visit() {
+    use bfcore::ffi::*;
+    let d = std::env::temp_dir().join(format!("bf-visit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let content = std::ffi::CString::new(CONTENT).unwrap();
+    let save = std::ffi::CString::new(d.to_str().unwrap()).unwrap();
+    let ip = std::ffi::CString::new("127.0.0.1").unwrap();
+    let cfg = bf_engine_config {
+        abi_version: BF_ABI_VERSION,
+        world_seed: 0,
+        role: bf_session_role::BF_ROLE_SINGLEPLAYER,
+        start_mode: bf_game_mode::BF_MODE_SURVIVAL,
+        render_distance_chunks: 4,
+        memory_budget_bytes: 0,
+        content_dir: content.as_ptr(),
+        save_dir: save.as_ptr(),
+        player_name: ip.as_ptr(),
+    };
+    let folder = || -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let Ok(rd) = std::fs::read_dir(&d) else { return Vec::new() };
+        let mut v: Vec<_> =
+            rd.flatten().map(|e| (e.path(), std::fs::read(e.path()).unwrap())).collect();
+        v.sort();
+        v
+    };
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_nonblocking(true).unwrap();
+    let out: Wire = Default::default();
+    let (mut host, inbox) = endpoint(&out);
+    let input: bf_frame_input = unsafe { std::mem::zeroed() };
+    unsafe {
+        let mut err = bf_result::BF_OK;
+        let e = bf_engine_create(&cfg, &mut err);
+        assert_eq!(bf_world_new(e, 777), bf_result::BF_OK);
+        assert!(folder().is_empty(), "control: nothing saved yet");
+        let port = sock.local_addr().unwrap().port();
+        assert_eq!(bf_net_client_connect(e, ip.as_ptr(), port), bf_result::BF_OK);
+        let mut guest_addr = None;
+        for i in 0..400 {
+            bf_frame_begin(e, &input, 0.016);
+            let mut buf = [0u8; 2048];
+            while let Ok((n, from)) = sock.recv_from(&mut buf) {
+                guest_addr = Some(from);
+                host.on_datagram(&buf[..n]);
+            }
+            for (_, payload) in std::mem::take(&mut *inbox.borrow_mut()) {
+                if payload == 1u16.to_le_bytes() {
+                    let mut welcome = 2u16.to_le_bytes().to_vec();
+                    welcome.extend_from_slice(&SEED.to_le_bytes());
+                    welcome.push(1);
+                    host.send(NetChannel::ReliableOrdered, &welcome);
+                }
+            }
+            host.update(i as f64 * 0.016);
+            for dg in std::mem::take(&mut *out.borrow_mut()) {
+                if let Some(to) = guest_addr {
+                    let _ = sock.send_to(&dg, to);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let own = folder();
+        let saved = bf_world_save(e);
+        let after = folder();
+        bf_engine_destroy(e);
+        let mut back = new_world(Box::leak(Box::new(registry())));
+        let loaded = back.load(d.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(loaded, "the guest's own world was never saved");
+        assert_eq!(back.world_seed(), 777);
+        assert_eq!(saved, bf_result::BF_OK);
+        assert!(own == after, "a save while visiting changed the guest's folder");
+    }
 }
 
 /// Blocks from the guest's own world must not appear inside the host's world.
 #[test]
-#[ignore = "#358 item 2"]
 fn guests_old_blocks_do_not_leak_into_the_hosts_world() {
     let c = registry();
     let mut host = new_world(&c);
@@ -589,7 +690,6 @@ fn measure_home_overlap() {
 
 /// Guest was standing where the host's home is, in its own world, then joins.
 #[test]
-#[ignore = "#358 item 2"]
 fn guest_gets_the_hosts_terrain_not_a_patchwork() {
     let c = registry();
     let mut host = new_world(&c);

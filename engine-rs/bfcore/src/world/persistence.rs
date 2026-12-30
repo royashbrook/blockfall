@@ -2,8 +2,13 @@ use super::*;
 
 impl<'c> World<'c> {
     // Only player-EDITED chunks are persisted; pure-procedural chunks regen from seed.
+    // A guest has nothing to save: their own world was saved when they joined, and the
+    // one on screen is the host's.
     pub fn save(&self, dir: &str) -> bool {
         use std::io::Write;
+        if self.guest {
+            return true;
+        }
         if std::fs::create_dir_all(dir).is_err() {
             return false;
         }
@@ -186,6 +191,7 @@ impl<'c> World<'c> {
         if r.take(4) != Some(b"BFWM") {
             return false;
         }
+        self.clear_world();
         self.seed = match r.u64() {
             Some(v) => v,
             None => return false,
@@ -194,7 +200,6 @@ impl<'c> World<'c> {
             g.seed(self.seed);
         }
         let rc = r.u32().unwrap_or(0);
-        self.region_sat.clear();
         for _ in 0..rc {
             let x = r.i32();
             let z = r.i32();
@@ -386,7 +391,6 @@ impl<'c> World<'c> {
                 }
             }
         }
-        self.chests.clear();
         if let Ok(b) = std::fs::read(format!("{}/chests.dat", dir)) {
             let mut cr = ByteReader::new(&b);
             if cr.take(4) == Some(b"BFCH") {
@@ -421,7 +425,6 @@ impl<'c> World<'c> {
                 }
             }
         }
-        self.villages.clear();
         if let Ok(b) = std::fs::read(format!("{}/villages.dat", dir)) {
             let mut cr = ByteReader::new(&b);
             let magic = cr.take(4);
@@ -498,14 +501,6 @@ impl<'c> World<'c> {
             y: Self::ifloor(self.pos.y),
             z: Self::ifloor(self.pos.z),
         });
-        self.first_stream = true;
-        self.stream_active_r = 2.min(self.stream_r);
-        self.creatures.clear();
-        self.creature_timer = 0.0;
-        self.assault_cooldown = 0.0;
-        self.assault_wave_serial = 0;
-        self.ruin_sites.clear();
-        self.danger_timer = 0.0;
         if !quest_loaded {
             self.start_quest(0);
         }
