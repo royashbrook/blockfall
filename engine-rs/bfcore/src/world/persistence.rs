@@ -380,10 +380,9 @@ impl<'c> World<'c> {
                 }
                 if let Some(ch) = PaletteChunk::deserialize(&bytes) {
                     // #179: canonical key (old saves may hold negative coords).
-                    let cc = Self::canon_chunk(ch.coord());
+                    // recompute_stream_set below meshes the ones in range.
+                    self.edited.insert(Self::canon_chunk(ch.coord()));
                     self.store.insert(ch);
-                    self.mark_dirty(cc);
-                    self.edited.insert(cc);
                 }
             }
         }

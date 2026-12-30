@@ -74,8 +74,27 @@ impl<'c> World<'c> {
         self.gen_queue
             .sort_by(|a, b| Self::dist2(*b, c).cmp(&Self::dist2(*a, c)));
         self.evict_far();
+        // An edited chunk that comes back into range is still in memory, so it never
+        // passes through the generation queue. It only needs its mesh again.
+        let back: Vec<ChunkCoord> = self
+            .edited
+            .iter()
+            .copied()
+            .filter(|cc| {
+                Self::wrap_signed_chunk(cc.x - c.x).abs() <= target_r
+                    && Self::wrap_signed_chunk(cc.z - c.z).abs() <= target_r
+                    && !self.meshes.contains_key(cc)
+                    && !self.dirty.contains(cc)
+                    && !self.mesh_inflight.contains(cc)
+            })
+            .collect();
+        for cc in back {
+            self.mark_dirty(cc);
+        }
     }
 
+    /// Drop chunks outside the render box. An edited chunk only loses its mesh: the
+    /// generator cannot rebuild what a player built.
     fn evict_far(&mut self) {
         let mut drop: Vec<ChunkCoord> = Vec::new();
         for (cc, _) in self.meshes.iter() {
@@ -101,7 +120,9 @@ impl<'c> World<'c> {
             self.unlit_far_meshes.remove(&cc);
             self.mesh_versions.remove(&cc);
             self.mesh_inflight.remove(&cc);
-            self.store.evict(cc);
+            if !self.edited.contains(&cc) {
+                self.store.evict(cc);
+            }
         }
     }
 
@@ -191,7 +212,9 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn bulk_fill(&self) -> bool {
-        !self.moving && self.store.resident_count() < 128 && self.stream_backlog() > 384
+        // Edited chunks stay resident however far away they are, so they do not count.
+        let near = self.store.resident_count().saturating_sub(self.edited.len());
+        !self.moving && near < 128 && self.stream_backlog() > 384
     }
 
     pub(super) fn catchup_fill(&self) -> bool {
