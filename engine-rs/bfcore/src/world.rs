@@ -629,6 +629,10 @@ pub struct World<'c> {
     // A save still being written on its own thread, and the chunks it holds.
     saving: Option<(std::thread::JoinHandle<std::io::Result<()>>, Vec<ChunkCoord>)>,
     since_autosave: f64,
+    // Files the last load found damaged, as they were, until a save has put them aside.
+    // And what the player lost with them.
+    damaged: save_files::SaveFiles,
+    lost: Vec<&'static str>,
 
     pos: V3,
     yaw: f32,

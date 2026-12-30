@@ -19,6 +19,8 @@ final class GameViewController: UIViewController {
     private var dialoguePresented = false
     private var sceneIsActive = false
     private var loadFailure: String?
+    private var lostNote: String?
+    private var askingPlayer = false   // the game waits behind a message
 
     init(saveDir: URL, freshWorld: Bool = false, worldSeed: UInt64 = 0) {
         self.saveDir = saveDir
@@ -131,6 +133,7 @@ final class GameViewController: UIViewController {
                 loadFailure = why   // shown in viewDidAppear, then back to the worlds
                 return
             }
+            lostNote = renderer.lostNote   // shown in viewDidAppear too
             renderer.hud = hud
             hud.setMapRenderer(renderer)
             hud.onChestTake = { [weak renderer] slot in renderer?.enqueueChestTake(slot) }
@@ -155,13 +158,23 @@ final class GameViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard let why = loadFailure else { return }
-        loadFailure = nil
-        let alert = UIAlertController(
-            title: Renderer.loadFailureTitle, message: why, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
-            self?.onExitToWorlds?()
-        })
+        if let why = loadFailure {
+            loadFailure = nil
+            tell(Renderer.loadFailureTitle, why) { [weak self] in self?.onExitToWorlds?() }
+        } else if let lost = lostNote {
+            lostNote = nil
+            askingPlayer = true
+            gameView.setPaused(true)
+            tell(Renderer.lostTitle, lost) { [weak self] in
+                self?.askingPlayer = false
+                self?.gameView.setPaused(false)
+            }
+        }
+    }
+
+    private func tell(_ title: String, _ text: String, then done: @escaping () -> Void) {
+        let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in done() })
         present(alert, animated: true)
     }
 
@@ -179,7 +192,7 @@ final class GameViewController: UIViewController {
         sceneIsActive = true
         gameView?.isPaused = false
         let modalPause = presentedViewController is IPadWorldMapViewController
-        gameView?.setPaused(!pauseOverlay.isHidden || modalPause)
+        gameView?.setPaused(!pauseOverlay.isHidden || modalPause || askingPlayer)
         activateAudioSession()
     }
 

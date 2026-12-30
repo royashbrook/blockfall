@@ -1,4 +1,4 @@
-use super::save_files::{damaged, read_save, write_save, SaveFiles};
+use super::save_files::{damaged, read_save, write_save, SaveFiles, JOURNAL};
 use super::*;
 use std::io;
 
@@ -23,10 +23,13 @@ impl<'c> World<'c> {
         // If an autosave just failed, its chunks are unsaved again and go in this one.
         let _ = self.finish_saving();
         let chunks = self.take_unsaved(dir);
-        let result = write_save(dir, &self.save_files(&chunks));
-        if let Err(e) = &result {
-            self.unsaved.extend(chunks);
-            self.tell_not_saved(e);
+        let result = write_save(dir, &self.save_files(&chunks), &self.damaged);
+        match &result {
+            Ok(()) => self.damaged.clear(),
+            Err(e) => {
+                self.unsaved.extend(chunks);
+                self.tell_not_saved(e);
+            }
         }
         result
     }
@@ -49,7 +52,8 @@ impl<'c> World<'c> {
             let dir = self.save_dir.clone()?;
             let chunks = self.take_unsaved(&dir);
             let files = self.save_files(&chunks);
-            let thread = std::thread::spawn(move || write_save(&dir, &files));
+            let damaged = self.damaged.clone();
+            let thread = std::thread::spawn(move || write_save(&dir, &files, &damaged));
             self.saving = Some((thread, chunks));
         }
         if !self.saving.as_ref()?.0.is_finished() {
@@ -70,8 +74,9 @@ impl<'c> World<'c> {
         let result = thread
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the save stopped halfway")));
-        if result.is_err() {
-            self.unsaved.extend(chunks);
+        match result {
+            Ok(()) => self.damaged.clear(),
+            Err(_) => self.unsaved.extend(chunks),
         }
         result
     }
@@ -88,8 +93,10 @@ impl<'c> World<'c> {
         self.unsaved.drain().collect()
     }
 
-    /// Load the world in `dir`. NotFound: nothing was ever saved there. InvalidData: a
-    /// file is damaged; the error names it, and no world is loaded.
+    /// Load the world in `dir`, with everything in it that can be read. `lost` says what
+    /// could not. NotFound: nothing was ever saved there. InvalidData: there is no telling
+    /// which world it is, because world.meta is damaged. Any other error: the disk did not
+    /// give us a file that may be fine. After an error no world is loaded.
     pub fn try_load(&mut self, dir: &str) -> io::Result<()> {
         let _ = self.finish_saving();
         let files = read_save(dir)?;
@@ -100,6 +107,22 @@ impl<'c> World<'c> {
             self.clear_world();
         }
         result
+    }
+
+    /// What the last load could not bring back, in words for the player.
+    pub fn lost(&self) -> &[&'static str] {
+        &self.lost
+    }
+
+    /// A file was damaged, or is gone. What it held is kept, for the first save to put
+    /// beside the file before it replaces it.
+    fn note_damage(&mut self, name: &str, bytes: Option<&Vec<u8>>, held: &'static str) {
+        if let Some(bytes) = bytes {
+            self.damaged.push((name.to_string(), bytes.clone()));
+        }
+        if !self.lost.contains(&held) {
+            self.lost.push(held);
+        }
     }
 
     // Only player-EDITED chunks are persisted; pure-procedural chunks regen from seed.
@@ -232,13 +255,14 @@ impl<'c> World<'c> {
         files
     }
 
-    // chests, villages and map came later than the first saves, so those files may be
-    // missing. Every file that is there has to be whole.
+    // A file that was cut short counts up to the cut, and the rest keeps its default.
+    // 0.1.0 leaves such files when it is killed during a save, and it opened them. Chests,
+    // villages and map came later than the first saves, so those files may be missing.
     fn read_files(&mut self, files: &HashMap<String, Vec<u8>>) -> io::Result<()> {
         let meta = files.get("world.meta").ok_or_else(|| damaged("world.meta"))?;
         let mut r = ByteReader::new(meta);
         r.magic(b"BFWM");
-        self.seed = r.u64().unwrap_or(0);
+        self.seed = r.u64().ok_or_else(|| damaged("world.meta"))?;
         if let Some(g) = self.gen.as_mut() {
             g.seed(self.seed);
         }
@@ -253,6 +277,7 @@ impl<'c> World<'c> {
                 break; // #216: truncated/garbage region count must not spin to EOF
             }
         }
+        let colours = r.whole();
         // #263: BFTM is an optional trailer. Saves written before it simply keep
         // the fresh-world clock, while corrupt/non-finite clocks are ignored.
         if r.trailer(b"BFTM") {
@@ -260,16 +285,22 @@ impl<'c> World<'c> {
                 self.world_clock = clock;
             }
         }
-        r.whole("world.meta")?;
+        if !r.whole() {
+            let held = if colours { "the time of day" } else { "the colours you brought back" };
+            self.note_damage("world.meta", Some(meta), held);
+        }
         let mut quest_loaded = false;
+        let mut saved_pos = None;
         let mut saved_spawn = None;
         {
-            let pl = files.get("player.dat").ok_or_else(|| damaged("player.dat"))?;
-            let mut p = ByteReader::new(pl);
+            let pl = files.get("player.dat");
+            let mut p = ByteReader::new(pl.map(Vec::as_slice).unwrap_or_default());
             if p.magic(b"BFPL") {
-                self.pos.x = p.f32().unwrap_or(self.pos.x);
-                self.pos.y = p.f32().unwrap_or(self.pos.y);
-                self.pos.z = p.f32().unwrap_or(self.pos.z);
+                if let (Some(x), Some(y), Some(z)) = (p.f32(), p.f32(), p.f32()) {
+                    if x.is_finite() && y.is_finite() && z.is_finite() {
+                        saved_pos = Some(V3::new(x, y, z));
+                    }
+                }
                 self.yaw = p.f32().unwrap_or(self.yaw);
                 self.pitch = p.f32().unwrap_or(self.pitch);
                 let m = p.u8().unwrap_or(self.mode as i32 as u8);
@@ -327,9 +358,10 @@ impl<'c> World<'c> {
                     }
                     let an = p.u32().unwrap_or(0);
                     for i in 0..an {
-                        let (Some(dn), Some(pr)) = (p.u8(), p.i32()) else {
+                        let Some(dn) = p.u8() else {
                             break; // #216
                         };
+                        let pr = p.i32().unwrap_or(0);
                         if (i as usize) < K_ACHIEVEMENT_COUNT {
                             self.ach_done[i as usize] = dn != 0;
                             self.ach_progress[i as usize] = pr;
@@ -399,12 +431,10 @@ impl<'c> World<'c> {
                     }
                 }
             }
-            p.whole("player.dat")?;
+            if !p.whole() {
+                self.note_damage("player.dat", pl, "your backpack, your quests and where you were");
+            }
         }
-        // #179: canonicalize loaded positions onto the torus (pre-wrap saves
-        // with coords already in [0, WORLD_PERIOD) are untouched).
-        self.pos.x = Self::wrap_pos_f(self.pos.x);
-        self.pos.z = Self::wrap_pos_f(self.pos.z);
         self.spawn = saved_spawn.unwrap_or_else(|| {
             let (x, z) = Self::home_column(self.seed);
             V3::new(
@@ -415,12 +445,21 @@ impl<'c> World<'c> {
         });
         self.spawn.x = Self::wrap_pos_f(self.spawn.x);
         self.spawn.z = Self::wrap_pos_f(self.spawn.z);
+        self.pos = saved_pos.unwrap_or(self.spawn);
+        // #179: canonicalize loaded positions onto the torus (pre-wrap saves
+        // with coords already in [0, WORLD_PERIOD) are untouched).
+        self.pos.x = Self::wrap_pos_f(self.pos.x);
+        self.pos.z = Self::wrap_pos_f(self.pos.z);
         self.restore_homeland(Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
         if self.health <= 0.0 {
             self.health = 20.0;
         }
         for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".chunk")) {
-            let ch = PaletteChunk::deserialize(bytes).ok_or_else(|| damaged(name))?;
+            let Some(ch) = PaletteChunk::deserialize(bytes) else {
+                // Left out, it is made again from the seed like any other place.
+                self.note_damage(name, Some(bytes), "what you built");
+                continue;
+            };
             // #179: canonical key (old saves may hold negative coords). Such a chunk is
             // saved again under its canonical name, so if both are here that one is newer.
             let cc = Self::canon_chunk(ch.coord());
@@ -464,12 +503,15 @@ impl<'c> World<'c> {
                         .insert((Self::wrap_block(x), y, Self::wrap_block(z)), data);
                 }
             }
-            cr.whole("chests.dat")?;
+            if !cr.whole() {
+                self.note_damage("chests.dat", Some(b), "what was in your barrels");
+            }
         }
         if let Some(b) = files.get("villages.dat") {
             let mut cr = ByteReader::new(b);
             let magic = cr.take(4);
-            if magic == Some(b"BFVL") || magic == Some(b"BFV2") || magic == Some(b"BFV3") {
+            let known = magic == Some(b"BFVL") || magic == Some(b"BFV2") || magic == Some(b"BFV3");
+            if known {
                 let has_lights = magic == Some(b"BFV2") || magic == Some(b"BFV3");
                 let has_fortress = magic == Some(b"BFV3");
                 let n = cr.u32().unwrap_or(0);
@@ -496,10 +538,10 @@ impl<'c> World<'c> {
                         },
                     );
                 }
-            } else {
-                return Err(damaged("villages.dat"));
             }
-            cr.whole("villages.dat")?;
+            if !known || !cr.whole() {
+                self.note_damage("villages.dat", Some(b), "what you did for the villages");
+            }
         }
         let wards: Vec<(i32, i32)> = self
             .villages
@@ -521,7 +563,13 @@ impl<'c> World<'c> {
         // #182 map progress (explored bits + totems + visited villages).
         // Saves from before the map simply start with an empty one.
         if let Some(b) = files.get("map.dat") {
-            self.load_map_dat(b)?;
+            if let Some(held) = self.load_map_dat(b) {
+                self.note_damage("map.dat", Some(b), held);
+            }
+        }
+        // The newest save is in there, whole, but the journal is not. The files are.
+        if let Some(b) = files.get(JOURNAL) {
+            self.note_damage(JOURNAL, Some(b), "the last things you did");
         }
         // #255/#256 road geometry is rebuilt from seed + effective settlement
         // class after map.dat is loaded, so discovered natural cities participate.
@@ -559,8 +607,8 @@ impl<'c> World<'c> {
     }
 }
 
-/// Reads save files. It remembers when a file ended too early or was not the expected
-/// kind, so a loader can read on with defaults and ask `whole` once at the end.
+/// Reads save files. When a file ends too early or is not the expected kind, nothing more
+/// comes out of it, so a loader can go on with defaults and ask `whole` once at the end.
 pub(super) struct ByteReader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -579,22 +627,22 @@ impl<'a> ByteReader<'a> {
     }
     /// The four letters of a part added later. A file from before it just ends here.
     pub(super) fn trailer(&mut self, tag: &[u8; 4]) -> bool {
-        self.pos < self.buf.len() && self.take(4) == Some(tag)
+        self.pos < self.buf.len() && self.magic(tag)
     }
-    pub(super) fn whole(&self, name: &str) -> io::Result<()> {
-        if self.bad {
-            return Err(damaged(name));
-        }
-        Ok(())
+    pub(super) fn whole(&self) -> bool {
+        !self.bad
     }
     pub(super) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if n > self.buf.len() - self.pos {
-            self.bad = true;
-            return None;
-        }
-        let s = &self.buf[self.pos..self.pos + n];
-        self.pos += n;
-        Some(s)
+        let s = self.take_up_to(n);
+        (!self.bad).then_some(s)
+    }
+    /// What there is of the next `n` bytes.
+    pub(super) fn take_up_to(&mut self, n: usize) -> &'a [u8] {
+        let left = if self.bad { &[] } else { &self.buf[self.pos..] };
+        self.bad |= n > left.len();
+        let s = &left[..n.min(left.len())];
+        self.pos += s.len();
+        s
     }
     pub(super) fn u8(&mut self) -> Option<u8> {
         let b = self.take(1)?;

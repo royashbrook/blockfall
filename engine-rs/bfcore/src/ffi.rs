@@ -92,6 +92,7 @@ struct Engine {
     /// (see module docs). Dropped FIRST via the explicit Drop impl below.
     world: ManuallyDrop<World<'static>>,
     world_ready: bool,
+    lost: std::ffi::CString, // see bf_world_lost
     clock: f64,
 
     evt_fn: bf_event_fn,
@@ -216,6 +217,7 @@ pub unsafe extern "C" fn bf_engine_create(
         worldgen,
         world: ManuallyDrop::new(world),
         world_ready: false,
+        lost: Default::default(),
         clock: 0.0,
         evt_fn: None,
         evt_user: std::ptr::null_mut(),
@@ -362,8 +364,14 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
             return bf_result::BF_ERR_IO;
         }
     }
+    e.lost = std::ffi::CString::new(e.world.lost().join("\n")).unwrap_or_default();
     world_is_ready(e);
     bf_result::BF_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_world_lost(e: bf_engine) -> *const c_char {
+    engine_ref(e).map_or(c"".as_ptr(), |e| e.lost.as_ptr())
 }
 
 #[no_mangle]

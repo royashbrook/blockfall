@@ -82,6 +82,8 @@ impl<'c> World<'c> {
             saved_in: None,
             saving: None,
             since_autosave: 0.0,
+            damaged: Vec::new(),
+            lost: Vec::new(),
             pos: V3::new(0.0, 12.0, 0.0),
             yaw: 0.0,
             pitch: 0.0,

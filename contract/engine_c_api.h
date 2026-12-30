@@ -115,10 +115,16 @@ BF_API const char* bf_last_error_global(void); /* for create() failures      */
 
 /* World lifecycle. [MAIN]. */
 BF_API bf_result   bf_world_new (bf_engine e, uint64_t seed);
-/* From cfg.save_dir; an empty folder starts a new world. On failure there is no world
- * to play or save, the files are untouched, and bf_last_error names the one that is
- * damaged (BF_ERR_CORRUPT_SAVE) or could not be read (BF_ERR_IO).            */
+/* From cfg.save_dir; an empty folder starts a new world. A damaged file does not stop
+ * this: what can be read is loaded, and bf_world_lost says what is missing. On failure
+ * there is no world to play or save, the files are untouched, and bf_last_error names
+ * the one that could not be read (BF_ERR_IO), or world.meta, without which there is no
+ * telling which world it is (BF_ERR_CORRUPT_SAVE).                           */
 BF_API bf_result   bf_world_load(bf_engine e);
+/* What the last bf_world_load could not bring back because files were damaged, in words
+ * for the player, one thing per line. "" when it is all there. Valid until the next
+ * load. The next save first keeps each damaged file as "<name>.damaged-<n>". */
+BF_API const char* bf_world_lost(bf_engine e);
 /* Explicit checkpoint, all of it or nothing: after a failure or a crash the folder
  * still holds the save before it. BF_ERR_NOT_READY when no world is loaded. As a
  * guest in someone else's world this writes nothing and returns BF_OK: the player's

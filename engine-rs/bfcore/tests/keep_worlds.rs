@@ -207,9 +207,11 @@ fn opening_a_damaged_world_does_not_wipe_what_is_left() {
     assert!(before == after, "the files were changed after the load failed");
 }
 
-/// Cut any file short, or lose one that every save has, and loading says which.
+/// Cut any file short, or lose one, and the world still opens with everything that can be
+/// read (0.1.0 did, and killing it during a save leaves such files). It says what did not
+/// come back. The first save keeps a copy of the damaged file, and after it all is well.
 #[test]
-fn half_written_files_are_reported_not_silently_reset() {
+fn a_world_with_a_damaged_file_opens_with_the_rest_and_keeps_a_copy() {
     let (c, x) = registry();
     let d = dir("half");
     let mut w = new_world(&c, &x);
@@ -217,33 +219,260 @@ fn half_written_files_are_reported_not_silently_reset() {
     let (px, py, pz, _) = w.get_player();
     let (bx, by, bz) = (px as i32 + 2, py as i32, pz as i32 + 2);
     w.debug_edit(bx, by, bz, world::BRICK);
+    w.debug_edit(bx, 60, bz, world::GLOW); // another chunk
+    w.debug_edit(bx, by + 1, bz, world::CHEST);
+    w.debug_chest_slot(bx, by + 1, bz, 0);
+    w.debug_edit(bx, by + 2, bz, world::CHEST);
+    w.debug_chest_slot(bx, by + 2, bz, 0);
+    w.debug_place_totem(bx, 61, bz);
+    w.debug_set_village_tier(500, 500, 2);
     let gem = w.debug_item_id("crystal_shard");
     w.debug_give(gem, 40);
     assert!(w.save(&d));
-    let mut silent = Vec::new();
-    for (p, good) in folder(&d) {
+    let good = folder(&d);
+    let house = format!("c_{}_{}_{}.chunk", bx.div_euclid(16), by.div_euclid(16), bz.div_euclid(16));
+    let open = || {
+        let mut back = new_world(&c, &x);
+        back.try_load(&d).map(|_| back)
+    };
+    let holds = |w: &World| {
+        [
+            ("the house", w.debug_block_at(bx, by, bz) == world::BRICK),
+            ("the light", w.debug_block_at(bx, 60, bz) == world::GLOW),
+            ("the backpack", w.debug_item_count(gem) == 40),
+            ("the totem", w.debug_totem_count() == 1),
+            ("the village", w.debug_village_raw_tier(500, 500) == 2),
+        ]
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    for (p, whole) in &good {
         let name = p.file_name().unwrap().to_str().unwrap().to_string();
-        let mut check = |what: &str| match new_world(&c, &x).try_load(&d) {
-            Err(e) if e.to_string().contains(&name) => {}
-            other => silent.push(format!("{name} {what}: {other:?}")),
+        // The words for the player, and what this file holds of the list above.
+        let (words, own) = match name.as_str() {
+            "world.meta" => ("colours", ""),
+            "player.dat" => ("backpack", "the backpack"),
+            "chests.dat" => ("barrels", ""),
+            "villages.dat" => ("villages", "the village"),
+            "map.dat" => ("map", "the totem"),
+            n if *n == house => ("built", "the house"),
+            _ => ("built", "the light"),
         };
-        for keep in [0, 3, good.len() / 2] {
-            std::fs::write(&p, &good[..keep]).unwrap();
-            check(&format!("cut to {keep} of {} bytes", good.len()));
+        for keep in [None, Some(0), Some(3), Some(whole.len() / 2), Some(whole.len() - 1)] {
+            let what = format!("{name} cut to {keep:?} of {} bytes", whole.len());
+            match keep {
+                Some(n) => std::fs::write(p, &whole[..n]).unwrap(),
+                // Chunks, chests, villages and maps can be missing from a good save.
+                None if name == "player.dat" => std::fs::remove_file(p).unwrap(),
+                None => continue,
+            }
+            if name == "world.meta" && keep < Some(12) {
+                match open() {
+                    Err(e) if e.to_string().contains(&name) => {}
+                    other => wrong.push(format!("{what}: no seed, but {:?}", other.err())),
+                }
+                std::fs::write(p, whole).unwrap();
+                continue;
+            }
+            let damaged = folder(&d);
+            let mut back = match open() {
+                Ok(back) => back,
+                Err(e) => {
+                    wrong.push(format!("{what}: does not open: {e}"));
+                    std::fs::write(p, whole).unwrap();
+                    continue;
+                }
+            };
+            if folder(&d) != damaged {
+                wrong.push(format!("{what}: opening changed the folder"));
+            }
+            let end = keep == Some(whole.len() - 1);
+            let words = match name.as_str() {
+                "map.dat" if end => "traders",
+                "world.meta" if end => "time",
+                _ => words,
+            };
+            if !back.lost().iter().any(|l| l.contains(words)) || back.lost().len() != 1 {
+                wrong.push(format!("{what}: it told the player {:?}", back.lost()));
+            }
+            for (thing, there) in holds(&back) {
+                if !there && thing != own {
+                    wrong.push(format!("{what}: {thing} is gone too"));
+                }
+            }
+            if !back.save(&d) {
+                wrong.push(format!("{what}: does not save"));
+            }
+            if let Some(n) = keep {
+                let copy = std::fs::read(format!("{d}/{name}.damaged-1")).ok();
+                if copy.as_deref() != Some(&whole[..n]) {
+                    wrong.push(format!("{what}: no copy was kept"));
+                }
+            }
+            match open() {
+                Ok(again) if again.lost().is_empty() => {}
+                Ok(again) => wrong.push(format!("{what}: after a save, still {:?}", again.lost())),
+                Err(e) => wrong.push(format!("{what}: after a save: {e}")),
+            }
+            // Start over from the good save.
+            std::fs::remove_dir_all(&d).unwrap();
+            std::fs::create_dir(&d).unwrap();
+            good.iter().for_each(|(p, b)| std::fs::write(p, b).unwrap());
         }
-        if name == "world.meta" || name == "player.dat" {
-            std::fs::remove_file(&p).unwrap();
-            check("missing");
-        }
-        std::fs::write(&p, &good).unwrap();
     }
-    let mut back = new_world(&c, &x);
-    let ok = back.load(&d);
+    let whole = open().unwrap();
     let _ = std::fs::remove_dir_all(&d);
-    assert!(silent.is_empty(), "these were not reported: {silent:#?}");
-    assert!(ok, "control: the whole save loads");
-    assert_eq!(back.debug_block_at(bx, by, bz), world::BRICK);
-    assert_eq!(back.debug_item_count(gem), 40);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(whole.lost().is_empty(), "control: nothing is lost from a whole save");
+    assert_eq!(holds(&whole).map(|h| h.1), [true; 5], "control");
+}
+
+/// The part before the cut counts, down to the last whole entry.
+#[test]
+fn a_file_cut_short_keeps_what_comes_before_the_cut() {
+    let (c, x) = registry();
+    let d = dir("cut");
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    let home = w.get_player();
+    let gem = w.debug_item_id("crystal_shard");
+    w.debug_clear_inventory();
+    w.debug_give(gem, 40);
+    for i in 0..3 {
+        w.debug_place_totem(home.0 as i32 + i, 60, home.2 as i32);
+    }
+    w.debug_visit_village(500, 500);
+    assert!(w.save(&d));
+    let cut = |name: &str, keep: usize| {
+        let whole = std::fs::read(format!("{d}/{name}")).unwrap();
+        std::fs::write(format!("{d}/{name}"), &whole[..keep]).unwrap();
+        let mut back = new_world(&c, &x);
+        back.try_load(&d).unwrap();
+        std::fs::write(format!("{d}/{name}"), &whole).unwrap();
+        back
+    };
+    // 34 bytes of place and health, then 6 for each slot: the first two slots.
+    let bag = cut("player.dat", 34 + 12).debug_item_count(gem);
+    // No whole place in the file: the player starts at home, not under the ground.
+    let start = cut("player.dat", 9).get_player();
+    // An achievement counts even when its number is cut off, as in 0.1.0.
+    let player = std::fs::read(format!("{d}/player.dat")).unwrap();
+    let quests = player.windows(4).position(|t| t == b"BFQ1").unwrap();
+    let steps = u32::from_le_bytes(player[quests + 13..quests + 17].try_into().unwrap()) as usize;
+    let first = quests + 17 + steps * 4 + 4;
+    let mut done = player.clone();
+    done[first] = 1;
+    std::fs::write(format!("{d}/player.dat"), &done).unwrap();
+    let mut f: bf_render_frame = unsafe { std::mem::zeroed() };
+    cut("player.dat", first + 2).build_frame(&mut f, &mut vec![], &mut vec![], &mut vec![], 0.0);
+    // Half of the explored land, and two of three totems.
+    let seen = new_world_from(&c, &x, &d).map_explored_bits().to_vec();
+    let half = seen.iter().position(|&b| b != 0).unwrap() + 40;
+    let map = cut("map.dat", 8 + half);
+    let two = cut("map.dat", 8 + seen.len() + 8 + 2 * 16 + 5);
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(bag, 40);
+    assert_eq!((start.0, start.2), (home.0, home.2));
+    assert_eq!(f.hud.achievements_done, 1);
+    assert!((0..half).all(|i| map.map_explored_bits()[i] & seen[i] == seen[i]), "explored land");
+    assert_eq!((map.debug_totem_count(), two.debug_totem_count()), (0, 2));
+}
+
+fn new_world_from<'c>(c: &'c ContentRegistry, x: &'c ContentExtra, d: &str) -> World<'c> {
+    let mut w = new_world(c, x);
+    w.try_load(d).unwrap();
+    w
+}
+
+/// A disk that will not read a file is not a damaged file. The world stays shut, and
+/// nothing is written, so it is all there when the disk is well again.
+#[test]
+fn a_file_that_cannot_be_read_is_not_treated_as_damaged() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("unreadable");
+    unsafe {
+        let (e, _k) = engine(&d);
+        assert_eq!(bf_world_new(e, 987654321), bf_result::BF_OK);
+        assert_eq!(bf_world_save(e), bf_result::BF_OK);
+        bf_engine_destroy(e);
+    }
+    let before = folder(&d);
+    let mut got = Vec::new();
+    for name in ["player.dat", "map.dat", "world.meta"] {
+        let set = |mode| {
+            let p = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(format!("{d}/{name}"), p).unwrap()
+        };
+        set(0o000);
+        unsafe {
+            let (e, _k) = engine(&d);
+            let r = bf_world_load(e);
+            let why = std::ffi::CStr::from_ptr(bf_last_error(e)).to_str().unwrap().to_string();
+            got.push((r, why.contains(name), bf_world_save(e)));
+            bf_engine_destroy(e);
+        }
+        set(0o644);
+    }
+    let after = folder(&d);
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(got, [(bf_result::BF_ERR_IO, true, bf_result::BF_ERR_NOT_READY); 3]);
+    assert!(before == after, "a file was written");
+}
+
+/// Copies never replace each other, also when the save after them fails and is tried again.
+#[test]
+fn a_second_damaged_file_does_not_replace_the_first_copy() {
+    let (c, x) = registry();
+    let d = dir("copies");
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    assert!(w.save(&d));
+    let file = |n: &str| format!("{d}/{n}");
+    for text in ["first", "second"] {
+        std::fs::write(file("chests.dat"), text).unwrap();
+        let mut back = new_world_from(&c, &x, &d);
+        std::fs::create_dir(file("save.journal.tmp")).unwrap();
+        for _ in 0..3 {
+            assert!(!back.save(&d), "control: the save fails");
+            assert_eq!(std::fs::read(file("chests.dat")).unwrap(), text.as_bytes());
+        }
+        std::fs::remove_dir(file("save.journal.tmp")).unwrap();
+        assert!(back.save(&d) && back.save(&d));
+    }
+    let copies = [1, 2, 3].map(|n| std::fs::read_to_string(file(&format!("chests.dat.damaged-{n}"))).ok());
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(copies, [Some("first".into()), Some("second".into()), None]);
+}
+
+/// What the apps show: nothing for a whole world, one line for each thing that got lost.
+#[test]
+fn the_app_can_ask_what_was_lost() {
+    let d = dir("lost");
+    let ask = |e| unsafe { std::ffi::CStr::from_ptr(bf_world_lost(e)).to_str().unwrap().to_string() };
+    unsafe {
+        let (e, _k) = engine(&d);
+        assert_eq!(bf_world_new(e, 7), bf_result::BF_OK);
+        assert_eq!(ask(e), "");
+        assert_eq!(bf_world_save(e), bf_result::BF_OK);
+        bf_engine_destroy(e);
+    }
+    for name in ["map.dat", "player.dat"] {
+        std::fs::write(format!("{d}/{name}"), b"").unwrap();
+    }
+    let (first, second);
+    unsafe {
+        let (e, _k) = engine(&d);
+        assert_eq!(bf_world_load(e), bf_result::BF_OK);
+        first = ask(e);
+        assert_eq!(bf_world_save(e), bf_result::BF_OK);
+        bf_engine_destroy(e);
+        let (e, _k) = engine(&d);
+        assert_eq!(bf_world_load(e), bf_result::BF_OK);
+        second = ask(e);
+        bf_engine_destroy(e);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(first, "your backpack, your quests and where you were\nyour map");
+    assert_eq!(second, "");
 }
 
 /// Kill the game while it is saving, many times. The world always opens, and everything

@@ -36,6 +36,7 @@ final class UITests {
             pauseMenu(device)
             characterEditor(device)
             anotherApp(device)
+            aDamagedWorld(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -416,6 +417,31 @@ final class UITests {
         press("Save")
         check(app.charEditorOverlay == nil && app.pauseOverlay != nil, "Save must go back to the pause menu")
         check(CharacterAppearance.load() != before, "Save must keep the new look")
+    }
+
+    private func aDamagedWorld(_ device: MTLDevice) {
+        begin("a damaged world")
+        let app = newGame(device)
+        var said: [(title: String, text: String)] = []
+        app.tell = { said.append(($0, $1)) }
+        let world = MenuController.worldsRoot.appendingPathComponent("Test")
+        func openAgain(cutting file: String) {
+            app.quitToMenu()
+            try? Data("BF".utf8).write(to: world.appendingPathComponent(file))
+            said = []
+            app.startGame(saveDir: world.path)
+        }
+        openAgain(cutting: "map.dat")
+        check(app.renderer != nil, "a world with a damaged map must open")
+        check(said.count == 1 && said[0].title == Renderer.lostTitle, "it must say so once, it said \(said)")
+        check(said.first?.text.contains("• your map\n") == true, "it must say what is missing, it said \(said)")
+        app.quitToMenu()
+        check(names(in: app.menu) == ["Test"], "the kept file must not look like a world, the list is \(names(in: app.menu))")
+        said = []
+        app.startGame(saveDir: world.path)
+        check(app.renderer != nil && said.isEmpty, "after a save there is nothing more to say, it said \(said)")
+        openAgain(cutting: "world.meta")
+        check(app.renderer == nil && said.first?.title == Renderer.loadFailureTitle, "without world.meta it must not open, it said \(said)")
     }
 
     private func anotherApp(_ device: MTLDevice) {

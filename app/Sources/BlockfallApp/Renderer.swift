@@ -1029,6 +1029,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Why the world did not load, in words for the player. Known as soon as init
     /// returns: the app shows it and does not enter the world.
     private(set) var loadFailure: String?
+    static let lostTitle = "Part of this world got broken"
+    /// What is missing from a world that did load, for the app to show before play starts.
+    private(set) var lostNote: String?
 
     private func createEngine() {
         var cfg = bf_engine_config()
@@ -1078,6 +1081,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             loadFailure = "Its save could not be read (\(String(cString: bf_last_error(e)))). "
                 + "Nothing was changed, so what is in the folder is still there. "
                 + "Ask a grown-up to help."
+        } else {
+            let lost = String(cString: bf_world_lost(e)).split(separator: "\n").map { "• \($0)" }
+            if !lost.isEmpty {
+                lostNote = "Some of its files were damaged. This did not all come back:\n\n"
+                    + lost.joined(separator: "\n")
+                    + "\n\nThe rest is here and you can play. The broken files are kept in the "
+                    + "world's folder, so a grown-up can look at them."
+            }
         }
         // #238: difficulty is engine-runtime-only; re-apply this world's saved pick.
         bf_set_difficulty(e, difficulty)

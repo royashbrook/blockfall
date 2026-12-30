@@ -413,14 +413,14 @@ impl<'c> World<'c> {
         buf
     }
 
-    pub(super) fn load_map_dat(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+    /// What could not be read, in words for the player.
+    pub(super) fn load_map_dat(&mut self, bytes: &[u8]) -> Option<&'static str> {
         let mut r = super::persistence::ByteReader::new(bytes);
         r.magic(b"BFMD");
         let n = r.u32().unwrap_or(0) as usize;
-        if let Some(bits) = r.take(n) {
-            let take = n.min(MAP_EXPLORED_BYTES);
-            self.explored[..take].copy_from_slice(&bits[..take]);
-        }
+        let bits = r.take_up_to(n);
+        let take = bits.len().min(MAP_EXPLORED_BYTES);
+        self.explored[..take].copy_from_slice(&bits[..take]);
         self.totem_next = r.u32().unwrap_or(0);
         let tc = r.u32().unwrap_or(0) as usize;
         for _ in 0..tc.min(MAP_MAX_TOTEMS) {
@@ -448,12 +448,12 @@ impl<'c> World<'c> {
                     .push((Self::wrap_block(ax), Self::wrap_block(az)));
             }
         }
-        // Only up to here: the caravans after this are not something a player made, and
-        // a trailer that is cut short just starts them over.
-        r.whole("map.dat")?;
+        if !r.whole() {
+            return Some("your map");
+        }
         self.rebuild_road_routes();
         if !r.trailer(b"BFT1") {
-            return Ok(());
+            return (!r.whole()).then_some("where the traders were");
         }
         let count = r.u32().unwrap_or(0).min(256);
         for _ in 0..count {
@@ -497,6 +497,6 @@ impl<'c> World<'c> {
                 stock_to,
             });
         }
-        Ok(())
+        (!r.whole()).then_some("where the traders were")
     }
 }

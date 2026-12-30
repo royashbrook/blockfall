@@ -23,6 +23,7 @@ enum PadChecks {
             }
             maps()
             await layouts(in: window)
+            await damagedWorld(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
         }
@@ -81,6 +82,33 @@ enum PadChecks {
         // A place is a red dot, beside whatever sign is drawn on it.
         let dot = colour(home, side: home > 60 ? 10 : 2)
         check(dot.r > 200 && dot.g < 120, "\(what): a home to the \(name) must be drawn to the \(name), found \(dot)")
+    }
+
+    // ---- worlds ------------------------------------------------------------
+
+    /// A world with a damaged map opens, and says what is missing.
+    private static func damagedWorld(in window: UIWindow) async {
+        begin("a damaged world")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        let world = worlds.appendingPathComponent("Damaged")
+        root.showGame(saveDir: world, fresh: true, seed: 24)
+        check(root.currentGame?.renderer?.saveWorld() == true, "it must save")
+        root.currentGame?.handleSceneDidDisconnect()
+        root.showWorldMenu()
+        try? Data("BF".utf8).write(to: world.appendingPathComponent("map.dat"))
+        root.showGame(saveDir: world, fresh: false, seed: 0)
+        await pause(1)
+        let game = root.currentGame
+        let note = game?.presentedViewController as? UIAlertController
+        check(game?.renderer != nil, "it must open")
+        check(note?.title == Renderer.lostTitle && note?.message?.contains("• your map\n") == true,
+              "it must say what is missing, it said \(note?.message ?? "nothing")")
+        check(game?.gameView.worldIsPaused == true, "the game must wait while the player reads")
+        picture(of: window, "damaged-world")
+        note?.dismiss(animated: false)
+        await pause(0.2)
     }
 
     // ---- layouts -----------------------------------------------------------
