@@ -466,6 +466,63 @@ private func residentFootprintMB() -> Double {
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576.0 : 0
 }
 
+/// #361: how long the view takes to fill after loading a world, what flying flat out costs per
+/// frame, and how far behind the streaming is when the flight ends. `frame` renders one frame
+/// and returns its whole, engine and remesh milliseconds.
+private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
+                         frame: (_ flying: Bool) -> (Double, Double, Double)) -> Bool {
+    struct Phase {
+        var whole: [Double] = [], engine: [Double] = [], remesh: [Double] = [], backlog: [Double] = []
+        func json() -> String {
+            func stats(_ xs: [Double]) -> String {
+                let s = xs.sorted()
+                guard !s.isEmpty else { return "null" }
+                let worst = s.suffix(max(1, s.count / 100))
+                return String(format: "{ \"median\": %.3f, \"slowest_1pct\": %.3f, \"max\": %.3f, \"mean\": %.3f }",
+                              s[s.count / 2], worst.reduce(0, +) / Double(worst.count), s[s.count - 1],
+                              s.reduce(0, +) / Double(s.count))
+            }
+            return "{ \"frames\": \(whole.count), \"frame_ms\": \(stats(whole)), \"engine_ms\": \(stats(engine)), "
+                + "\"remesh_ms\": \(stats(remesh)), \"backlog\": \(stats(backlog)) }"
+        }
+    }
+    var active: Int32 = 0, target: Int32 = 0, backlog: UInt32 = 0
+    func step(_ phase: inout Phase, flying: Bool) {
+        let ms = frame(flying)
+        _ = bf_debug_stream_status(e, &active, &target, &backlog)
+        phase.whole.append(ms.0); phase.engine.append(ms.1); phase.remesh.append(ms.2)
+        phase.backlog.append(Double(backlog))
+    }
+    // Full radius and next to nothing left to generate or mesh. Water, footprints and shadows
+    // keep a few chunks busy for ever, so an empty backlog is not the test.
+    func fill(_ phase: inout Phase) -> Double? {
+        let start = CACurrentMediaTime()
+        repeat {
+            step(&phase, flying: false)
+            if active == target && backlog <= 16 { return CACurrentMediaTime() - start }
+        } while CACurrentMediaTime() - start < 180
+        return nil
+    }
+    var load = Phase(), fly = Phase(), rest = Phase()
+    let loadStart = CACurrentMediaTime()
+    guard bf_world_load(e) == BF_OK else { print("FAIL: perf world did not load"); return false }
+    let loadCall = CACurrentMediaTime() - loadStart
+    guard let filled = fill(&load) else {
+        print("FAIL: the view never filled (radius \(active) of \(target), \(backlog) left)")
+        return false
+    }
+    let flyStart = CACurrentMediaTime()
+    while CACurrentMediaTime() - flyStart < seconds { step(&fly, flying: true) }
+    guard let caughtUp = fill(&rest) else { print("FAIL: the view never caught up"); return false }
+    let json = "{ \"load_call_s\": \(String(format: "%.3f", loadCall)), \"fill_s\": \(String(format: "%.3f", filled)), "
+        + "\"catch_up_s\": \(String(format: "%.3f", caughtUp)), \"radius\": \(target), "
+        + "\"footprint_mb\": \(String(format: "%.0f", residentFootprintMB())), "
+        + "\"filling\": \(load.json()), \"flying\": \(fly.json()), \"catching_up\": \(rest.json()) }"
+    print("FILLPERF \(json)")
+    if let path = jsonPath { try? json.write(toFile: path, atomically: true, encoding: .utf8) }
+    return true
+}
+
 func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { print("no Metal device"); return false }
     let queue = device.makeCommandQueue()!
@@ -545,6 +602,10 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     var cfg = bf_engine_config()
     cfg.abi_version = BF_ABI_VERSION; cfg.role = BF_ROLE_SINGLEPLAYER; cfg.start_mode = BF_MODE_SURVIVAL
     cfg.render_distance_chunks = 24                      // match the game (async gen + culling, #25/#5)
+    // #361 BF_PERF_FILL=1: load a saved world, time how long the view takes to fill, then
+    // fly flat out for the given seconds and time how long the view takes to catch up.
+    let fillMode = shotPath == nil && ProcessInfo.processInfo.environment["BF_PERF_FILL"] == "1"
+    if fillMode { cfg.start_mode = BF_MODE_CREATIVE }
     let perfSaveDir = ProcessInfo.processInfo.environment["BF_PERF_SAVE_DIR"] ?? (NSTemporaryDirectory() + "bf_perf")
     cfg.content_dir = persistentCString("."); cfg.save_dir = persistentCString(perfSaveDir)
     cfg.player_name = persistentCString("perf")
@@ -577,6 +638,12 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         } else {
             print("WARN: BF_PERF_CAMERA expected x,y,z,yaw,pitch")
         }
+    }
+
+    if fillMode {
+        // Clear of every hill, looking slightly down, the way a player flies.
+        bf_debug_set_camera(e, 8.5, 90, 8.5, 0.6, -0.25)
+        guard bf_world_save(e) == BF_OK else { print("FAIL: perf world did not save"); return false }
     }
 
     // ---- Render targets (full size; shadow map at the live 2048) ----------
@@ -659,6 +726,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     // #179: accumulated look-yaw so a shot can aim at an ABSOLUTE heading
     // (BF_SHOT_SETYAW) — the engine spawns procedural worlds at yaw 0.6.
     var yawAccum: Float = 0
+    var sprinting = false
     @discardableResult
     func renderOneFrame(pitch: Float = 0, yaw: Float = 0.004, forward: Float = 1) -> PerfFrameStats {
         let frameStart = CACurrentMediaTime()
@@ -676,6 +744,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         // dedicated entity stress comparison stays on the fixed view above.
         var input = bf_frame_input(); input.move_forward = appliedForward; input.look_yaw_delta = appliedYaw
         input.look_pitch_delta = pitch   // #52 shot mode tilts down to frame ground props
+        input.sprint = sprinting ? 1 : 0
         let engineStart = CACurrentMediaTime()
         _ = bf_frame_begin(e, &input, dt)
         let updateMs = (CACurrentMediaTime() - engineStart) * 1000.0
@@ -1190,6 +1259,14 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
             entities: UInt64(entR.lastEntityCount),
             entityPartDraws: UInt64(entR.lastBodyPartDraws),
             entityTriangles: UInt64(entR.lastBodyTriangles))
+    }
+
+    if fillMode {
+        return runFillPerf(e, seconds: seconds, jsonPath: jsonPath) { flying in
+            sprinting = flying
+            let s = renderOneFrame(yaw: 0, forward: flying ? 1 : 0)
+            return (s.frameMs, s.engineMs, s.acquireMs)
+        }
     }
 
     // Warm up: stream the world in for ~3 s before measuring.
