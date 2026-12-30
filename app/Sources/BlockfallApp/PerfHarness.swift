@@ -491,6 +491,16 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
             let i = live.lastIndex { abs($0 - end) * 100 > end } ?? 0
             return at[i] - start
         }
+        /// Only the frames of the first seconds. A phase that ends sooner has no quiet tail to
+        /// water down its slow frames, so whole phases can't be compared with each other.
+        func first(_ seconds: Double) -> Phase {
+            guard let start = at.first else { return self }
+            let n = at.firstIndex { $0 - start > seconds } ?? at.count
+            var p = Phase()
+            p.whole = Array(whole.prefix(n)); p.engine = Array(engine.prefix(n))
+            p.acquire = Array(acquire.prefix(n)); p.backlog = Array(backlog.prefix(n))
+            return p
+        }
         func json() -> String {
             func stats(_ xs: [Double]) -> String {
                 let s = xs.sorted()
@@ -514,11 +524,15 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
     }
     // Full radius and next to nothing left to generate or mesh. Water, footprints and shadows
     // keep a few chunks busy for ever, so an empty backlog is not the test.
-    func fill(_ phase: inout Phase) -> Double? {
+    // It goes on for at least `least` seconds, full or not.
+    func fill(_ phase: inout Phase, least: Double = 0) -> Double? {
         let start = CACurrentMediaTime()
+        var filled: Double?
         repeat {
             step(&phase, flying: false)
-            if active == target && backlog <= 16 { return CACurrentMediaTime() - start }
+            let now = CACurrentMediaTime() - start
+            if filled == nil && active == target && backlog <= 16 { filled = now }
+            if filled != nil && now >= least { return filled }
         } while CACurrentMediaTime() - start < 180
         return nil
     }
@@ -526,7 +540,7 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
     let loadStart = CACurrentMediaTime()
     guard bf_world_load(e) == BF_OK else { print("FAIL: perf world did not load"); return false }
     let loadCall = CACurrentMediaTime() - loadStart
-    guard let filled = fill(&load) else {
+    guard let filled = fill(&load, least: 10) else {
         print("FAIL: the view never filled (radius \(active) of \(target), \(backlog) left)")
         return false
     }
@@ -538,7 +552,7 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
         + "\"catch_up_s\": \(String(format: "%.3f", caughtUp)), "
         + "\"catch_up_land_s\": \(String(format: "%.3f", rest.landSeconds())), \"radius\": \(target), "
         + "\"footprint_mb\": \(String(format: "%.0f", residentFootprintMB())), "
-        + "\"filling\": \(load.json()), \"flying\": \(fly.json()), \"catching_up\": \(rest.json()) }"
+        + "\"first_10s\": \(load.first(10).json()), \"filling\": \(load.json()), \"flying\": \(fly.json()), \"catching_up\": \(rest.json()) }"
     print("FILLPERF \(json)")
     if let path = jsonPath { try? json.write(toFile: path, atomically: true, encoding: .utf8) }
     return true
