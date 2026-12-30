@@ -1,20 +1,21 @@
 #!/bin/bash
 # The whole comparison: build both sides, check every byte, then time them in alternating rounds.
 #   ./compare.sh build            Blood library, exact tests, one bench per Rust setting
-#   ./compare.sh run [rounds]     one outer round is about half a minute; default 5
+#   ./compare.sh run [rounds]     one outer round is about a minute; default 5
 #   ./compare.sh report           min and median per case and Rust setting
 set -euo pipefail
 cd "$(dirname "$0")"
 here=$PWD
 # `thin` is the engine's own tuned profile (issue #345).
-settings=(plain thin lto native lto-native)
+# `-in` is the same Rust with its passes inlined into one function.
+settings=(plain plain-in thin thin-in lto-native lto-native-in)
 results="$here/target/results.txt"
 export CARGO_BUILD_JOBS=4 BFMESH_LIB_DIR="$here/target"
 
 bench() { # setting, extra environment...
     local name=$1
     shift
-    (cd harness && env "$@" CARGO_TARGET_DIR="$here/harness/target/$name" cargo build --release --offline --quiet --bin bench)
+    (cd harness && env "$@" CARGO_TARGET_DIR="$here/harness/target/$name" cargo build --release --offline --quiet --bin bench ${features:-})
     cp "harness/target/$name/release/bench" "target/bench-$name"
 }
 
@@ -23,11 +24,12 @@ build)
     ./build.sh target
     (cd harness && cargo test --release --offline --test exact -- --nocapture 2>&1 | grep -E "EXACT|test result|FAILED|panicked")
     fat=(CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1)
-    bench plain
-    bench thin CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort
-    bench lto "${fat[@]}"
-    bench native RUSTFLAGS="-C target-cpu=native"
-    bench lto-native "${fat[@]}" RUSTFLAGS="-C target-cpu=native"
+    for tail in "" "-in"; do
+        features=${tail:+--features inlined}
+        bench "plain$tail"
+        bench "thin$tail" CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort
+        bench "lto-native$tail" "${fat[@]}" RUSTFLAGS="-C target-cpu=native"
+    done
     ;;
 run)
     for r in $(seq "${2:-5}"); do
@@ -46,7 +48,7 @@ report)
             if (!(k in lo) || m[2] + 0 < lo[k]) lo[k] = m[2] + 0
             v[k, ++n[k]] = d[2] + 0
         }
-        /^BENCH/ && $3 ~ /^blood/ {
+        /^BENCH/ && $3 ~ /^blood \/ rust/ {
             split($1, a, " "); split($3, t, /[ ,]+/)
             k = $2 " | blood / rust, rows | " a[2]
             x = t[length(t)] + 0

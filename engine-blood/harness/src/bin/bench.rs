@@ -103,7 +103,10 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
     let mut times: [Vec<f64>; 6] = Default::default();
     let start = Instant::now();
     while times[0].len() < 5 || start.elapsed() < budget {
-        for w in 0..6 {
+        // Every other round runs backwards, so neither side always goes second.
+        let backwards = times[0].len() % 2 == 1;
+        for k in 0..6 {
+            let w = if backwards { 5 - k } else { k };
             let total: f64 = (0..reps[w]).map(|_| pass(w, jobs)).sum();
             times[w].push(total / (reps[w] * jobs.len()) as f64 * 1e6);
         }

@@ -10,6 +10,7 @@ crate-type = ["staticlib"]
 
 [features]
 std = []
+inlined = []
 
 [profile.release]
 lto = "fat"

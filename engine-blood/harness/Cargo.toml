@@ -5,5 +5,9 @@ edition = "2021"
 publish = false
 description = "Compares the Blood chunk mesher with the Rust one (experiment, never shipped)"
 
+[features]
+# The Rust twin as one big function instead of five. Some chunks like it better.
+inlined = []
+
 [dependencies]
 bfcore = { path = "../../engine-rs/bfcore" }

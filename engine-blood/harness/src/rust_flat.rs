@@ -51,7 +51,8 @@ pub fn mesh(input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u32]) 
 }
 
 /// Look up every cell's class. Returns all the classes seen, as one set.
-#[inline(never)]
+#[cfg_attr(feature = "inlined", inline(always))]
+#[cfg_attr(not(feature = "inlined"), inline(never))]
 fn classify(blocks: &[u16; PAD_VOL], cls: &mut [u8; PAD_VOL]) -> u8 {
     let mut seen = 0;
     for (c, &b) in cls.iter_mut().zip(blocks) {
@@ -615,7 +616,8 @@ pub fn mesh_rows(input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u
     Done { vertices: (out.vn / 4) as u32, indices: out.xn as u32, full: !ok }
 }
 
-#[inline(never)]
+#[cfg_attr(feature = "inlined", inline(always))]
+#[cfg_attr(not(feature = "inlined"), inline(never))]
 fn fill_plane(cls: &[u8; PAD_VOL], bit: u8, plane: &mut Plane) {
     let shift = bit.trailing_zeros();
     for (z, rows) in plane.iter_mut().enumerate() {
@@ -708,7 +710,8 @@ fn mesh_cube_rows(input: &MeshInput, cls: &[u8; PAD_VOL], mixed: bool, out: &mut
 
 /// Visible faces in direction `f`, by slice and u, v in the bits. `MIXED` when the chunk also
 /// holds glass or water.
-#[inline(never)]
+#[cfg_attr(feature = "inlined", inline(always))]
+#[cfg_attr(not(feature = "inlined"), inline(never))]
 fn visible<const MIXED: bool>(p: &Planes, f: usize, axis: usize, faces: &mut [[u16; 16]; 16]) {
     for z in 0..16 {
         for y in 0..16 {
@@ -735,7 +738,8 @@ fn visible<const MIXED: bool>(p: &Planes, f: usize, axis: usize, faces: &mut [[u
 }
 
 /// Material, light and AO of every visible face in one slice.
-#[inline(never)]
+#[cfg_attr(feature = "inlined", inline(always))]
+#[cfg_attr(not(feature = "inlined"), inline(never))]
 fn fill_keys(
     input: &MeshInput,
     cls: &[u8; PAD_VOL],
@@ -767,7 +771,8 @@ fn fill_keys(
 }
 
 /// `merge`, with the cells still to draw kept as bits in `left`.
-#[inline]
+#[cfg_attr(feature = "inlined", inline(always))]
+#[cfg_attr(not(feature = "inlined"), inline)]
 fn merge_rows(keys: &[u32; 256], left: &mut [u16; 16], f: usize, face: &Face, d: usize, out: &mut Out) -> bool {
     for u in 0..16 {
         while left[u] != 0 {
