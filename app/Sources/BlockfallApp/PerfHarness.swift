@@ -468,11 +468,20 @@ private func residentFootprintMB() -> Double {
 
 /// #361: how long the view takes to fill after loading a world, what flying flat out costs per
 /// frame, and how far behind the streaming is when the flight ends. `frame` renders one frame
-/// and returns its whole, engine and remesh milliseconds.
+/// and returns its whole, engine and remesh milliseconds. `liveBuffers` counts mesh buffers, which
+/// tells when the land itself has all appeared. Lighting and borders go on settling after that.
 private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
+                         liveBuffers: () -> Int,
                          frame: (_ flying: Bool) -> (Double, Double, Double)) -> Bool {
     struct Phase {
         var whole: [Double] = [], engine: [Double] = [], remesh: [Double] = [], backlog: [Double] = []
+        var at: [Double] = [], live: [Int] = []
+        /// Seconds until the number of mesh buffers stayed within 1% of its last value.
+        func landSeconds() -> Double {
+            guard let start = at.first, let end = live.last else { return 0 }
+            let i = live.lastIndex { abs($0 - end) * 100 > end } ?? 0
+            return at[i] - start
+        }
         func json() -> String {
             func stats(_ xs: [Double]) -> String {
                 let s = xs.sorted()
@@ -492,6 +501,7 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
         _ = bf_debug_stream_status(e, &active, &target, &backlog)
         phase.whole.append(ms.0); phase.engine.append(ms.1); phase.remesh.append(ms.2)
         phase.backlog.append(Double(backlog))
+        phase.at.append(CACurrentMediaTime()); phase.live.append(liveBuffers())
     }
     // Full radius and next to nothing left to generate or mesh. Water, footprints and shadows
     // keep a few chunks busy for ever, so an empty backlog is not the test.
@@ -515,7 +525,9 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
     while CACurrentMediaTime() - flyStart < seconds { step(&fly, flying: true) }
     guard let caughtUp = fill(&rest) else { print("FAIL: the view never caught up"); return false }
     let json = "{ \"load_call_s\": \(String(format: "%.3f", loadCall)), \"fill_s\": \(String(format: "%.3f", filled)), "
-        + "\"catch_up_s\": \(String(format: "%.3f", caughtUp)), \"radius\": \(target), "
+        + "\"land_s\": \(String(format: "%.3f", load.landSeconds())), "
+        + "\"catch_up_s\": \(String(format: "%.3f", caughtUp)), "
+        + "\"catch_up_land_s\": \(String(format: "%.3f", rest.landSeconds())), \"radius\": \(target), "
         + "\"footprint_mb\": \(String(format: "%.0f", residentFootprintMB())), "
         + "\"filling\": \(load.json()), \"flying\": \(fly.json()), \"catching_up\": \(rest.json()) }"
     print("FILLPERF \(json)")
@@ -1262,7 +1274,8 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     }
 
     if fillMode {
-        return runFillPerf(e, seconds: seconds, jsonPath: jsonPath) { flying in
+        return runFillPerf(e, seconds: seconds, jsonPath: jsonPath,
+                           liveBuffers: { registry.stats().liveBuffers }) { flying in
             sprinting = flying
             let s = renderOneFrame(yaw: 0, forward: flying ? 1 : 0)
             return (s.frameMs, s.engineMs, s.acquireMs)
