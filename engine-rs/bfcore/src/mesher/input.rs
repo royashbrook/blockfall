@@ -245,8 +245,8 @@ impl Flat {
 /// that chunk's end, and there the engine has always read the cell `y` lands on in the chunk's
 /// flat array, one z over, instead of going on to the next chunk (`sample_block` in
 /// mesher/reference.rs). A door that tall may face the wrong way because of it. This reads the
-/// same cells so that the mesh stays the same (#361). Where that array had no such cell the
-/// engine panicked; here the run ends.
+/// same cells so that the mesh stays the same (#361). Where that array had no such cell (z = 0 going
+/// down, z = 15 going up) the engine panicked; here the run ends.
 fn door_cell<C: Chunk>(ch: &C, x: usize, y: i32, z: usize) -> BlockId {
     if ch.is_uniform() {
         return ch.get(0, 0, 0);

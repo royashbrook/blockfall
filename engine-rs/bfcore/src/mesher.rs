@@ -84,8 +84,9 @@ pub const K_MAX_QUADS: u32 = (CHUNK_VOL as u32) * 6; // 24576
 pub const K_MAX_VERTEX_BYTES: u32 = K_MAX_QUADS * 4 * 16; // 1 572 864
 pub const K_MAX_INDEX_BYTES: u32 = K_MAX_QUADS * 6 * 4; // 589 824
 
-/// Meshes chunks one after another in the same memory. Keep one per thread: a new one costs
-/// about 2.2 MB of address space, though only the pages a mesh reaches become real memory.
+/// Meshes chunks one after another in the same memory. Keep one per thread. The buffers have room
+/// for the biggest mesh, 2.1 MB, but come from the system zeroed, so only the pages a mesh has
+/// reached are real memory: about 0.1 MB in all after one block, 0.2 MB after a town.
 #[derive(Default)]
 pub struct GreedyMesher {
     flat: input::Flat,
@@ -115,8 +116,11 @@ impl GreedyMesher {
             };
             return (nothing, Vec::new(), Vec::new());
         }
-        self.vtx.resize(K_MAX_VERTEX_BYTES as usize / 4, 0);
-        self.idx.resize(K_MAX_INDEX_BYTES as usize / 4, 0);
+        if self.vtx.is_empty() {
+            // Not `resize`: that writes every page.
+            self.vtx = vec![0; K_MAX_VERTEX_BYTES as usize / 4];
+            self.idx = vec![0; K_MAX_INDEX_BYTES as usize / 4];
+        }
         let done = flat::mesh(&self.flat.input, &self.flat.doors, &mut self.vtx, &mut self.idx);
         let result = MeshResult {
             vertex_bytes: done.vertices * 16,

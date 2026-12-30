@@ -364,25 +364,28 @@ fn door_runs() {
     assert!(turned > 20);
 }
 
-/// The same wrong cell is outside the chunk when the doors stand at its z = 0 edge. The old
-/// mesher panicked there, which ended the game. The new one ends the run and draws the doors.
+/// The same wrong cell is outside the chunk when the doors stand at its z = 0 edge and go down
+/// through the chunk below, or at z = 15 and go up through the one above. The old mesher panicked
+/// there, which ended the game. The new one ends the run and draws the doors.
 #[test]
 fn tall_doors_at_a_chunk_edge_no_longer_panic() {
-    let mut chunks = Chunks::new();
-    for cy in -1..=0 {
-        let mut ch = PaletteChunk::new(ChunkCoord { x: 0, y: cy, z: 0 }, 0);
-        for y in 0..16 {
-            ch.set(8, y, 0, 33);
+    for (z, other) in [(0, -1), (15, 1)] {
+        let mut chunks = Chunks::new();
+        for cy in [0, other] {
+            let mut ch = PaletteChunk::new(ChunkCoord { x: 0, y: cy, z: 0 }, 0);
+            for y in 0..16 {
+                ch.set(8, y, z, 33);
+            }
+            chunks.insert(ch);
         }
-        chunks.insert(ch);
+        let store = case("edge", chunks, vec![HOME]).store;
+        let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ReferenceMesher::new().mesh(HOME, &store, false)
+        }));
+        assert!(old.is_err(), "z = {z}");
+        let (got, _, _) = GreedyMesher::new().mesh(HOME, &store, false);
+        assert_eq!(got.index_count, 16 * 36, "z = {z}");
     }
-    let store = case("edge", chunks, vec![HOME]).store;
-    let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ReferenceMesher::new().mesh(HOME, &store, false)
-    }));
-    assert!(old.is_err());
-    let (got, _, _) = GreedyMesher::new().mesh(HOME, &store, false);
-    assert_eq!(got.index_count, 16 * 36);
 }
 
 #[test]

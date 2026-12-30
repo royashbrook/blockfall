@@ -466,15 +466,24 @@ private func residentFootprintMB() -> Double {
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576.0 : 0
 }
 
+/// Is there nothing at `path`, or only an empty folder? Anything that can't be read counts as full.
+private func folderIsFree(_ path: String) -> Bool {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: path) else { return true }
+    guard let names = try? fm.contentsOfDirectory(atPath: path) else { return false }
+    return names.allSatisfy { $0 == ".DS_Store" }
+}
+
 /// #361: how long the view takes to fill after loading a world, what flying flat out costs per
 /// frame, and how far behind the streaming is when the flight ends. `frame` renders one frame
-/// and returns its whole, engine and remesh milliseconds. `liveBuffers` counts mesh buffers, which
+/// and returns its whole, engine and acquire milliseconds (acquire is all of
+/// bf_frame_acquire_render: remeshing and building the draw lists). `liveBuffers` counts mesh buffers, which
 /// tells when the land itself has all appeared. Lighting and borders go on settling after that.
 private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
                          liveBuffers: () -> Int,
                          frame: (_ flying: Bool) -> (Double, Double, Double)) -> Bool {
     struct Phase {
-        var whole: [Double] = [], engine: [Double] = [], remesh: [Double] = [], backlog: [Double] = []
+        var whole: [Double] = [], engine: [Double] = [], acquire: [Double] = [], backlog: [Double] = []
         var at: [Double] = [], live: [Int] = []
         /// Seconds until the number of mesh buffers stayed within 1% of its last value.
         func landSeconds() -> Double {
@@ -492,14 +501,14 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
                               s.reduce(0, +) / Double(s.count))
             }
             return "{ \"frames\": \(whole.count), \"frame_ms\": \(stats(whole)), \"engine_ms\": \(stats(engine)), "
-                + "\"remesh_ms\": \(stats(remesh)), \"backlog\": \(stats(backlog)) }"
+                + "\"acquire_ms\": \(stats(acquire)), \"backlog\": \(stats(backlog)) }"
         }
     }
     var active: Int32 = 0, target: Int32 = 0, backlog: UInt32 = 0
     func step(_ phase: inout Phase, flying: Bool) {
         let ms = frame(flying)
         _ = bf_debug_stream_status(e, &active, &target, &backlog)
-        phase.whole.append(ms.0); phase.engine.append(ms.1); phase.remesh.append(ms.2)
+        phase.whole.append(ms.0); phase.engine.append(ms.1); phase.acquire.append(ms.2)
         phase.backlog.append(Double(backlog))
         phase.at.append(CACurrentMediaTime()); phase.live.append(liveBuffers())
     }
@@ -614,11 +623,21 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     var cfg = bf_engine_config()
     cfg.abi_version = BF_ABI_VERSION; cfg.role = BF_ROLE_SINGLEPLAYER; cfg.start_mode = BF_MODE_SURVIVAL
     cfg.render_distance_chunks = 24                      // match the game (async gen + culling, #25/#5)
-    // #361 BF_PERF_FILL=1: load a saved world, time how long the view takes to fill, then
-    // fly flat out for the given seconds and time how long the view takes to catch up.
+    // #361 BF_PERF_FILL=1: make a new world, save it and load it again, time how long the view
+    // takes to fill, then fly flat out for the given seconds and time how long it takes to
+    // catch up.
     let fillMode = shotPath == nil && ProcessInfo.processInfo.environment["BF_PERF_FILL"] == "1"
     if fillMode { cfg.start_mode = BF_MODE_CREATIVE }
-    let perfSaveDir = ProcessInfo.processInfo.environment["BF_PERF_SAVE_DIR"] ?? (NSTemporaryDirectory() + "bf_perf")
+    // Every run makes a new world, and saves it: at once in fill mode, or when the engine saves
+    // by itself after a minute. So a folder named here must be empty, or a real world in it
+    // would be written over.
+    let namedSaveDir = ProcessInfo.processInfo.environment["BF_PERF_SAVE_DIR"]
+    if let dir = namedSaveDir, !folderIsFree(dir) {
+        print("FAIL: BF_PERF_SAVE_DIR is not empty, and this run would write over what is in it: \(dir)")
+        return false
+    }
+    let perfSaveDir = namedSaveDir
+        ?? (NSTemporaryDirectory() + (fillMode ? "bf_perf_fill_\(UUID().uuidString)" : "bf_perf"))
     cfg.content_dir = persistentCString("."); cfg.save_dir = persistentCString(perfSaveDir)
     cfg.player_name = persistentCString("perf")
     var err = BF_OK
