@@ -287,6 +287,9 @@ final class GameViewController: UIViewController {
     }
 
     private func activateAudioSession() {
+        #if DEBUG
+        if PadChecks.active { return }
+        #endif
         guard sceneIsActive else { return }
         let session = AVAudioSession.sharedInstance()
         do {

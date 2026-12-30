@@ -181,3 +181,14 @@ func itemDescription(id: UInt16) -> String {
     default: return "A useful item. Try crafting with it or placing it in the world!"
     }
 }
+
+// A facing as the engine gives it: atan2(forward.x, forward.z). North is -z and east is +x,
+// so 0 looks south and a quarter turn looks east.
+func compassName(_ facing: Float) -> String {
+    let names = ["S", "SE", "E", "NE", "N", "NW", "W", "SW"]
+    let eighth = Int((facing / (.pi / 4)).rounded())
+    return names[((eighth % 8) + 8) % 8]
+}
+
+/// The same facing as clockwise radians from straight up, for an arrow on a map with north up.
+func mapAngle(_ facing: Float) -> CGFloat { .pi - CGFloat(facing) }

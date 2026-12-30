@@ -32,6 +32,7 @@
 		DA645FD808E55AC840CF1CA1 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A625F86D95E291D4338778FD /* Renderer.swift */; };
 		EC9F52A35999B71231A3D111 /* NetDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C64010A9CBB80D4EC2186E00 /* NetDiscovery.swift */; };
 		EE04FCD85032F5BA9BD667F3 /* TouchControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5200B26015A5640275A9BC9 /* TouchControls.swift */; };
+		E3600360036003600360A001 /* PadChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3600360036003600360A002 /* PadChecks.swift */; };
 		FBB48EF77D2808C20DD26943 /* EntityRendererShaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C49E6ED6ECA5CB912D0ECFB /* EntityRendererShaders.swift */; };
 		FFD46A438B9811FA9FFD9B0B /* EntityRendererMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 829E947EBB53E3A54769AF69 /* EntityRendererMath.swift */; };
 /* End PBXBuildFile section */
@@ -59,6 +60,7 @@
 		A625F86D95E291D4338778FD /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
 		B0B12B455D540966488A1220 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		B5200B26015A5640275A9BC9 /* TouchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchControls.swift; sourceTree = "<group>"; };
+		E3600360036003600360A002 /* PadChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadChecks.swift; sourceTree = "<group>"; };
 		B6E1B7D2D9601DF38B0B1779 /* PauseOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PauseOverlay.swift; sourceTree = "<group>"; };
 		C4775AD7D9A565D8D8998B6A /* EntityRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRenderer.swift; sourceTree = "<group>"; };
 		C64010A9CBB80D4EC2186E00 /* NetDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetDiscovery.swift; sourceTree = "<group>"; };
@@ -143,6 +145,7 @@
 				CB2910F6BA5C029953EA0019 /* GameViewController.swift */,
 				879BFBD24F9FB74B50C1E9E6 /* HUDView.swift */,
 				51FC717B71C7BEF0178F154B /* Info.plist */,
+				E3600360036003600360A002 /* PadChecks.swift */,
 				B6E1B7D2D9601DF38B0B1779 /* PauseOverlay.swift */,
 				B5200B26015A5640275A9BC9 /* TouchControls.swift */,
 			);
@@ -247,6 +250,7 @@
 				508BC2ADC88E92D50C487394 /* HUDView.swift in Sources */,
 				EC9F52A35999B71231A3D111 /* NetDiscovery.swift in Sources */,
 				737B9AF3CD6EAE8CFE2163B7 /* ParticleSystem.swift in Sources */,
+				E3600360036003600360A001 /* PadChecks.swift in Sources */,
 				1A755EA9FC0195EF1504A5EA /* PauseOverlay.swift in Sources */,
 				DA645FD808E55AC840CF1CA1 /* Renderer.swift in Sources */,
 				221E1797FA5A69B362C038D0 /* RendererBuffers.swift in Sources */,

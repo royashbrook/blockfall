@@ -114,7 +114,7 @@ final class HUDView: UIView {
             let mode = state.mode == BF_MODE_CREATIVE ? "Creative" : "Survival"
             let heart = Int(max(0, min(20, state.health)).rounded())
             let hunger = Int(max(0, min(20, state.hunger)).rounded())
-            let compass = self.cardinal(self.playerFacing)
+            let compass = compassName(self.playerFacing)
             let phase = self.timePhase(self.timeOfDay)
             self.statusLabel.text =
                 "♥ \(heart)/20   ◆ \(hunger)/20   \(mode)\n"
@@ -638,14 +638,6 @@ final class HUDView: UIView {
         lookPad.isUserInteractionEnabled = !inventoryVisible && chestPanel.isHidden
     }
 
-    private func cardinal(_ yaw: Float) -> String {
-        let names = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"]
-        var degrees = Double(yaw) * 180 / .pi
-        degrees = degrees.truncatingRemainder(dividingBy: 360)
-        if degrees < 0 { degrees += 360 }
-        return names[Int((degrees / 45).rounded()) % names.count]
-    }
-
     private func timePhase(_ time: Float) -> String {
         switch time {
         case 0.23..<0.30: return "Dawn"
@@ -795,6 +787,12 @@ final class IPadMinimapView: UIView {
 
     deinit { timer?.invalidate() }
 
+    /// Draw this instead of asking the renderer.
+    func show(markers: [MapView.Marker], x: Float, z: Float, facing: Float, period: Int) {
+        (self.markers, playerX, playerZ, self.facing, self.period) = (markers, x, z, facing, period)
+        setNeedsDisplay()
+    }
+
     private func refreshMarkers() {
         guard let snapshot = renderer?.mapQuery() else { return }
         markers = snapshot.markers
@@ -834,7 +832,7 @@ final class IPadMinimapView: UIView {
         for marker in markers {
             let dx = CGFloat(wrapSigned(Int(marker.x) - Int(playerX.rounded()))) * scale
             let dz = CGFloat(wrapSigned(Int(marker.z) - Int(playerZ.rounded()))) * scale
-            let point = CGPoint(x: center.x + dx, y: center.y - dz)
+            let point = CGPoint(x: center.x + dx, y: center.y + dz)
             guard hypot(point.x - center.x, point.y - center.y) < radius - 3 else { continue }
             markerColor(marker.kind).setFill()
             UIColor.black.withAlphaComponent(0.75).setStroke()
@@ -862,7 +860,7 @@ final class IPadMinimapView: UIView {
 
         context.saveGState()
         context.translateBy(x: center.x, y: center.y)
-        context.rotate(by: CGFloat(-facing))
+        context.rotate(by: mapAngle(facing))
         let arrow = UIBezierPath()
         arrow.move(to: CGPoint(x: 0, y: -11))
         arrow.addLine(to: CGPoint(x: 8, y: 9))
@@ -968,7 +966,7 @@ final class IPadWorldMapView: UIView {
         let scale = chart.width / CGFloat(viewSpan)
         let dx = CGFloat(wrapSigned(Int(x) - anchorX, period: snapshot.period))
         let dz = CGFloat(wrapSigned(Int(z) - anchorZ, period: snapshot.period))
-        return CGPoint(x: chart.midX + dx * scale, y: chart.midY - dz * scale)
+        return CGPoint(x: chart.midX + dx * scale, y: chart.midY + dz * scale)   // y grows down, to the south
     }
 
     private func rebuildImage() {
@@ -1098,7 +1096,7 @@ final class IPadWorldMapView: UIView {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.saveGState()
         context.translateBy(x: point.x, y: point.y)
-        context.rotate(by: CGFloat(-facing))
+        context.rotate(by: mapAngle(facing))
         let arrow = UIBezierPath()
         arrow.move(to: CGPoint(x: 0, y: -15))
         arrow.addLine(to: CGPoint(x: 10, y: 11))

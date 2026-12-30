@@ -1218,6 +1218,14 @@ if CommandLine.arguments.contains("--selftest") {
         print("SELFTEST FAIL: pause layout policy")
         exit(1)
     }
+    // #360 north is -z and east is +x, so a player looking along +x faces east.
+    for (x, z, name) in [(0, -1, "N"), (1, -1, "NE"), (1, 0, "E"), (1, 1, "SE"),
+                         (0, 1, "S"), (-1, 1, "SW"), (-1, 0, "W"), (-1, -1, "NW")] as [(Float, Float, String)] {
+        guard compassName(atan2(x, z)) == name else {
+            print("SELFTEST FAIL: looking to (\(x), \(z)) must read \(name), not \(compassName(atan2(x, z)))")
+            exit(1)
+        }
+    }
     let ok = runHeadlessSelfTest()
     exit(ok ? 0 : 1)
 }

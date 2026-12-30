@@ -28,6 +28,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = BlockfallRootViewController()
         window.makeKeyAndVisible()
         self.window = window
+        #if DEBUG
+        PadChecks.start(in: window)
+        #endif
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

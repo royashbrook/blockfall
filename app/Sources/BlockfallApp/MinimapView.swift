@@ -144,7 +144,7 @@ final class MinimapView: NSView {
 
         // Live heading pill at the top-right of the ring, clear of the N/E/S/W
         // letters, so kids can read the exact facing as a word.
-        let pill = headingText()
+        let pill = compassName(facing)
         drawLabel(pill, at: CGPoint(x: c.x + radius * 0.52, y: c.y + radius * 0.52),
                   size: 13, color: NSColor(calibratedRed: 1.0, green: 0.92, blue: 0.6, alpha: 1))
     }
@@ -166,15 +166,6 @@ final class MinimapView: NSView {
         if kind == 5 {
             drawLabel("⚔", at: p, size: 8, color: .black)
         }
-    }
-
-    // 8-point compass from the player's world facing (north = -z).
-    private func headingText() -> String {
-        let bearing = atan2(sin(facing), -cos(facing))   // 0 = N, +cw
-        var deg = bearing * 180 / .pi
-        if deg < 0 { deg += 360 }
-        let dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-        return dirs[Int((deg / 45).rounded()) % 8]
     }
 
     private func drawLabel(_ s: String, at p: CGPoint, size: CGFloat, color: NSColor) {

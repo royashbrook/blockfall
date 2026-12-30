@@ -2078,14 +2078,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     // CGContext at the drawable's pixel size and encoded with writeCGImagePNG.
     // Build a filename-safe metadata tag (coords, compass facing, day/night phase,
     // biome) so the screenshot filename alone carries the context, no need to read the
-    // HUD text off the image. Mirrors HUDView.cardinal()/timePhase() so it matches the
+    // HUD text off the image. Mirrors HUDView.timePhase() so it matches the
     // on-screen readout.
     private func shotMetaString(_ cam: bf_camera, _ hud: bf_hud_state) -> String {
         let x = Int(cam.position.x.rounded()), y = Int(cam.position.y.rounded()), z = Int(cam.position.z.rounded())
-        let names = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"]
-        var deg = Double(atan2(cam.forward.x, cam.forward.z)) * 180.0 / .pi
-        deg = deg.truncatingRemainder(dividingBy: 360); if deg < 0 { deg += 360 }
-        let face = names[Int((deg / 45.0).rounded()) % 8]
+        let face = compassName(atan2(cam.forward.x, cam.forward.z))
         let phase: String
         switch Renderer.clockPhase(cam.time_of_day) {
         case 0.23..<0.30: phase = "dawn"
