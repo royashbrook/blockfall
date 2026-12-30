@@ -9,7 +9,7 @@ import AppKit
 import CBlockcore
 import Metal
 
-final class UITests {
+final class UITests: NSObject {
     private var failures = 0
     private let shots: String?
     private var section = ""
@@ -27,10 +27,13 @@ final class UITests {
         NSApplication.shared.setActivationPolicy(.prohibited)
 
         deletingAWorld()
+        worldsInsideAWorld()
+        linkedWorlds()
         theWorldList()
         if let device = MTLCreateSystemDefaultDevice() {
             GameView.movesCursor = false
             playingAWorld(device)
+            movedWorldOpens(device)
             heldKeys(device)
             onePress(device)
             pauseMenu(device)
@@ -78,7 +81,7 @@ final class UITests {
         for (i, name) in names.enumerated() {
             let dir = root.appendingPathComponent(name)
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? Data("save".utf8).write(to: dir.appendingPathComponent("world.meta"))
+            try? Data(name.utf8).write(to: dir.appendingPathComponent("world.meta"))   // to know it again
             try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400 * Double(i + 1))],
                                   ofItemAtPath: dir.path)
         }
@@ -92,10 +95,10 @@ final class UITests {
         let castle = MenuController.worldsRoot.appendingPathComponent("Castle")
         UserDefaults.standard.set(true, forKey: "skipDeleteConfirm")   // what 0.1.0 may have left behind
         let menu = MenuController()
-        var asked: [NSAlert] = [], said: [String] = [], yes = false, trashWorks = true
+        var asked: [NSAlert] = [], said: [String] = [], press = "Keep It", trashWorks = true
         let bin = FileManager.default.temporaryDirectory.appendingPathComponent("bf-uitest-bin-\(getpid())")
         defer { try? FileManager.default.removeItem(at: bin) }
-        menu.ask = { alert, answer in asked.append(alert); answer(yes) }
+        menu.present = { [self] alert, done in asked.append(alert); answer(alert, press, done) }
         menu.tell = { said.append($0) }
         menu.moveToTrash = {
             guard trashWorks else { throw CocoaError(.fileWriteNoPermission) }
@@ -103,13 +106,17 @@ final class UITests {
         }
         func delete() { button("🗑", in: menu.rootView)?.performClick(nil) }
 
-        delete()
-        check(asked.count == 1, "it must always ask, even with the old \"don't ask again\" set")
+        // Everything that is not a click on "Move to Trash" keeps the world.
+        for way in ["Esc", "Return", "Keep It"] {
+            press = way
+            delete()
+            check(FileManager.default.fileExists(atPath: castle.path), "\(way) must keep the world")
+        }
+        check(asked.count == 3, "it must always ask, even with the old \"don't ask again\" set")
         check(asked.first?.messageText.contains("Castle") == true, "the question must name the world")
         check(asked.first?.accessoryView == nil, "there must be no way to switch the question off")
-        check(FileManager.default.fileExists(atPath: castle.path), "Keep It must keep the world")
 
-        yes = true; trashWorks = false
+        press = "Move to Trash"; trashWorks = false
         delete()
         check(FileManager.default.fileExists(atPath: castle.appendingPathComponent("world.meta").path),
               "a world that can't go to the Trash must stay")
@@ -122,6 +129,110 @@ final class UITests {
         check(FileManager.default.fileExists(atPath: bin.appendingPathComponent("world.meta").path),
               "the world must be in the Trash, whole")
         check(button("🗑", in: menu.rootView) == nil, "and it must leave the list")
+    }
+
+    /// What NSAlert answers when this button is clicked, or when this key is pressed.
+    private func answer(_ alert: NSAlert, _ press: String, _ done: (NSApplication.ModalResponse) -> Void) {
+        alert.layout()
+        var pressed = alert.buttons.first { $0.title == press }
+        if let (code, text) = ["Esc": (53, "\u{1b}"), "Return": (36, "\r")][press] {
+            // The real alert decides which button a key means. Only its clicks go to us.
+            for b in alert.buttons { b.target = self; b.action = #selector(keyPressed(_:)) }
+            keyed = nil
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                        windowNumber: alert.window.windowNumber, context: nil, characters: text,
+                                        charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code)) {
+                _ = alert.window.performKeyEquivalent(with: e)
+            }
+            pressed = keyed
+            if pressed == nil { return }   // the key means nothing here and the question stays
+        }
+        guard let pressed else { check(false, "no button \(press)"); return }
+        done(NSApplication.ModalResponse(rawValue: pressed.tag))   // NSAlert's own numbering
+    }
+    private var keyed: NSButton?
+    @objc private func keyPressed(_ b: NSButton) { keyed = b }
+
+    /// Deleting `Cats` must not take `Cats/Dogs` with it, which only sits in its folder.
+    private func worldsInsideAWorld() {
+        begin("worlds inside a world")
+        let fm = FileManager.default, root = MenuController.worldsRoot
+        makeWorlds(["Cats", "Cats/Dogs", "Zoo", "Cats-Dogs", "Cats/Dogs/Fish", "Cats/.hidden"])
+        UserDefaults.standard.set(0, forKey: "difficulty.Dogs")
+        let menu = MenuController()
+        var question = "", said: [String] = [], binned: [String] = []
+        menu.present = { [self] alert, done in
+            question = alert.informativeText
+            answer(alert, "Move to Trash", done)
+        }
+        menu.tell = { said.append($0) }
+        menu.moveToTrash = { url in
+            // Everything that would go: the worlds in it, by what their files say.
+            let files = fm.enumerator(at: url, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+            binned += files.filter { $0.lastPathComponent == "world.meta" }.compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+            try fm.removeItem(at: url)
+        }
+        func delete(_ name: String) {
+            all(NSButton.self, in: menu.rootView).first { del in
+                del.title == "🗑" && all(NSTextField.self, in: del.superview!).contains { $0.stringValue == name }
+            }?.performClick(nil)
+        }
+        /// Every world in the list: what it is called now, and which one it was.
+        func listed() -> [String: String] {
+            var worlds: [String: String] = [:]
+            menu.onPlayWorld = { dir, name, _, _ in
+                worlds[name] = (try? String(contentsOfFile: dir + "/world.meta", encoding: .utf8)) ?? "nothing"
+            }
+            all(NSButton.self, in: menu.rootView).filter { $0.title == "▶  Play" }.forEach { $0.performClick(nil) }
+            return worlds
+        }
+
+        // They can't be moved out: nothing at all may go.
+        try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        delete("Cats")
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        check(binned.isEmpty, "a world inside could not move out, but these went to the Trash: \(binned)")
+        check(said.count == 1 && said.first?.contains("Cats") == true, "it must say that Cats is still here")
+        check(listed()["Cats"] == "Cats" && listed()["Cats/Dogs"] == "Cats/Dogs", "both must still be there, not \(listed())")
+
+        delete("Cats")
+        check(question.contains("Cats/Dogs"), "the question must say what happens to Cats/Dogs, it says: \(question)")
+        check(binned == ["Cats"], "only Cats may go to the Trash, not \(binned.sorted())")
+        let now = listed()
+        check(now.values.sorted() == ["Cats-Dogs", "Cats/.hidden", "Cats/Dogs", "Cats/Dogs/Fish", "Zoo"],
+              "every other world must be in the list and be itself, not \(now)")
+        check(now["Zoo"] == "Zoo" && now["Cats-Dogs"] == "Cats-Dogs", "a world that was there may not be written over")
+        if let dogs = now.first(where: { $0.value == "Cats/Dogs" })?.key {
+            check(!dogs.contains("/"), "Cats/Dogs must be at the top now, not at \(dogs)")
+            check(UserDefaults.standard.object(forKey: "difficulty." + dogs) as? Int == 0, "it must keep its difficulty")
+        }
+    }
+
+    /// A world folder that is a link to somewhere else.
+    private func linkedWorlds() {
+        begin("a linked world")
+        let fm = FileManager.default, root = MenuController.worldsRoot
+        makeWorlds(["Here"])
+        let away = root.deletingLastPathComponent().appendingPathComponent("elsewhere"), link = root.appendingPathComponent("Far")
+        try? fm.removeItem(at: away)
+        try? fm.createDirectory(at: away.appendingPathComponent("Deep"), withIntermediateDirectories: true)
+        for dir in [away, away.appendingPathComponent("Deep")] { try? Data("Far".utf8).write(to: dir.appendingPathComponent("world.meta")) }
+        try? fm.createSymbolicLink(at: link, withDestinationURL: away)
+        try? fm.createSymbolicLink(at: root.appendingPathComponent("Round"), withDestinationURL: root)
+        let menu = MenuController()
+        check(names(in: menu).sorted() == ["Far", "Here"], "the linked world must be listed, the list is \(names(in: menu))")
+        var question = "", gone: [URL] = []
+        menu.present = { [self] alert, done in question = alert.informativeText; answer(alert, "Move to Trash", done) }
+        menu.moveToTrash = { gone.append($0); try fm.removeItem(at: $0) }
+        all(NSButton.self, in: menu.rootView).first { del in
+            del.title == "🗑" && all(NSTextField.self, in: del.superview!).contains { $0.stringValue == "Far" }
+        }?.performClick(nil)
+        check(gone.map(\.path) == [link.path], "only the link may go, not \(gone.map(\.path))")
+        check(question.contains("shortcut"), "the question must say it is only a shortcut, it says: \(question)")
+        check(fm.fileExists(atPath: away.appendingPathComponent("world.meta").path)
+              && fm.fileExists(atPath: away.appendingPathComponent("Deep/world.meta").path), "the world behind the link must stay")
+        check(names(in: menu) == ["Here"], "and the link must leave the list")
+        try? fm.removeItem(at: away)
     }
 
     private func theWorldList() {
@@ -154,7 +265,9 @@ final class UITests {
         // Names a folder can't have, typed into the real form.
         makeWorlds(["Old"])
         let root = MenuController.worldsRoot
-        for typed in ["Cats/Dogs", "../../Outside", "..", ".hidden", "a:b", "/", "", "Old"] {
+        let families = String(repeating: "👨‍👩‍👧‍👦", count: 48)
+        for typed in ["Cats/Dogs", "../../Outside", "..", ".hidden", "a:b", "/", "", "Old", "👨‍👩‍👧‍👦 house", "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+                      "tab\u{7}\u{202E}bell", families] {
             var made: String?
             menu.onPlayWorld = { dir, _, _, _ in made = dir }
             all(NSTextField.self, in: menu.rootView).first { $0.placeholderString == "My World" }?.stringValue = typed
@@ -166,8 +279,13 @@ final class UITests {
             try? Data("save".utf8).write(to: dir.appendingPathComponent("world.meta"))
             menu.refresh()
             check(names(in: menu).contains(dir.lastPathComponent), "\"\(typed)\" must be in the list")
+            if ["👨‍👩‍👧‍👦 house", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"].contains(typed) {
+                check(dir.lastPathComponent == typed, "\(typed) became \(dir.lastPathComponent)")
+            }
+            check(!dir.lastPathComponent.unicodeScalars.contains { $0 == "\u{7}" || $0 == "\u{202E}" },
+                  "control characters must not get into a folder name")
         }
-        check(names(in: menu).count == 9, "every name must give its own world")
+        check(names(in: menu).count == 13, "every name must give its own world")
 
         // A world 0.1.0 made from a name with a slash sits one folder too deep.
         makeWorlds(["Plain", "Cats/Dogs"])
@@ -203,6 +321,33 @@ final class UITests {
                                                ofItemAtPath: older.path)
         app.quitToMenu()
         check(names(in: app.menu) == ["Older", "Newer"], "a world that was just played must come first")
+    }
+
+    /// A real world inside Cats is still the same world after Cats is deleted.
+    private func movedWorldOpens(_ device: MTLDevice) {
+        begin("opening a world that was moved out")
+        makeWorlds(["Cats"])
+        let root = MenuController.worldsRoot
+        let app = startGame(saveDir: root.appendingPathComponent("Cats/Dogs").path, device: device)
+        func home(_ r: Renderer?) -> String {
+            r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
+        }
+        let before = home(app.renderer)
+        app.quitToMenu()
+        app.menu.present = { [self] alert, done in answer(alert, "Move to Trash", done) }
+        app.menu.moveToTrash = { try FileManager.default.removeItem(at: $0) }
+        all(NSButton.self, in: app.menu.rootView).first { del in
+            del.title == "🗑" && all(NSTextField.self, in: del.superview!).contains { $0.stringValue == "Cats" }
+        }?.performClick(nil)
+        guard let left = names(in: app.menu).first, names(in: app.menu).count == 1 else {
+            check(false, "one world must be left, not \(names(in: app.menu))"); return
+        }
+        let again = Renderer(view: GameView(frame: NSRect(x: 0, y: 0, width: 640, height: 400), device: device),
+                             device: device, saveDir: root.appendingPathComponent(left).path, audio: app.audio,
+                             fresh: false, seed: 0)
+        check(again.loadFailure == nil, "\(left) must open: \(again.loadFailure ?? "")")
+        check(home(again) == before && before != "no home", "it must be the same world, home was \(before) and is \(home(again))")
+        again.shutdown()
     }
 
     /// A key or modifier event, sent to whatever has the keyboard in the app's window.

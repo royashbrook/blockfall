@@ -1085,7 +1085,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // #238 difficulty (0 easy = no bad guys, 1 normal, 2 hard), persisted PER
     // WORLD so a kid's gentle world stays gentle while a sibling's world is hard.
-    private var difficultyKey: String { "difficulty." + (saveDir as NSString).lastPathComponent }
+    static func difficultyKey(saveDir: String) -> String { "difficulty." + (saveDir as NSString).lastPathComponent }
+    private var difficultyKey: String { Renderer.difficultyKey(saveDir: saveDir) }
     var difficulty: Int32 {
         Int32(UserDefaults.standard.object(forKey: difficultyKey) as? Int ?? 1)
     }
