@@ -33,6 +33,7 @@ final class UITests {
             playingAWorld(device)
             heldKeys(device)
             onePress(device)
+            pauseMenu(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -302,5 +303,78 @@ final class UITests {
         send(.keyDown, esc, again: true, to: app)
         check(app.tradeOverlay != nil, "an Esc held from before must not close the trade panel")
         app.tradeOverlay?.onClose?()
+    }
+
+    // ---- the pause menu ----------------------------------------------------
+
+    /// The WCAG contrast between the most common colour in a picture and the one furthest from it.
+    private func contrast(in rep: NSBitmapImageRep, _ area: NSRect) -> Double {
+        var count: [UInt32: Int] = [:]
+        for y in Int(area.minY)..<Int(area.maxY) {
+            for x in Int(area.minX)..<Int(area.maxX) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let rgb = [c.redComponent, c.greenComponent, c.blueComponent].map { UInt32(($0 * 255).rounded()) }
+                count[rgb[0] << 16 | rgb[1] << 8 | rgb[2], default: 0] += 1
+            }
+        }
+        func luminance(_ rgb: UInt32) -> Double {
+            let l = [16, 8, 0].map { shift -> Double in
+                let v = Double((rgb >> UInt32(shift)) & 255) / 255
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        guard let back = count.max(by: { $0.value < $1.value })?.key else { return 0 }
+        let b = luminance(back)
+        return count.keys.map { (max(luminance($0), b) + 0.05) / (min(luminance($0), b) + 0.05) }.max() ?? 0
+    }
+
+    private func pauseMenu(_ device: MTLDevice) {
+        begin("the pause menu")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let root = app.window.contentView else { check(false, "no game"); return }
+        send(.keyDown, esc, to: app)
+        for (look, text) in [(NSAppearance.Name.aqua, 1.0), (.darkAqua, 1.0), (.aqua, 2.0)] {
+            root.appearance = NSAppearance(named: look)
+            app.hud?.hudScale = text
+            for size in [NSSize(width: 1280, height: 800), NSSize(width: 560, height: 440)] {
+                let name = "pause-\(Int(size.width))-\(look == .aqua ? "light" : "dark")\(text > 1 ? "-big" : "")"
+                shot(root, size, name)
+                // The app lays the menu out again after a resize.
+                send(.keyDown, esc, to: app); send(.keyDown, esc, to: app)
+                shot(root, size, name)
+                guard let menu = app.pauseOverlay else { check(false, "no pause menu"); return }
+                // At the small size the options scroll, so bring each one into view.
+                for chosen in ["Easy", "Normal", "Hard"] {
+                    guard let b = all(NSButton.self, in: menu).first(where: { $0.title.hasSuffix(chosen) }) else {
+                        check(false, "no \(chosen) button"); continue
+                    }
+                    b.performClick(nil)
+                    check(app.renderer?.difficulty == Int32(b.tag), "\(chosen) must set the difficulty")
+                    for level in ["Easy", "Normal", "Hard"] { readable(level, in: menu, "\(name), \(chosen) chosen") }
+                }
+                for box in ["Show HUD", "VSync", "Music"] { readable(box, in: menu, name) }
+            }
+        }
+    }
+
+    private func readable(_ title: String, in menu: NSView, _ place: String) {
+        guard let b = all(NSButton.self, in: menu).first(where: { $0.title.hasSuffix(title) }) else {
+            check(false, "no \(title) button"); return
+        }
+        b.scrollToVisible(b.bounds)
+        menu.layoutSubtreeIfNeeded()
+        // The whole menu is drawn, so what is behind the button counts.
+        guard let rep = menu.bitmapImageRepForCachingDisplay(in: menu.bounds) else { return }
+        menu.cacheDisplay(in: menu.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / menu.bounds.width
+        var r = b.convert(b.bounds, to: menu)
+        if !menu.isFlipped { r.origin.y = menu.bounds.height - r.maxY }
+        check(r.minX >= 0 && r.maxX <= menu.bounds.width, "\(title) runs off the menu (\(place))")
+        // The words only: a check box has its box on the left, a button its rounded edge.
+        let words = NSRect(x: r.minX + 20, y: r.minY + 5, width: r.width - 28, height: r.height - 10)
+        let ratio = contrast(in: rep, words.applying(CGAffineTransform(scaleX: scale, y: scale)))
+        check(ratio >= 4.5, "\(title) has a contrast of only \(String(format: "%.1f", ratio)) (\(place))")
     }
 }

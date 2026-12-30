@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var godRaySlider: NSSlider?
     private weak var celOutlineSlider: NSSlider?
     private weak var bloomSlider: NSSlider?   // #205 greyed when Bloom is toggled off
+    private var difficultyButtons: [NSButton] = []
     private var uncappedDrawTimer: DispatchSourceTimer?
     private var pauseRebuildPending = false
     private lazy var updaterController = SPUStandardUpdaterController(
@@ -441,6 +442,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ov.autoresizingMask = [.width, .height]
         ov.wantsLayer = true
         ov.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        // The menu is dark whatever the Mac is set to, so its sliders and boxes must be too.
+        ov.appearance = NSAppearance(named: .darkAqua)
         let policy = pauseLayoutPolicy(width: container.bounds.width, scale: menuScale)
 
         let title = NSTextField(labelWithString: "Paused")
@@ -476,7 +479,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let showHUD = NSButton(checkboxWithTitle: "Show HUD",
                                target: self, action: #selector(hudVisibleChanged(_:)))
         showHUD.state = (hud?.hudVisible ?? AppDelegate.loadHUDVisible()) ? .on : .off
-        showHUD.contentTintColor = .white
         showHUD.attributedTitle = NSAttributedString(string: "Show HUD", attributes: [
             .font: NSFont.boldSystemFont(ofSize: mfs(16)), .foregroundColor: NSColor.white,
         ])
@@ -550,12 +552,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // monsters, Hard = lots more of them. Per-world, live + persisted.
         let diffLabel = NSTextField(labelWithString: "Difficulty")
         diffLabel.font = .systemFont(ofSize: mfs(14)); diffLabel.textColor = .white
-        let diffSeg = NSSegmentedControl(labels: ["Easy", "Normal", "Hard"],
-                                         trackingMode: .selectOne,
-                                         target: self, action: #selector(difficultyChanged(_:)))
-        diffSeg.selectedSegment = Int(renderer?.difficulty ?? 1)
-        let diffRow = NSStackView(views: [diffLabel, diffSeg])
-        diffRow.orientation = .horizontal; diffRow.spacing = 10; diffRow.alignment = .centerY
+        difficultyButtons = ["Easy", "Normal", "Hard"].enumerated().map { level, name in
+            let b = NSButton(title: name, target: self, action: #selector(difficultyChanged(_:)))
+            b.tag = level
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 8
+            b.layer?.borderWidth = 2
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.heightAnchor.constraint(equalToConstant: mfs(30)).isActive = true
+            b.widthAnchor.constraint(equalToConstant: mfs(88)).isActive = true
+            return b
+        }
+        styleDifficultyButtons()
+        // Side by side they are too wide for big text, so then they go under each other.
+        let bigText = menuScale > 1.2
+        let diffRow = NSStackView(views: [diffLabel] + difficultyButtons)
+        diffRow.orientation = bigText ? .vertical : .horizontal
+        diffRow.spacing = 10; diffRow.alignment = bigText ? .leading : .centerY
 
         // ---- Audio toggles (#3: music + ambience on/off, live + persisted) ----
         let auTitle = NSTextField(labelWithString: "Audio")
@@ -639,9 +653,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Preferred widths yield to hard edge bounds on compact windows.
         let scrollW = scroll.widthAnchor.constraint(equalToConstant: policy.twoOptionColumns ? 900 : 520)
-        scrollW.priority = .defaultHigh; scrollW.isActive = true
+        // Below the window's own size (500): above it, an open menu keeps the window wide.
+        scrollW.priority = .init(490); scrollW.isActive = true
         let actionW = actionBar.widthAnchor.constraint(equalToConstant: policy.stackedActions ? 460 : 820)
-        actionW.priority = .defaultHigh; actionW.isActive = true
+        actionW.priority = .init(490); actionW.isActive = true
+        let optionsW = optionsStack.trailingAnchor.constraint(lessThanOrEqualTo: doc.trailingAnchor, constant: -16)
+        optionsW.priority = .init(490)
         let panelH = max(1, min(container.bounds.height - 32, 760))
         NSLayoutConstraint.activate([
             panel.centerXAnchor.constraint(equalTo: ov.centerXAnchor),
@@ -670,7 +687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             optionsStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 6),
             optionsStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -6),
             optionsStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
-            optionsStack.trailingAnchor.constraint(lessThanOrEqualTo: doc.trailingAnchor, constant: -16),
+            optionsW,
         ])
         container.addSubview(ov)
         pauseOverlay = ov
@@ -690,6 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
         b.translatesAutoresizingMaskIntoConstraints = false
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        b.setContentCompressionResistancePriority(.init(490), for: .horizontal)   // see scrollW
         return b
     }
     // ---- world map (#182) ----
@@ -928,8 +946,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(v, forKey: "gfxRenderDist")
         renderer?.setRenderDistance(v)
     }
-    @objc private func difficultyChanged(_ s: NSSegmentedControl) {   // #238
-        renderer?.setDifficulty(Int32(max(0, s.selectedSegment)))
+    @objc private func difficultyChanged(_ b: NSButton) {   // #238
+        renderer?.setDifficulty(Int32(b.tag))
+        styleDifficultyButtons()
+    }
+    /// Drawn by hand: the system's own control was dark on dark. The chosen one is dark on
+    /// gold with a tick, the others white on dark.
+    private func styleDifficultyButtons() {
+        let chosen = Int(renderer?.difficulty ?? 1)
+        for (b, name) in zip(difficultyButtons, ["Easy", "Normal", "Hard"]) {
+            let on = b.tag == chosen
+            let gold = NSColor(calibratedRed: 0.98, green: 0.84, blue: 0.30, alpha: 1)
+            b.layer?.backgroundColor = (on ? gold : NSColor(calibratedWhite: 0.16, alpha: 1)).cgColor
+            b.layer?.borderColor = (on ? gold : NSColor(calibratedWhite: 0.6, alpha: 1)).cgColor
+            b.attributedTitle = NSAttributedString(string: on ? "✓ " + name : name, attributes: [
+                .font: NSFont.boldSystemFont(ofSize: mfs(14)),
+                .foregroundColor: on ? NSColor(calibratedWhite: 0.08, alpha: 1) : NSColor.white,
+            ])
+        }
     }
     @objc private func musicVolChanged(_ s: NSSlider) {
         UserDefaults.standard.set(s.doubleValue, forKey: "audMusicVol"); audio.setMusicVolume(Float(s.doubleValue))
@@ -943,7 +977,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(audioToggleChanged(_:)))
         b.tag = tag
         b.state = on ? .on : .off
-        b.contentTintColor = .white
         b.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: mfs(14)), .foregroundColor: NSColor.white,
         ])
@@ -963,7 +996,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(gfxToggleChanged(_:)))
         b.tag = tag
         b.state = on ? .on : .off
-        b.contentTintColor = .white
         b.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: mfs(14)), .foregroundColor: NSColor.white,
         ])
