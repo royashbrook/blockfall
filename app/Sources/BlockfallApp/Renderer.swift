@@ -1147,6 +1147,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func spawnBreakParticles(_ pos: bf_ivec3, blockId: Int = 0) { particles.spawn(at: pos, blockId: blockId) }
 
+    /// Someone else is in this world, as its host or as a guest.
+    var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
+
     /// Write an explicit checkpoint without tearing down the renderer. iPadOS
     /// calls this before the scene becomes inactive because the process may be
     /// suspended without receiving a later termination callback.
@@ -1201,7 +1204,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // #77 world pause: when you are alone and the pause menu is up, freeze the sim by
         // ticking with dt = 0 (creatures, day/night, physics all hold). In multiplayer
         // (any peer connected) never pause the shared world, so dt stays real.
-        let worldPaused = (gameView?.worldIsPaused ?? false) && bf_net_peer_count(e) == 0
+        let worldPaused = (gameView?.worldIsPaused ?? false) && !othersConnected
         _ = bf_frame_begin(e, &input, worldPaused ? 0.0 : dt)
         // #127 advance the cosmetic animation clock only while NOT paused, so grass sway,
         // creature/leaf wiggle, pollen, ambient sprites, and precipitation all freeze on

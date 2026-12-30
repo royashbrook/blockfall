@@ -42,8 +42,12 @@ final class GameView: MTKView {
 
     private var gamePaused = false
     func releaseMouse() { releasePointer() }
-    // Back to play from a panel: nothing that was pressed before it counts as held.
-    func grabMouse() { clearInput(); capturePointer() }
+    // Back to play from a panel: nothing that was pressed before it counts as held. Under
+    // the pause menu or another panel the pointer stays free.
+    func grabMouse() {
+        clearInput()
+        if !gamePaused && !invOpen && !chestOpen && !questLogOpen { capturePointer() }
+    }
     // Clear all held input. A key let go while another view, window or app has the
     // keyboard sends its keyUp there, and without this it would walk you forever and a
     // held mine would never stop. So this runs whenever the keyboard goes elsewhere (the
@@ -168,7 +172,9 @@ final class GameView: MTKView {
             // inventory, else pause. The chest is engine-owned, so we ask the engine to
             // close it (bf_chest_close); the Renderer poll then clears the panel and
             // re-captures the pointer next frame.
-            if chestOpen { onChestClose?() }
+            // The pause menu can be on top of any of them, and then it goes first.
+            if gamePaused { onPause?() }
+            else if chestOpen { onChestClose?() }
             else if questLogOpen { toggleQuestLog() }
             else if invOpen { toggleInventory() }
             else { onPause?() }
@@ -283,6 +289,7 @@ final class GameView: MTKView {
     }
     private func releasePointer() {
         clearInput()   // a panel is opening: walking and mining stop here
+        guard captured else { return }   // the cursor is free already, leave it where it is
         captured = false
         guard GameView.movesCursor else { return }
         CGAssociateMouseAndMouseCursorPosition(1)

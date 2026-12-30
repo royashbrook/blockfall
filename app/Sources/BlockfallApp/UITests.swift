@@ -35,6 +35,7 @@ final class UITests {
             onePress(device)
             pauseMenu(device)
             characterEditor(device)
+            anotherApp(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -415,5 +416,48 @@ final class UITests {
         press("Save")
         check(app.charEditorOverlay == nil && app.pauseOverlay != nil, "Save must go back to the pause menu")
         check(CharacterAppearance.load() != before, "Save must keep the new look")
+    }
+
+    private func anotherApp(_ device: MTLDevice) {
+        begin("switching to another app")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let root = app.window.contentView else { check(false, "no game"); return }
+        func leave() { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) }
+        app.dialogue.load()
+        // From play and from everything that can be open over it.
+        let from: [(String, () -> Void)] = [
+            ("play", {}),
+            ("a chat", { app.dialogue.show(npcId: 4, in: root) }),
+            ("the trade panel", { app.openTrade(npcId: 4) }),
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }),
+        ]
+        for (name, open) in from {
+            game.grabMouse()
+            open()
+            check(name != "a chat" || app.dialogue.isOpen, "the chat must open")
+            app.withOthers = { true }
+            leave()
+            check(!game.worldIsPaused && app.pauseOverlay == nil, "a game with others must go on (from \(name))")
+            app.withOthers = { false }
+            leave()
+            check(game.worldIsPaused && app.pauseOverlay != nil, "the game must pause and show the menu (from \(name))")
+            check(!game.isCaptured, "the pointer must be free (from \(name))")
+            check(!app.dialogue.isOpen && app.tradeOverlay == nil, "nothing may be left under the menu (from \(name))")
+            leave()
+            check(root.subviews.filter { $0 === app.pauseOverlay }.count == 1 && app.pauseOverlay != nil, "leaving twice must keep one menu")
+            send(.keyDown, esc, to: app)
+            check(!game.worldIsPaused && app.pauseOverlay == nil, "one Esc must go on playing (from \(name))")
+            check(game.isCaptured == !["the backpack", "a barrel"].contains(name),
+                  "the pointer must be caught for play, and free for an open panel (from \(name))")
+            // Close what is still open.
+            if name == "the backpack" { send(.keyDown, E, to: app) }
+            game.setChestPanel(open: false)
+        }
+        send(.keyDown, M, to: app)
+        leave()
+        check(app.mapOverlay != nil && app.pauseOverlay == nil, "the map already pauses, it stays as it is")
+        app.mapOverlay?.onClose?()
     }
 }

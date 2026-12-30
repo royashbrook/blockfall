@@ -396,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.pauseOverlay == nil, let gv = self.gameView {
                 self.window.makeFirstResponder(gv)
             }
+            // It finished loading while the player was in another app.
+            if !NSApp.isActive { self.pauseWhileAway() }
         })
     }
 
@@ -1115,12 +1117,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = menu.rootView
     }
 
+    /// Nothing may happen to a player who is looking at another app. A game with others in
+    /// it goes on, for them. The menu is there on return, the same as after Esc.
+    private func pauseWhileAway() {
+        guard renderer != nil, loadingOverlay == nil, !withOthers(), gameView?.worldIsPaused == false else { return }
+        buildPauseOverlay()
+        // A chat or a trade would be left open under the menu.
+        dialogue.close()
+        tradeOverlay?.onClose?()
+    }
+    lazy var withOthers: () -> Bool = { [weak self] in self?.renderer?.othersConnected ?? false }
+
     // Losing focus (Cmd-Tab/Cmd-H) means keyUp/mouseUp won't arrive — clear held
     // input and release the mouse so the player doesn't return to a stuck-walking
     // character or a hidden cursor.
     // It is also a good moment to save. (While playing, the engine saves every minute.)
     func applicationWillResignActive(_: Notification) {
         renderer?.saveWorld()
+        pauseWhileAway()
         gameView?.clearInput()
         if gameView?.isCaptured == true { gameView?.releaseMouse() }
     }
