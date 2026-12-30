@@ -594,6 +594,12 @@ const CY_MIN: i32 = floor_div_const(WORLD_Y_MIN_BLOCK, KCHUNK_DIM);
 const CY_MAX: i32 = floor_div_const(WORLD_Y_MAX_BLOCK, KCHUNK_DIM);
 const GEN_BUDGET: i32 = 6;
 const MESH_BUDGET: usize = 12;
+/// Main-thread time one frame may give to streaming in live play: taking in generated chunks,
+/// uploading finished meshes, lighting, and handing out the next jobs. These were counts of
+/// chunks, which a slower machine paid for with longer frames. Now it does fewer chunks a frame
+/// instead, but always at least one of each, so the view keeps filling (#361). Player edits come
+/// first and are never held back; their time comes out of this too.
+const STREAM_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
 const NO_FLOOR: i32 = -1000000;
 const VILLAGER_IDLE_SECONDS: f32 = 3.0;
 const VILLAGER_TRAVEL_SECONDS: f32 = 24.0;
@@ -783,6 +789,8 @@ pub struct World<'c> {
     // so the frame thread buffers a small batch and consumes nearest-first.
     pending_gen_results: Vec<GenResult>,
     pending_mesh_results: Vec<MeshJobResult>,
+    // What streaming took from this frame before meshing: it comes out of STREAM_BUDGET.
+    stream_spent: std::time::Duration,
     // Far chunks can be meshed once without frame-thread lighting, then promoted
     // to a fully lit mesh when the player approaches.
     unlit_far_meshes: HashSet<ChunkCoord>,

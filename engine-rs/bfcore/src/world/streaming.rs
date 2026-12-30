@@ -1,5 +1,11 @@
 use super::*;
 
+/// Generated chunks one frame takes in at most, if STREAM_BUDGET allows.
+const GEN_COLLECT: usize = 24;
+/// Chunks being generated at once. It is a queue length, so a slower machine works through the
+/// same queue in more frames.
+const GEN_INFLIGHT: usize = 48;
+
 impl<'c> World<'c> {
     pub(super) fn recompute_stream_set(&mut self) {
         self.gen_queue.clear();
@@ -217,10 +223,6 @@ impl<'c> World<'c> {
         !self.moving && near < 128 && self.stream_backlog() > 384
     }
 
-    pub(super) fn catchup_fill(&self) -> bool {
-        !self.bulk_fill() && self.stream_backlog() > 192
-    }
-
     pub(super) fn ensure_pool(&mut self) {
         if self.pool.is_some() {
             return;
@@ -264,17 +266,8 @@ impl<'c> World<'c> {
         }
 
         self.ensure_pool();
-        let bulk = self.bulk_fill();
-        let catchup = self.catchup_fill();
-
-        let gen_collect = if bulk {
-            24
-        } else if catchup {
-            16
-        } else {
-            12
-        };
-        let gen_drain = gen_collect * 4;
+        let start = std::time::Instant::now();
+        let gen_drain = GEN_COLLECT * 4;
         if let Some(rx) = self.gen_rx.as_ref() {
             while self.pending_gen_results.len() < gen_drain {
                 match rx.try_recv() {
@@ -287,7 +280,7 @@ impl<'c> World<'c> {
             Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
         });
         let mut handled = 0;
-        while handled < gen_collect {
+        while handled < GEN_COLLECT && (handled == 0 || start.elapsed() < STREAM_BUDGET / 2) {
             let Some(r) = self.pending_gen_results.pop() else {
                 break;
             };
@@ -310,15 +303,8 @@ impl<'c> World<'c> {
             self.shadow.refill_cols.insert((r.cc.x, r.cc.z));
         }
 
-        let max_inflight = if bulk {
-            48
-        } else if catchup {
-            32
-        } else {
-            24
-        };
         let seed = self.seed;
-        while !self.gen_queue.is_empty() && self.gen_inflight.len() < max_inflight {
+        while !self.gen_queue.is_empty() && self.gen_inflight.len() < GEN_INFLIGHT {
             let cc = self.gen_queue.pop().unwrap();
             if self.store.is_resident(cc) || self.gen_inflight.contains(&cc) {
                 continue;
