@@ -455,7 +455,7 @@ func harnessUploadShadowVolume(_ device: MTLDevice, _ e: bf_engine,
     return (tex, coarse, origin, dimsV)
 }
 
-private func residentFootprintMB() -> Double {
+func residentFootprintMB() -> Double {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
     let kr = withUnsafeMutablePointer(to: &info) {

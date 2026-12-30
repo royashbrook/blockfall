@@ -59,6 +59,8 @@ otool -l "$BIN" | grep '@executable_path/../Frameworks' >/dev/null || FAIL=1
 # #239 dialogue smoke: the REAL dialogue overlay opens offscreen with its exit
 # affordances and closes on walk-away (no display needed).
 "$BIN" --dialogueprobe || FAIL=1
+# #360 the music: its memory, and that it still sounds the same. Rendered, never heard.
+"$BIN" --audiotest || FAIL=1
 # #360 menus, panels and keys. A copy of the app with another id and home folder, so the
 # checks can't reach anyone's worlds or settings.
 UITEST="$(mktemp -d)"

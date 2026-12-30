@@ -44,9 +44,10 @@ final class GameAudio {
     // MARK: Init
     // -----------------------------------------------------------------------
 
-    init() {
+    /// Offline renders into memory instead of a loudspeaker, for checks.
+    init(offline: Bool = false) {
         initTime = CFAbsoluteTimeGetCurrent()
-        setupEngine()
+        setupEngine(offline: offline)
     }
 
     // #161 timestamp of init, so the launch-to-music delay is visible in logs.
@@ -246,7 +247,7 @@ final class GameAudio {
     // MARK: Private state
     // -----------------------------------------------------------------------
 
-    private var engine:    AVAudioEngine?
+    private(set) var engine: AVAudioEngine?
     private let format   = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
 
     private var isReady = false
@@ -306,9 +307,15 @@ final class GameAudio {
     private var introBuffers: [AVAudioPCMBuffer] = []
     private var introActive = false
 
-    // Pre-rendered track buffers: [trackID][voiceIndex]
+    // Rendered tracks by index, each mixed down to one buffer. Main thread only.
     // Tracks 0,1,4,5,8,9  = day;  Tracks 2,3,6,7,10,11 = evening
-    private var allTrackBuffers: [[AVAudioPCMBuffer]] = []   // [trackIdx] = array-of-4-voices
+    // All twelve at once took 929 MB, so only those that can play next are here (#360):
+    // prepareTracks() builds them in the background and lets go of the rest.
+    private(set) var trackBuffers: [Int: [AVAudioPCMBuffer]] = [:]
+    private var tracksBeingBuilt = Set<Int>()
+    private let trackQueue = DispatchQueue(label: "blockfall.music", qos: .utility)
+    /// A bank whose track is still being built. It starts as soon as the track is there.
+    private var waitingBank: Int?
 
     // -- Ambience --
     private var ambienceWindNode:  AVAudioPlayerNode?
@@ -343,8 +350,9 @@ final class GameAudio {
     // MARK: Engine setup
     // -----------------------------------------------------------------------
 
-    private func setupEngine() {
+    private func setupEngine(offline: Bool) {
         let eng = AVAudioEngine()
+        if offline { try? eng.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096) }
         let mainMixer = eng.mainMixerNode
 
         let outFormat = eng.outputNode.inputFormat(forBus: 0)
@@ -421,9 +429,8 @@ final class GameAudio {
         self.engine = eng
 
         // Synthesize on a background thread. #1: build the FIRST track first and start
-        // music right away, so the player hears music within a second or two instead of
-        // waiting for ALL TWELVE long tracks to synthesize (which took minutes). The
-        // remaining tracks build in the background while track 0 loops; the rotation
+        // music right away, so the player hears music within a second or two. The tracks
+        // that can come after it build in the background while it loops; the rotation
         // timer waits for a track to be ready before switching to it.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -443,29 +450,16 @@ final class GameAudio {
             // music track, then go ready so music + sound start fast.
             self.buildAllSfxBuffers()
             self.buildSfxVariants()
-            let firstTrack = self.buildTrack0_SunshineSprint()   // day track 0 = first to play
+            let firstTrack = self.buildTrack(0)   // day track 0 = first to play
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.allTrackBuffers = [firstTrack]
+                self.trackBuffers[0] = firstTrack
                 eng.prepare()
                 self.isReady = true
+                self.currentTrackIndex = self.firstTrackIndex(for: self.currentTrackGroup)
+                self.prepareTracks()
                 if eng.isRunning && self.musicEnabled { self.startMusic() }
             }
-            // Build the remaining eleven tracks in the background, then publish the full
-            // set on the main thread (allTrackBuffers is read by the music timers there).
-            var all: [[AVAudioPCMBuffer]] = [firstTrack]
-            all.append(self.buildTrack1_PixelBounce())
-            all.append(self.buildTrack2_CozyCampfire())
-            all.append(self.buildTrack3_StarlightWaltz())
-            all.append(self.buildTrack4_AdventureMarch())
-            all.append(self.buildTrack5_RainbowRoad())
-            all.append(self.buildTrack6_FireflyLullaby())
-            all.append(self.buildTrack7_MoonGarden())
-            all.append(self.buildTrack8_CopperRun())
-            all.append(self.buildTrack9_Voltage())
-            all.append(self.buildTrack10_LostRuins())
-            all.append(self.buildTrack11_DuskDrift())
-            DispatchQueue.main.async { [weak self] in self?.allTrackBuffers = all }
             // Ambience last (lowest priority for startup).
             self.buildAmbienceBuffers()
             DispatchQueue.main.async { [weak self] in
@@ -542,7 +536,6 @@ final class GameAudio {
         NSLog("[Blockfall #161] music starting, %.2fs after audio init", CFAbsoluteTimeGetCurrent() - initTime)
         // Buffers are always built (off the main thread) before isReady flips; never
         // synthesize here — that would freeze the main thread for seconds.
-        guard !allTrackBuffers.isEmpty else { return }
         musicLaunched = true   // #161: the kick timer stands down once music truly starts
 
         if introActive {
@@ -648,14 +641,14 @@ final class GameAudio {
             (line(E4, F4), .sine,     0.12),
             (line(G4, A4), .sine,     0.12),
         ]
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         for l in lines {
             if let v = buildSectionedVoice(sections: [.init(notes: l.notes, volScale: 1.0)],
                                            shape: l.shape, baseVol: l.vol) {
                 voices.append(v)
             }
         }
-        return voices
+        return voices.done
     }
 
     // Indices for each group: day → 0,1,4,5,8,9   evening → 2,3,6,7,10,11
@@ -680,13 +673,11 @@ final class GameAudio {
     /// Start looping a track's voice buffers on the four nodes of `bank` (0 or 1).
     /// The caller is responsible for setting `musicBankMixers[bank].outputVolume` beforehand.
     private func playTrackOnBank(_ idx: Int, bank: Int) {
-        guard idx < allTrackBuffers.count else { return }
-        let voiceBuffers  = allTrackBuffers[idx]
+        prepareTracks()
+        waitingBank = trackBuffers[idx] == nil ? bank : nil
+        guard let voiceBuffers = trackBuffers[idx] else { return }
         let nodeOffset    = bank * 4
-        // Schedule every voice first, THEN start them all at one shared host time
-        // so the 4 layers begin sample-aligned. (alignVoiceLengths keeps them equal
-        // length; separate node.play() calls let them start in different render
-        // cycles and drift ~11ms, which never self-corrects across loops.)
+        // Schedule first, THEN start at one shared host time a little ahead.
         var tb = mach_timebase_info_data_t()
         mach_timebase_info(&tb)
         let delayNs = UInt64(0.08 * 1_000_000_000)   // 80 ms ahead — enough to schedule
@@ -711,7 +702,8 @@ final class GameAudio {
             // #1: the background track build may not have reached this index yet. If so,
             // keep looping the current track and try again next interval instead of
             // crossfading to a missing buffer (which would go silent).
-            if next >= self.allTrackBuffers.count {
+            if self.trackBuffers[next] == nil {
+                self.prepareTracks()
                 self.scheduleTrackRotation()
                 return
             }
@@ -830,20 +822,89 @@ final class GameAudio {
     // Voices: melody | bass | arpeggio | pad  (same architecture as before).
     // All 4 voices in a track receive the same section list so they stay in sync.
 
-    private func buildAllTrackBuffers() {
-        allTrackBuffers = []
-        allTrackBuffers.append(buildTrack0_SunshineSprint())   // Day 0
-        allTrackBuffers.append(buildTrack1_PixelBounce())      // Day 1
-        allTrackBuffers.append(buildTrack2_CozyCampfire())     // Evening 2
-        allTrackBuffers.append(buildTrack3_StarlightWaltz())   // Evening 3
-        allTrackBuffers.append(buildTrack4_AdventureMarch())   // Day 4
-        allTrackBuffers.append(buildTrack5_RainbowRoad())      // Day 5
-        allTrackBuffers.append(buildTrack6_FireflyLullaby())   // Evening 6
-        allTrackBuffers.append(buildTrack7_MoonGarden())       // Evening 7
-        allTrackBuffers.append(buildTrack8_CopperRun())        // Day 8
-        allTrackBuffers.append(buildTrack9_Voltage())          // Day 9
-        allTrackBuffers.append(buildTrack10_LostRuins())       // Evening 10
-        allTrackBuffers.append(buildTrack11_DuskDrift())       // Evening 11
+    /// Keep the track that is playing, the one after it and the first one for the other
+    /// time of day, which can be asked for at any moment. Build what is missing.
+    private func prepareTracks() {
+        let other = firstTrackIndex(for: currentTrackGroup == .day ? .evening : .day)
+        let wanted = [currentTrackIndex, nextTrackIndex(after: currentTrackIndex), other]
+        trackBuffers = trackBuffers.filter { wanted.contains($0.key) }
+        for idx in wanted where trackBuffers[idx] == nil && !tracksBeingBuilt.contains(idx) {
+            tracksBeingBuilt.insert(idx)
+            trackQueue.async { [weak self] in
+                guard let track = autoreleasepool(invoking: { self?.buildTrack(idx) }) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.tracksBeingBuilt.remove(idx)
+                    self.trackBuffers[idx] = track
+                    if idx == self.currentTrackIndex, let bank = self.waitingBank, self.musicEnabled,
+                       self.engine?.isRunning == true {
+                        self.playTrackOnBank(idx, bank: bank)
+                    } else {
+                        self.prepareTracks()   // it may not be wanted any more
+                    }
+                }
+            }
+        }
+    }
+
+    /// One track, ready to loop.
+    func buildTrack(_ idx: Int) -> [AVAudioPCMBuffer] {
+        switch idx {
+        case 0:  return buildTrack0_SunshineSprint()   // Day 0
+        case 1:  return buildTrack1_PixelBounce()      // Day 1
+        case 2:  return buildTrack2_CozyCampfire()     // Evening 2
+        case 3:  return buildTrack3_StarlightWaltz()   // Evening 3
+        case 4:  return buildTrack4_AdventureMarch()   // Day 4
+        case 5:  return buildTrack5_RainbowRoad()      // Day 5
+        case 6:  return buildTrack6_FireflyLullaby()   // Evening 6
+        case 7:  return buildTrack7_MoonGarden()       // Evening 7
+        case 8:  return buildTrack8_CopperRun()        // Day 8
+        case 9:  return buildTrack9_Voltage()          // Day 9
+        case 10: return buildTrack10_LostRuins()       // Evening 10
+        default: return buildTrack11_DuskDrift()       // Evening 11
+        }
+    }
+
+    /// Collects the four voices of a track. They always start together, loop together and play
+    /// at the same volume, so one buffer with their sum sounds the same as four players and
+    /// takes a quarter of the memory. Each goes in as it is made, so there are never four.
+    private final class Voices {
+        private let audio: GameAudio
+        private var made: [AVAudioPCMBuffer] = []
+        init(_ audio: GameAudio) { self.audio = audio }
+
+        func append(_ voice: AVAudioPCMBuffer) {
+            guard !audio.voicesApart, let sum = made.first else { made.append(voice); return }
+            // The longer one is what the other is added to; the rest of it stays as it is.
+            let (long, short) = sum.frameLength >= voice.frameLength ? (sum, voice) : (voice, sum)
+            guard let into = long.floatChannelData?[0], let from = short.floatChannelData?[0] else { return }
+            for i in 0 ..< Int(short.frameLength) { into[i] += from[i] }
+            made = [long]
+        }
+
+        var done: [AVAudioPCMBuffer] { audio.alignVoiceLengths(made) }
+    }
+    /// Only for the check that mixing them changes nothing.
+    var voicesApart = false
+
+    /// A silent stereo buffer whose left and right are the same memory. The music is the same
+    /// on both sides, so this halves it. It comes straight from the system (mmap) and goes back
+    /// at once: malloc keeps large freed blocks, which added up to more than the music itself.
+    private func makeTwinBuffer(frames: Int) -> AVAudioPCMBuffer? {
+        let bytes = frames * MemoryLayout<Float>.size
+        guard frames > 0, let samples = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0),
+              samples != MAP_FAILED else { return nil }
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        for side in 0 ..< 2 {
+            list[side] = AudioBuffer(mNumberChannels: 1,
+                                     mDataByteSize: UInt32(bytes), mData: samples)
+        }
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list.unsafePointer) { _ in
+            munmap(samples, bytes)
+            free(list.unsafeMutablePointer)
+        }
+        buffer?.frameLength = AVAudioFrameCount(frames)
+        return buffer
     }
 
     // -----------------------------------------------------------------------
@@ -899,9 +960,7 @@ final class GameAudio {
         let totalSamples = sectionSamples.reduce(0, +)
         guard totalSamples > 0 else { return nil }
 
-        guard let outBuf = AVAudioPCMBuffer(pcmFormat: format,
-                                            frameCapacity: AVAudioFrameCount(totalSamples)) else { return nil }
-        outBuf.frameLength = AVAudioFrameCount(totalSamples)
+        guard let outBuf = makeTwinBuffer(frames: totalSamples) else { return nil }
         guard let outL = outBuf.floatChannelData?[0],
               let outR = outBuf.floatChannelData?[1] else { return nil }
 
@@ -946,9 +1005,7 @@ final class GameAudio {
                                 vol: Float,
                                 totalSamples: Int) -> AVAudioPCMBuffer? {
         guard !notes.isEmpty, totalSamples > 0 else { return nil }
-        guard let buf = AVAudioPCMBuffer(pcmFormat: format,
-                                         frameCapacity: AVAudioFrameCount(totalSamples)) else { return nil }
-        buf.frameLength = AVAudioFrameCount(totalSamples)
+        guard let buf = makeTwinBuffer(frames: totalSamples) else { return nil }
         guard let L = buf.floatChannelData?[0],
               let R = buf.floatChannelData?[1] else { return nil }
 
@@ -1204,12 +1261,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.35),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.28) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.22) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.13) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.10) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -1378,12 +1435,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.35),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.27) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.21) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .triangle, baseVol: 0.12) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -1560,12 +1617,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.35),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.26) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.19) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.11) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -1739,12 +1796,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.32),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.25) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.18) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.11) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.08) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -1913,12 +1970,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.35),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.27) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.22) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.13) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -2089,12 +2146,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.35),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.27) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.21) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.12) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -2274,12 +2331,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.32),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.24) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.17) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.10) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.10) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -2453,12 +2510,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.32),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.24) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.17) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.10) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -2640,12 +2697,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.32),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.28) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.23) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .triangle, baseVol: 0.13) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -2822,12 +2879,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.32),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.27) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.23) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .triangle, baseVol: 0.12) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.09) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -3005,12 +3062,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.35),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.26) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.20) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.10) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.11) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     // -----------------------------------------------------------------------
@@ -3181,12 +3238,12 @@ final class GameAudio {
             .init(notes: padIntro,  volScale: 0.36),
         ]
 
-        var voices: [AVAudioPCMBuffer] = []
+        let voices = Voices(self)
         if let v = buildSectionedVoice(sections: melSections,  shape: .sine,     baseVol: 0.25) { voices.append(v) }
         if let v = buildSectionedVoice(sections: bassSections,  shape: .triangle, baseVol: 0.19) { voices.append(v) }
         if let v = buildSectionedVoice(sections: arpSections,   shape: .sine,     baseVol: 0.10) { voices.append(v) }
         if let v = buildSectionedVoice(sections: padSections,   shape: .sine,     baseVol: 0.12) { voices.append(v) }
-        return alignVoiceLengths(voices)
+        return voices.done
     }
 
     /// Smooth pad envelope: retained for any future callers.
@@ -3207,9 +3264,7 @@ final class GameAudio {
             let n = Int(buf.frameLength)
             guard n < maxLen else { return buf }
             // Create a new buffer with the padded length.
-            guard let padded = AVAudioPCMBuffer(pcmFormat: buf.format,
-                                               frameCapacity: AVAudioFrameCount(maxLen)) else { return buf }
-            padded.frameLength = AVAudioFrameCount(maxLen)
+            guard let padded = makeTwinBuffer(frames: maxLen) else { return buf }
             guard let srcL = buf.floatChannelData?[0],
                   let srcR = buf.floatChannelData?[1],
                   let dstL = padded.floatChannelData?[0],
@@ -3999,18 +4054,19 @@ final class GameAudio {
     }
 
     /// Apply a linear fade-in and fade-out of `fadeLen` samples to prevent clicks.
+    /// L and R may be the same memory (makeTwinBuffer), and then count once.
     private func applyFadeIO(_ L: UnsafeMutablePointer<Float>,
                              _ R: UnsafeMutablePointer<Float>,
                              samples: Int, fadeLen: Int) {
         guard fadeLen > 0 else { return }
         for i in 0 ..< min(fadeLen, samples) {
             let g = Float(i) / Float(fadeLen)
-            L[i] *= g; R[i] *= g
+            L[i] *= g; if R != L { R[i] *= g }
         }
         for i in 0 ..< min(fadeLen, samples) {
             let idx = samples - 1 - i
             let g   = Float(i) / Float(fadeLen)
-            L[idx] *= g; R[idx] *= g
+            L[idx] *= g; if R != L { R[idx] *= g }
         }
     }
 
@@ -4032,7 +4088,7 @@ final class GameAudio {
         let gain = targetPeak / peak
         for i in 0 ..< samples {
             L[i] *= gain
-            R[i] *= gain
+            if R != L { R[i] *= gain }
         }
     }
 
