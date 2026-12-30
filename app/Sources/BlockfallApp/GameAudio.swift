@@ -324,7 +324,7 @@ final class GameAudio {
     // How long before the next rotation fires.
     // Tracks are now 72–90 s; we rotate every 90 s so the listener hears the full
     // arrangement once before the next track begins.
-    private let kTrackRotationInterval: Double = 90.0
+    var trackSeconds: Double = 90.0   // shorter in the checks
 
     private enum TrackGroup { case day, evening }
     private var currentTrackGroup: TrackGroup = .day
@@ -735,13 +735,14 @@ final class GameAudio {
 
     private func scheduleTrackRotation() {
         // Rotate every 60 seconds — long enough to enjoy a melody before it transitions.
-        trackTimer = Timer.scheduledTimer(withTimeInterval: kTrackRotationInterval, repeats: false) { [weak self] _ in
-            guard let self, self.musicEnabled, self.engine?.isRunning == true else { return }
+        trackTimer = Timer.scheduledTimer(withTimeInterval: trackSeconds, repeats: false) { [weak self] _ in
+            guard let self, self.musicEnabled else { return }
             let next = self.nextTrackIndex(after: self.currentTrackIndex)
             // #1: the background track build may not have reached this index yet. If so,
             // keep looping the current track and try again next interval instead of
-            // crossfading to a missing buffer (which would go silent).
-            if self.trackBuffers[next] == nil {
+            // crossfading to a missing buffer (which would go silent). The same while there is
+            // no output device: the engine is stopped until one comes.
+            if self.engine?.isRunning != true || self.trackBuffers[next] == nil {
                 self.prepareTracks()
                 self.scheduleTrackRotation()
                 return
