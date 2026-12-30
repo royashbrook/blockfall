@@ -33,7 +33,7 @@ pub fn mesh_shapes(
     true
 }
 
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn shape(
     input: MeshInput, doors: [u16], cls: [u8; 5832], p: u64, x: u64, y: u64, z: u64,
     mut vtx: [u32], mut idx: [u32], mut cur: Cursor,

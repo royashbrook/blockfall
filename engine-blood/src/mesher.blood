@@ -32,6 +32,18 @@ pub struct Cursor {
 pub fn c_mesh(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut out: [u32]) -> u32 {
     let cur = Cursor { vn: 0, xn: 0 }
     let ok = mesh(input, doors, mut vtx, mut idx, mut cur)
+    report(cur, ok, mut out)
+}
+
+/// `bfm_mesh` with whole rows of faces culled at once. Same output.
+@export("bfm_mesh_rows")
+pub fn c_mesh_rows(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut out: [u32]) -> u32 {
+    let cur = Cursor { vn: 0, xn: 0 }
+    let ok = mesh_rows(input, doors, mut vtx, mut idx, mut cur)
+    report(cur, ok, mut out)
+}
+
+priv fn report(cur: Cursor, ok: bool, mut out: [u32]) -> u32 {
     out[0] = (cur.vn / 4).to_u32()
     out[1] = cur.xn.to_u32()
     out[2] = if ok { 0 } else { 1 }
@@ -41,14 +53,21 @@ pub fn c_mesh(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mu
 @overflow(wrap)
 pub fn mesh(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
     let cls: [u8; 5832] = [0; 5832]
+    let seen = classify(input.blocks, mut cls)
+    if !mesh_cubes(input, cls, mut vtx, mut idx, mut cur) { return false }
+    seen & SHAPED == 0 || mesh_shapes(input, doors, cls, mut vtx, mut idx, mut cur)
+}
+
+/// Look up every cell's class. Returns all the classes seen, as one set.
+@inline(never)
+pub fn classify(blocks: [u16; 5832], mut cls: [u8; 5832]) -> u8 {
     let seen: u8 = 0
     for i in 0..PAD_VOL {
-        let c = class_of(input.blocks[i])
+        let c = class_of(blocks[i])
         cls[i] = c
         seen |= c
     }
-    if !mesh_cubes(input, cls, mut vtx, mut idx, mut cur) { return false }
-    seen & SHAPED == 0 || mesh_shapes(input, doors, cls, mut vtx, mut idx, mut cur)
+    seen
 }
 
 @inline(always)
@@ -180,7 +199,7 @@ priv fn row_matches(mask: [u32; 256], at: u64, w: u64, key: u32) -> bool {
     true
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn quad(
     f: u64, d: u64, u: u64, v: u64, w: u64, h: u64, key: u32,
     mut vtx: [u32], mut idx: [u32], mut cur: Cursor,

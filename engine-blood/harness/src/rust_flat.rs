@@ -42,16 +42,23 @@ const ORIGIN: usize = 1 + PAD + PAD * PAD;
 pub fn mesh(input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u32]) -> Done {
     let mut out = Out { vtx, idx, vn: 0, xn: 0 };
     let mut cls = [0u8; PAD_VOL];
-    let mut seen = 0u8;
-    for (c, &b) in cls.iter_mut().zip(&input.blocks) {
-        *c = CLASS[(b as usize).min(64)];
-        seen |= *c;
-    }
+    let seen = classify(&input.blocks, &mut cls);
     let mut ok = mesh_cubes(input, &cls, &mut out);
     if ok && seen & SHAPED != 0 {
         ok = mesh_shapes(input, doors, &cls, &mut out);
     }
     Done { vertices: (out.vn / 4) as u32, indices: out.xn as u32, full: !ok }
+}
+
+/// Look up every cell's class. Returns all the classes seen, as one set.
+#[inline(never)]
+fn classify(blocks: &[u16; PAD_VOL], cls: &mut [u8; PAD_VOL]) -> u8 {
+    let mut seen = 0;
+    for (c, &b) in cls.iter_mut().zip(blocks) {
+        *c = CLASS[(b as usize).min(64)];
+        seen |= *c;
+    }
+    seen
 }
 
 fn mesh_cubes(input: &MeshInput, cls: &[u8; PAD_VOL], out: &mut Out) -> bool {
@@ -167,7 +174,7 @@ fn merge(mask: &mut [u32; 256], f: usize, face: &Face, d: usize, out: &mut Out) 
     true
 }
 
-#[inline]
+#[inline(always)]
 fn quad(f: usize, face: &Face, d: usize, at: (usize, usize), size: (usize, usize), key: u32, out: &mut Out) -> bool {
     if out.vtx.len() - out.vn < 16 || out.idx.len() - out.xn < 6 {
         return false;
@@ -223,6 +230,8 @@ fn mesh_shapes(input: &MeshInput, doors: &[u16], cls: &[u8; PAD_VOL], out: &mut 
     true
 }
 
+// Kept out of the scan loop: inlined there, it pushes the loop's counters onto the stack.
+#[inline(never)]
 fn shape(input: &MeshInput, doors: &[u16], cls: &[u8; PAD_VOL], p: usize, at: (usize, usize, usize), out: &mut Out) -> bool {
     let (x, y, z) = at;
     let l = input.light[p] as u32;
@@ -580,4 +589,208 @@ fn frustum(c: Cell, s: &Section, out: &mut Out) {
             }
         }
     }
+}
+
+// ---- the same mesher with whole rows of faces culled at once ----------------
+
+type Plane = [[u32; PAD]; PAD];
+
+/// One bit per padded cell for every class the cube pass asks about, x in the bits, `[z][y]`.
+struct Planes {
+    solid: Plane,
+    glass: Plane,
+    open: Plane,
+    wet: Plane,
+    air: Plane,
+}
+
+pub fn mesh_rows(input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u32]) -> Done {
+    let mut out = Out { vtx, idx, vn: 0, xn: 0 };
+    let mut cls = [0u8; PAD_VOL];
+    let seen = classify(&input.blocks, &mut cls);
+    let mut ok = mesh_cube_rows(input, &cls, seen & (WET | GLASS) != 0, &mut out);
+    if ok && seen & SHAPED != 0 {
+        ok = mesh_shape_rows(input, doors, &cls, &mut out);
+    }
+    Done { vertices: (out.vn / 4) as u32, indices: out.xn as u32, full: !ok }
+}
+
+#[inline(never)]
+fn fill_plane(cls: &[u8; PAD_VOL], bit: u8, plane: &mut Plane) {
+    let shift = bit.trailing_zeros();
+    for (z, rows) in plane.iter_mut().enumerate() {
+        for (y, bits) in rows.iter_mut().enumerate() {
+            let at = (z * PAD + y) * PAD;
+            // The third word overlaps the second, because a row is 18 bytes.
+            *bits = gather(cls, at, shift) | gather(cls, at + 8, shift) << 8 | gather(cls, at + 10, shift) << 10;
+        }
+    }
+}
+
+/// Bit `shift` of eight classes as eight bits.
+#[inline(always)]
+fn gather(cls: &[u8; PAD_VOL], at: usize, shift: u32) -> u32 {
+    let w = u64::from_le_bytes(cls[at..at + 8].try_into().unwrap()) >> shift & 0x0101_0101_0101_0101;
+    (w.wrapping_mul(0x0102_0408_1020_4080) >> 56) as u32
+}
+
+fn mesh_shape_rows(input: &MeshInput, doors: &[u16], cls: &[u8; PAD_VOL], out: &mut Out) -> bool {
+    let mut plane: Plane = [[0; PAD]; PAD];
+    fill_plane(cls, SHAPED, &mut plane);
+    for y in 0..16 {
+        // Shaped cells of this layer by x, z in the bits.
+        let mut layer = [0u16; 16];
+        for z in 0..16 {
+            let mut row = plane[z + 1][y + 1] >> 1 & 0xFFFF;
+            while row != 0 {
+                layer[row.trailing_zeros() as usize & 15] |= 1 << z;
+                row &= row - 1;
+            }
+        }
+        for (x, &bits) in layer.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let z = bits.trailing_zeros() as usize & 15;
+                bits &= bits - 1;
+                let p = ORIGIN + x + y * PAD + z * PAD * PAD;
+                if !shape(input, doors, cls, p, (x, y, z), out) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The row next to `(z, y)` in direction `f`, lined up so that each bit is that cell's neighbour.
+#[inline(always)]
+fn beside(p: &Plane, f: usize, z: usize, y: usize) -> u32 {
+    match f {
+        0 => p[z][y] >> 1,
+        1 => p[z][y] << 1,
+        2 => p[z][y + 1],
+        3 => p[z][y - 1],
+        4 => p[z + 1][y],
+        _ => p[z - 1][y],
+    }
+}
+
+fn mesh_cube_rows(input: &MeshInput, cls: &[u8; PAD_VOL], mixed: bool, out: &mut Out) -> bool {
+    let empty: Plane = [[0; PAD]; PAD];
+    let mut p = Planes { solid: empty, glass: empty, open: empty, wet: empty, air: empty };
+    fill_plane(cls, OPAQUE, &mut p.solid);
+    if mixed {
+        fill_plane(cls, GLASS, &mut p.glass);
+        fill_plane(cls, OPEN, &mut p.open);
+        fill_plane(cls, WET, &mut p.wet);
+        fill_plane(cls, AIR, &mut p.air);
+    }
+    let mut keys = [0u32; 256];
+    for (f, face) in FACES.iter().enumerate() {
+        let mut faces = [[0u16; 16]; 16];
+        if mixed {
+            visible::<true>(&p, f, face.axis, &mut faces);
+        } else {
+            visible::<false>(&p, f, face.axis, &mut faces);
+        }
+        for (d, slice) in faces.iter_mut().enumerate() {
+            if slice.iter().fold(0, |any, &bits| any | bits) == 0 {
+                continue;
+            }
+            fill_keys(input, cls, f, face, d, slice, &mut keys);
+            if !merge_rows(&keys, slice, f, face, d, out) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Visible faces in direction `f`, by slice and u, v in the bits. `MIXED` when the chunk also
+/// holds glass or water.
+#[inline(never)]
+fn visible<const MIXED: bool>(p: &Planes, f: usize, axis: usize, faces: &mut [[u16; 16]; 16]) {
+    for z in 0..16 {
+        for y in 0..16 {
+            let (pz, py) = (z + 1, y + 1);
+            let mut row = p.solid[pz][py] & !beside(&p.solid, f, pz, py);
+            if MIXED {
+                row |= p.glass[pz][py] & beside(&p.open, f, pz, py);
+                if f == 2 {
+                    row |= p.wet[pz][py] & p.air[pz][py + 1];
+                }
+            }
+            row = row >> 1 & 0xFFFF;
+            while row != 0 {
+                let x = row.trailing_zeros() as usize & 15;
+                row &= row - 1;
+                match axis {
+                    0 => faces[x][y] |= 1 << z,
+                    1 => faces[y][x] |= 1 << z,
+                    _ => faces[z][x] |= 1 << y,
+                }
+            }
+        }
+    }
+}
+
+/// Material, light and AO of every visible face in one slice.
+#[inline(never)]
+fn fill_keys(
+    input: &MeshInput,
+    cls: &[u8; PAD_VOL],
+    f: usize,
+    face: &Face,
+    d: usize,
+    slice: &[u16; 16],
+    keys: &mut [u32; 256],
+) {
+    let a = STRIDE[face.axis];
+    let n = if face.positive { a } else { a.wrapping_neg() };
+    let (su, sv) = (STRIDE[face.u], STRIDE[face.v]);
+    for (u, &bits) in slice.iter().enumerate() {
+        let mut bits = bits;
+        while bits != 0 {
+            let v = bits.trailing_zeros() as usize & 15;
+            bits &= bits - 1;
+            let p = ORIGIN + d * a + u * su + v * sv;
+            let q = p.wrapping_add(n);
+            let light = if cls[q] & LEAF == 0 {
+                input.light[q]
+            } else {
+                light_past_leaves(input, cls, f, p, n, d, u * 16 + v)
+            };
+            let mat = if cls[p] & WET != 0 { 9 } else { input.blocks[p] as u32 };
+            keys[u * 16 + v] = mat | (light as u32) << 16 | face_ao(cls, q, su, sv) << 24;
+        }
+    }
+}
+
+/// `merge`, with the cells still to draw kept as bits in `left`.
+#[inline]
+fn merge_rows(keys: &[u32; 256], left: &mut [u16; 16], f: usize, face: &Face, d: usize, out: &mut Out) -> bool {
+    for u in 0..16 {
+        while left[u] != 0 {
+            let v = left[u].trailing_zeros() as usize & 15;
+            let key = keys[u * 16 + v];
+            let mut w = 1;
+            while u + w < 16 && left[u + w] >> v & 1 != 0 && keys[(u + w) * 16 + v] == key {
+                w += 1;
+            }
+            let mut h = 1;
+            while v + h < 16
+                && (u..u + w).all(|k| left[k] >> (v + h) & 1 != 0 && keys[k * 16 + v + h] == key)
+            {
+                h += 1;
+            }
+            let used = (((1u32 << h) - 1) << v) as u16;
+            for row in &mut left[u..u + w] {
+                *row &= !used;
+            }
+            if !quad(f, face, d, (u, v), (w, h), key, out) {
+                return false;
+            }
+        }
+    }
+    true
 }

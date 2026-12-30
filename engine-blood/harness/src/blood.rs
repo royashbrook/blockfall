@@ -4,26 +4,38 @@ use crate::flat::MeshInput;
 use crate::rust_flat::Done;
 use std::ffi::{c_char, CStr};
 
+type MeshFn = unsafe extern "C" fn(
+    input: *const MeshInput,
+    doors: *const u16,
+    doors_len: usize,
+    vtx: *mut u32,
+    vtx_len: usize,
+    idx: *mut u32,
+    idx_len: usize,
+    out: *mut u32,
+    out_len: usize,
+) -> u32;
+
 extern "C" {
-    fn bfm_mesh(
-        input: *const MeshInput,
-        doors: *const u16,
-        doors_len: usize,
-        vtx: *mut u32,
-        vtx_len: usize,
-        idx: *mut u32,
-        idx_len: usize,
-        out: *mut u32,
-        out_len: usize,
-    ) -> u32;
+    fn bfm_mesh(i: *const MeshInput, d: *const u16, dn: usize, v: *mut u32, vn: usize, x: *mut u32, xn: usize, o: *mut u32, on: usize) -> u32;
+    fn bfm_mesh_rows(i: *const MeshInput, d: *const u16, dn: usize, v: *mut u32, vn: usize, x: *mut u32, xn: usize, o: *mut u32, on: usize) -> u32;
     fn bfm_last_trap_msg() -> *const c_char;
 }
 
-/// Mesh in Blood. A Blood trap comes back as 0 and panics here.
 pub fn mesh(input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u32]) -> Done {
+    call(bfm_mesh, input, doors, vtx, idx)
+}
+
+pub fn mesh_rows(input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u32]) -> Done {
+    call(bfm_mesh_rows, input, doors, vtx, idx)
+}
+
+/// A Blood trap comes back as 0 and panics here.
+#[inline]
+fn call(f: MeshFn, input: &MeshInput, doors: &[u16], vtx: &mut [u32], idx: &mut [u32]) -> Done {
     let mut out = [0u32; 3];
     let ok = unsafe {
-        bfm_mesh(
+        f(
             input,
             doors.as_ptr(),
             doors.len(),

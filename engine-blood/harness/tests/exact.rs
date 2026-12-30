@@ -25,9 +25,11 @@ struct Rig {
 
 type Mesher = fn(&Flat, &mut [u32], &mut [u32]) -> Done;
 
-const MESHERS: [(&str, Mesher); 2] = [
+const MESHERS: [(&str, Mesher); 4] = [
     ("rust twin", |f, v, i| rust_flat::mesh(&f.input, &f.doors, v, i)),
+    ("rust twin, rows", |f, v, i| rust_flat::mesh_rows(&f.input, &f.doors, v, i)),
     ("blood", |f, v, i| blood::mesh(&f.input, &f.doors, v, i)),
+    ("blood, rows", |f, v, i| blood::mesh_rows(&f.input, &f.doors, v, i)),
 ];
 
 impl Rig {

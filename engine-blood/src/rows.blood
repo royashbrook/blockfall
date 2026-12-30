@@ -1,0 +1,215 @@
+namespace bfmesh
+
+// The same mesher with whole rows of faces culled at once.
+
+/// One bit per padded cell for one class, x in the bits, one entry per row: y + 18 * z.
+priv const ROWS: u64 = 324
+
+@overflow(wrap)
+pub fn mesh_rows(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
+    let cls: [u8; 5832] = [0; 5832]
+    let seen = classify(input.blocks, mut cls)
+    if !mesh_cube_rows(input, cls, seen & (WET | GLASS) != 0, mut vtx, mut idx, mut cur) { return false }
+    seen & SHAPED == 0 || mesh_shape_rows(input, doors, cls, mut vtx, mut idx, mut cur)
+}
+
+@inline(never) @overflow(wrap)
+priv fn fill_plane(cls: [u8; 5832], shift: u64, mut plane: [u32; 324]) {
+    for r in 0..ROWS {
+        let at = r * 18
+        // The third word overlaps the second, because a row is 18 bytes.
+        plane[r] = gather(cls, at, shift) | gather(cls, at + 8, shift) << 8 | gather(cls, at + 10, shift) << 10
+    }
+}
+
+/// Bit `shift` of eight classes as eight bits.
+@inline(always) @overflow(wrap)
+priv fn gather(cls: [u8; 5832], at: u64, shift: u64) -> u32 {
+    let w = std.bytes.load_u64_le(cls, at) >> shift & 0x0101_0101_0101_0101
+    (w * 0x0102_0408_1020_4080 >> 56).to_u32()
+}
+
+@overflow(wrap)
+priv fn mesh_shape_rows(
+    input: MeshInput, doors: [u16], cls: [u8; 5832],
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    let plane: [u32; 324] = [0; 324]
+    fill_plane(cls, 4, mut plane)
+    for y in 0u64..16 {
+        // Shaped cells of this layer by x, z in the bits.
+        let layer: [u16; 16] = [0; 16]
+        for z in 0u64..16 {
+            let row = plane[19 + y + z * 18] >> 1 & 0xFFFF
+            while row != 0 {
+                layer[row.trailing_zeros().to_u64() & 15] |= 1 << z.to_u16()
+                row &= row - 1
+            }
+        }
+        for x in 0u64..16 {
+            let bits = layer[x]
+            while bits != 0 {
+                let z = bits.trailing_zeros().to_u64() & 15
+                bits &= bits - 1
+                let p = ORIGIN + x + y * 18 + z * 324
+                if !shape(input, doors, cls, p, x, y, z, mut vtx, mut idx, mut cur) { return false }
+            }
+        }
+    }
+    true
+}
+
+/// The row next to row `r` in direction `f`, lined up so that each bit is that cell's neighbour.
+@inline(always) @overflow(wrap)
+priv fn beside(p: [u32; 324], f: u64, r: u64) -> u32 {
+    match f {
+        0 => p[r] >> 1,
+        1 => p[r] << 1,
+        2 => p[r + 1],
+        3 => p[r - 1],
+        4 => p[r + 18],
+        _ => p[r - 18],
+    }
+}
+
+@overflow(wrap)
+priv fn mesh_cube_rows(
+    input: MeshInput, cls: [u8; 5832], mixed: bool,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    let solid: [u32; 324] = [0; 324]
+    let glass: [u32; 324] = [0; 324]
+    let open: [u32; 324] = [0; 324]
+    let wet: [u32; 324] = [0; 324]
+    let air: [u32; 324] = [0; 324]
+    // The numbers are the bit positions of the class bits.
+    fill_plane(cls, 0, mut solid)
+    if mixed {
+        fill_plane(cls, 2, mut glass)
+        fill_plane(cls, 5, mut open)
+        fill_plane(cls, 1, mut wet)
+        fill_plane(cls, 6, mut air)
+    }
+    let keys: [u32; 256] = [0; 256]
+    for f in 0u64..6 {
+        let faces: [u16; 256] = [0; 256]
+        if mixed {
+            visible_mixed(solid, glass, open, wet, air, f, mut faces)
+        } else {
+            visible(solid, f, mut faces)
+        }
+        for d in 0u64..16 {
+            let any: u16 = 0
+            for u in 0u64..16 { any |= faces[d * 16 + u] }
+            if any == 0 { continue }
+            fill_keys(input, cls, f, d, faces, mut keys)
+            if !merge_rows(keys, mut faces[d * 16..d * 16 + 16], f, d, mut vtx, mut idx, mut cur) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Visible faces in direction `f`, by slice * 16 + u, v in the bits.
+@inline(never) @overflow(wrap)
+priv fn visible(solid: [u32; 324], f: u64, mut faces: [u16; 256]) {
+    for z in 0u64..16 {
+        for y in 0u64..16 {
+            let r = 19 + y + z * 18
+            spread(solid[r] & ~beside(solid, f, r), AXIS[f], y, z, mut faces)
+        }
+    }
+}
+
+/// `visible` for a chunk that also holds glass or water.
+@inline(never) @overflow(wrap)
+priv fn visible_mixed(
+    solid: [u32; 324], glass: [u32; 324], open: [u32; 324], wet: [u32; 324], air: [u32; 324],
+    f: u64, mut faces: [u16; 256],
+) {
+    for z in 0u64..16 {
+        for y in 0u64..16 {
+            let r = 19 + y + z * 18
+            let row = solid[r] & ~beside(solid, f, r) | glass[r] & beside(open, f, r)
+            if f == 2 { row |= wet[r] & air[r + 1] }
+            spread(row, AXIS[f], y, z, mut faces)
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn spread(padded: u32, axis: u64, y: u64, z: u64, mut faces: [u16; 256]) {
+    let row = padded >> 1 & 0xFFFF
+    while row != 0 {
+        let x = row.trailing_zeros().to_u64() & 15
+        row &= row - 1
+        if axis == 0 {
+            faces[x * 16 + y] |= 1 << z.to_u16()
+        } else if axis == 1 {
+            faces[y * 16 + x] |= 1 << z.to_u16()
+        } else {
+            faces[z * 16 + x] |= 1 << y.to_u16()
+        }
+    }
+}
+
+/// Material, light and AO of every visible face in slice `d`.
+@inline(never) @overflow(wrap)
+priv fn fill_keys(input: MeshInput, cls: [u8; 5832], f: u64, d: u64, faces: [u16; 256], mut keys: [u32; 256]) {
+    let a = STRIDE[AXIS[f]]
+    let n = if f & 1 == 0 { a } else { 0 - a }
+    let su = STRIDE[TANGENT_U[f]]
+    let sv = STRIDE[TANGENT_V[f]]
+    for u in 0u64..16 {
+        let bits = faces[d * 16 + u]
+        while bits != 0 {
+            let v = bits.trailing_zeros().to_u64() & 15
+            bits &= bits - 1
+            let p = ORIGIN + d * a + u * su + v * sv
+            let q = p + n
+            let light = if cls[q] & LEAF == 0 {
+                input.light[q]
+            } else {
+                light_past_leaves(input, cls, f, p, n, d, u * 16 + v)
+            }
+            let mat = if cls[p] & WET != 0 { 9 } else { input.blocks[p].to_u32() }
+            keys[u * 16 + v] = mat | light.to_u32() << 16 | face_ao(cls, q, su, sv) << 24
+        }
+    }
+}
+
+/// `merge`, with the cells still to draw kept as bits in `left`.
+@overflow(wrap)
+priv fn merge_rows(
+    keys: [u32; 256], mut left: [u16], f: u64, d: u64,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    for u in 0u64..16 {
+        while left[u] != 0 {
+            let v = left[u].trailing_zeros().to_u64() & 15
+            let key = keys[u * 16 + v]
+            let w: u64 = 1
+            while u + w < 16 && waiting(left, u + w, v) && keys[(u + w) * 16 + v] == key { w += 1 }
+            let h: u64 = 1
+            while v + h < 16 && line_matches(keys, left, u, w, v + h, key) { h += 1 }
+            let used = ((1u32 << h.to_u32()) - 1 << v.to_u32()).to_u16()
+            for k in u..u + w {
+                left[k] &= ~used
+            }
+            if !quad(f, d, u, v, w, h, key, mut vtx, mut idx, mut cur) { return false }
+        }
+    }
+    true
+}
+
+@inline(always)
+priv fn waiting(left: [u16], u: u64, v: u64) -> bool { left[u] >> v.to_u16() & 1 != 0 }
+
+@inline(always) @overflow(wrap)
+priv fn line_matches(keys: [u32; 256], left: [u16], u: u64, w: u64, v: u64, key: u32) -> bool {
+    for k in u..u + w {
+        if !waiting(left, k, v) || keys[k * 16 + v] != key { return false }
+    }
+    true
+}

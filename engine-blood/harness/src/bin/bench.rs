@@ -49,7 +49,7 @@ fn jobs(case: &Case, out: &mut Vec<Job>, want: impl Fn(&PaletteChunk) -> bool) {
     }
 }
 
-const NAMES: [&str; 4] = ["engine rust", "flatten", "twin rust", "blood"];
+const NAMES: [&str; 6] = ["engine rust", "flatten", "twin rust", "blood", "rows rust", "rows blood"];
 
 fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
     let mut buf = Buffers::default();
@@ -61,6 +61,8 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
         let t = rust_flat::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx);
         let b = blood::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx);
         assert!(t == b && t.indices == r.index_count);
+        assert!(t == rust_flat::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+        assert!(t == blood::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
         verts += t.vertices as u64;
     }
 
@@ -77,6 +79,12 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
                 2 => {
                     black_box(rust_flat::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
                 }
+                4 => {
+                    black_box(rust_flat::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+                }
+                5 => {
+                    black_box(blood::mesh_rows(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
+                }
                 _ => {
                     black_box(blood::mesh(&j.flat.input, &j.flat.doors, &mut buf.vtx, &mut buf.idx));
                 }
@@ -86,16 +94,16 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
     };
 
     // Repeat short passes so that one sample lasts about 2 ms.
-    let reps: Vec<usize> = (0..4)
+    let reps: Vec<usize> = (0..6)
         .map(|w| {
             pass(w, jobs);
             ((0.002 / pass(w, jobs)).ceil() as usize).clamp(1, 1000)
         })
         .collect();
-    let mut times: [Vec<f64>; 4] = Default::default();
+    let mut times: [Vec<f64>; 6] = Default::default();
     let start = Instant::now();
     while times[0].len() < 5 || start.elapsed() < budget {
-        for w in 0..4 {
+        for w in 0..6 {
             let total: f64 = (0..reps[w]).map(|_| pass(w, jobs)).sum();
             times[w].push(total / (reps[w] * jobs.len()) as f64 * 1e6);
         }
@@ -106,7 +114,9 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     };
-    let ratio: Vec<f64> = times[3].iter().zip(&times[2]).map(|(b, r)| b / r).collect();
+    let ratio = |a: usize, b: usize| {
+        median(&times[a].iter().zip(&times[b]).map(|(a, b)| a / b).collect::<Vec<_>>())
+    };
     for (w, t) in times.iter().enumerate() {
         println!(
             "BENCH {label} | {name} | {} | min {:.2} us | median {:.2} us | rounds {}",
@@ -117,8 +127,9 @@ fn run(label: &str, name: &str, jobs: &mut [Job], budget: Duration) {
         );
     }
     println!(
-        "BENCH {label} | {name} | blood / twin rust, median of rounds {:.3} | chunks {} | {} vertices",
-        median(&ratio),
+        "BENCH {label} | {name} | blood / rust, median of rounds: twin {:.3}, rows {:.3} | chunks {} | {} vertices",
+        ratio(3, 2),
+        ratio(5, 4),
         jobs.len(),
         verts
     );
