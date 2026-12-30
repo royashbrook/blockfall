@@ -539,7 +539,8 @@ impl<'c> World<'c> {
                 crate::world::HOME_CLEARING_CELLS,
             );
         }
-        self.ensure_clear_spawn();
+        // Whoever stopped inside a hill is lifted out of it. HOME stays where it was.
+        self.ensure_clear_spawn_at_pos();
         self.refresh_resident_roads();
         self.last_center = Self::to_chunk(IVec3 {
             x: Self::ifloor(self.pos.x),

@@ -684,7 +684,6 @@ fn building_survives_a_trip_with_the_apps_real_settings() {
 
 /// Saved while flying through a hill in creative (no collision there), then reloaded.
 #[test]
-#[ignore = "#358 item 7"]
 fn loading_inside_a_hill_does_not_move_home() {
     let (c, x) = registry();
     let d = dir("home");
@@ -700,5 +699,6 @@ fn loading_inside_a_hill_does_not_move_home() {
     assert!(back.load(&d));
     let h1 = back.map_markers()[0].pos;
     let _ = std::fs::remove_dir_all(&d);
-    assert_eq!((h1.x, h1.z), (h0.x, h0.z), "Home moved to where the player happened to quit");
+    assert_eq!((h1.x, h1.y, h1.z), (h0.x, h0.y, h0.z), "Home moved to where the player quit");
+    assert!(!back.debug_player_collides(), "the player is out of the hill");
 }

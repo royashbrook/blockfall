@@ -345,7 +345,7 @@ impl<'c> World<'c> {
 
     /// ensure_clear_spawn without touching self.spawn: make the CURRENT
     /// position collision-free by generating the local column and nudging up.
-    fn ensure_clear_spawn_at_pos(&mut self) {
+    pub(super) fn ensure_clear_spawn_at_pos(&mut self) {
         if self.gen.is_none() {
             return;
         }
