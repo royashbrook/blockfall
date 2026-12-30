@@ -338,6 +338,28 @@ fn a_chunk_saved_under_its_old_name_does_not_undo_a_newer_one() {
     assert_eq!(got, [world::BRICK; 12]);
 }
 
+/// The game itself edits places that are not loaded, such as an old fortress it extends
+/// while opening a world. The terrain around the edit has to be there.
+#[test]
+fn an_edit_where_nothing_is_loaded_keeps_the_terrain() {
+    let (c, x) = registry();
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    let (px, _, pz, _) = w.get_player();
+    let (bx, bz) = (px as i32 + 640, pz as i32);
+    let by = worldgen::worldgen_surface_height(bx, bz, 4242) - 1;
+    w.debug_edit(bx, by, bz, world::GLOW);
+    let mut plain = new_world(&c, &x);
+    plain.init_world(4242);
+    plain.debug_generate_chunk_at(bx, by, bz);
+    let corner = |v: i32| v.div_euclid(16) * 16;
+    for i in 0..4096 {
+        let p = (corner(bx) + i % 16, corner(by) + i / 16 % 16, corner(bz) + i / 256);
+        let want = if p == (bx, by, bz) { world::GLOW } else { plain.debug_block_at(p.0, p.1, p.2) };
+        assert_eq!(w.debug_block_at(p.0, p.1, p.2), want, "at {p:?}");
+    }
+}
+
 /// #339 fortress: stand in a loaded world whose south gate is closed (the state it is
 /// built in). The one-time legacy repair must not fire on it.
 #[test]

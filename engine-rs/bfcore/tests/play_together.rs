@@ -333,7 +333,6 @@ fn solid_count(w: &World, x0: i32, y0: i32, z0: i32) -> i32 {
 
 /// Players split up. The guest breaks ONE block where the host has no terrain loaded.
 #[test]
-#[ignore = "#358 item 4"]
 fn one_block_mined_far_from_the_host_does_not_delete_a_whole_chunk() {
     let c = registry();
     let mut host = new_world(&c);

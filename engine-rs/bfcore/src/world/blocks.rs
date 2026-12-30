@@ -26,6 +26,14 @@ impl<'c> World<'c> {
         // edited-chunk set all key off this).
         let w = Self::canon_block(w);
         let cc = Self::to_chunk(w);
+        // An edit can land where nothing is loaded: another player far away, or an old
+        // fortress extended while its world opens. Generate the terrain first, or the
+        // chunk would hold this one block and be kept that way.
+        if !self.store.is_resident(cc) {
+            if let Some(ch) = self.gen_chunk(cc) {
+                self.store.insert(ch);
+            }
+        }
         self.store.get_or_create(cc).set(
             Self::mod16(w.x) as usize,
             Self::mod16(w.y) as usize,

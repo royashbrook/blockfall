@@ -3175,6 +3175,13 @@ fn mason_dialogue_accepts_all_stone_materials_without_a_camera_target() {
 #[test]
 fn village_blacksmith_adds_iron_gate_tier3() {
     let (mut w, (ax, az)) = village_world(11);
+    // This made-up village site has a pond where its gate goes.
+    for dx in [0, 1] {
+        let surf = worldgen::worldgen_surface_height(ax + dx, az + 8, 11);
+        for dy in 1..=4 {
+            w.debug_edit(ax + dx, surf + dy, az + 8, 0);
+        }
+    }
     let bs = w.debug_spawn_villager_role(ax, az, 6);
     let iron = w.debug_item_id("iron_ingot");
     assert_ne!(iron, 0, "content has iron_ingot");
