@@ -24,6 +24,7 @@ enum PadChecks {
             maps()
             await layouts(in: window)
             await damagedWorld(in: window)
+            await leavingWithoutASave(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
         }
@@ -109,6 +110,29 @@ enum PadChecks {
         picture(of: window, "damaged-world")
         note?.dismiss(animated: false)
         await pause(0.2)
+    }
+
+    /// The way back to the worlds, with a folder that can't be written.
+    private static func leavingWithoutASave(in window: UIWindow) async {
+        begin("leaving when the world can't be saved")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        let world = worlds.appendingPathComponent("Locked")
+        root.showGame(saveDir: world, fresh: true, seed: 24)
+        await pause(0.2)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: world.path)
+        root.currentGame?.pauseOverlay.onWorlds?()
+        await pause(1)
+        let alert = root.currentGame?.presentedViewController as? UIAlertController
+        check(alert?.title == Renderer.saveFailureTitle, "it must say the world was not saved")
+        check(alert?.actions.map(\.title) == ["Try Again", "Leave Anyway"], "the player must be able to choose")
+        check(root.currentGame?.renderer != nil, "the world must stay open until then")
+        picture(of: window, "not-saved")
+        alert?.dismiss(animated: false)
+        await pause(0.2)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: world.path)
+        root.currentGame?.pauseOverlay.onWorlds?()
+        check(root.currentGame == nil, "after a good save it must go back to the worlds")
     }
 
     // ---- layouts -----------------------------------------------------------

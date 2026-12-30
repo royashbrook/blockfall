@@ -1170,6 +1170,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         return bf_world_save(e) == BF_OK
     }
 
+    static let saveFailureTitle = "Your world was not saved"
+    /// After saveWorld fails on the way out: why, and what leaving now would mean.
+    var saveFailureNote: String {
+        let why = String(cString: bf_last_error(engine))
+        return (why.contains("No space left") ? "The disk is full. Ask a grown-up to make some room, then try again."
+                    : "The game could not write it (\(why)). Ask a grown-up to help.")
+            + "\n\nIf you leave now, what you did since the last save is lost."
+    }
+
     func shutdown() {
         guard let e = engine else { return }
         if loadFailure == nil { saveWorld() }

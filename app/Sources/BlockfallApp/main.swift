@@ -1107,7 +1107,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(s.doubleValue, forKey: "gfxBloomStr")
         renderer?.gfxBloomStr = Float(s.doubleValue)
     }
+    /// The save on the way out. When it fails the player can try again or leave anyway.
+    private func saveBeforeLeaving() {
+        guard let r = renderer else { return }
+        while !r.saveWorld() {
+            gameView?.setPaused(true)
+            guard askToSaveAgain(r.saveFailureNote) else { return }
+        }
+    }
+    var askToSaveAgain: (_ why: String) -> Bool = { why in
+        let alert = NSAlert()
+        alert.messageText = Renderer.saveFailureTitle
+        alert.informativeText = why
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Leave Anyway")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     @objc func quitToMenu() {
+        saveBeforeLeaving()
         stopUncappedDrawPump()
         pauseOverlay?.removeFromSuperview(); pauseOverlay = nil
         charEditorOverlay?.removeFromSuperview(); charEditorOverlay = nil
@@ -1150,6 +1169,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func macWillSleep(_: Notification) { renderer?.saveWorld() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        saveBeforeLeaving()
+        return .terminateNow
+    }
 
     func applicationWillTerminate(_: Notification) {
         stopUncappedDrawPump()

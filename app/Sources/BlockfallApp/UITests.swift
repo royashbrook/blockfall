@@ -37,6 +37,7 @@ final class UITests {
             characterEditor(device)
             anotherApp(device)
             aDamagedWorld(device)
+            leavingWithoutASave(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -417,6 +418,50 @@ final class UITests {
         press("Save")
         check(app.charEditorOverlay == nil && app.pauseOverlay != nil, "Save must go back to the pause menu")
         check(CharacterAppearance.load() != before, "Save must keep the new look")
+    }
+
+    private func leavingWithoutASave(_ device: MTLDevice) {
+        begin("leaving when the world can't be saved")
+        let world = MenuController.worldsRoot.appendingPathComponent("Test")
+        func writable(_ yes: Bool) {
+            try? FileManager.default.setAttributes([.posixPermissions: yes ? 0o755 : 0o555], ofItemAtPath: world.path)
+        }
+        let ways: [(String, (AppDelegate) -> Void)] = [
+            ("to the menu", { $0.quitToMenu() }),
+            ("quitting", {
+                self.check($0.applicationShouldTerminate(NSApp) == .terminateNow, "the app must quit in the end")
+                $0.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            }),
+        ]
+        for (name, leave) in ways {
+            var asked: [String] = []
+            // The third try works.
+            var app = newGame(device)
+            app.askToSaveAgain = { [unowned app] why in
+                asked.append(why)
+                self.check(app.gameView?.worldIsPaused == true, "the game must wait for the answer (\(name))")
+                if asked.count == 2 { writable(true) }
+                return true
+            }
+            writable(false)
+            leave(app)
+            check(asked.count == 2, "it must ask until the world is saved, it asked \(asked.count) times (\(name))")
+            check(asked.first?.contains("since the last save is lost") == true, "it must say what is at stake (\(name))")
+            // Leave anyway.
+            asked = []
+            app = newGame(device)
+            app.askToSaveAgain = { asked.append($0); return false }
+            writable(false)
+            leave(app)
+            writable(true)
+            check(asked.count == 1, "it must ask once and then go, it asked \(asked.count) times (\(name))")
+            // And no question when all is well.
+            asked = []
+            app = newGame(device)
+            app.askToSaveAgain = { asked.append($0); return false }
+            leave(app)
+            check(asked.isEmpty, "a world that was saved needs no question (\(name))")
+        }
     }
 
     private func aDamagedWorld(_ device: MTLDevice) {

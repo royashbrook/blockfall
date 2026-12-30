@@ -240,10 +240,21 @@ final class GameViewController: UIViewController {
         deactivateAudioSession()
     }
 
+    /// The save on the way out. When it fails the player can try again or leave anyway.
     private func exitToWorlds() {
         hud.resetTouchControls()
         gameView?.setPaused(true)
-        _ = renderer?.saveWorld()
+        if let renderer, !renderer.saveWorld() {
+            let alert = UIAlertController(title: Renderer.saveFailureTitle, message: renderer.saveFailureNote, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Try Again", style: .default) { [weak self] _ in self?.exitToWorlds() })
+            alert.addAction(UIAlertAction(title: "Leave Anyway", style: .destructive) { [weak self] _ in self?.leave() })
+            present(alert, animated: true)
+            return
+        }
+        leave()
+    }
+
+    private func leave() {
         gameView?.isPaused = true
         gameView?.delegate = nil
         renderer?.shutdown()
