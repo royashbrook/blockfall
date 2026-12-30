@@ -192,6 +192,8 @@ struct Tally {
     cut: usize,
     empty: usize,
     bytes: usize,
+    /// Bytes of the biggest mesh: how much of a worker's output buffers gets touched.
+    biggest: usize,
 }
 
 struct Rig {
@@ -219,6 +221,7 @@ impl Rig {
         self.tally.meshed += (want.index_count > 0) as usize;
         self.tally.empty += (want.index_count == 0) as usize;
         self.tally.bytes += vtx.len() + idx.len();
+        self.tally.biggest = self.tally.biggest.max(vtx.len() + idx.len());
     }
 
     fn case(&mut self, case: &Case) {
@@ -229,7 +232,7 @@ impl Rig {
 
     fn report(&self, what: &str) {
         let t = &self.tally;
-        println!("EXACT {what}: {} meshes equal ({} at the buffer limit), {} empty, {} bytes", t.meshed, t.cut, t.empty, t.bytes);
+        println!("EXACT {what}: {} meshes equal ({} at the buffer limit), {} empty, {} bytes, biggest {}", t.meshed, t.cut, t.empty, t.bytes, t.biggest);
     }
 }
 

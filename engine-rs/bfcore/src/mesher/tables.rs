@@ -12,7 +12,6 @@ pub const SHAPED: u8 = 16;
 /// Air or water: glass shows a face against it.
 pub const OPEN: u8 = 32;
 pub const AIR: u8 = 64;
-pub const CUBE: u8 = OPAQUE | WET | GLASS;
 
 /// Class by block id. Everything from 64 up is an ordinary solid cube, entry 64.
 const CLASS: [u8; 65] = {

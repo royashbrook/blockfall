@@ -146,7 +146,7 @@ fn to_bytes(words: &[u32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::flat::Done;
-    use super::tables::{class_of, CUBE, OPAQUE, SHAPED};
+    use super::tables::{class_of, GLASS, OPAQUE, SHAPED, WET};
     use super::*;
     use std::collections::HashMap;
 
@@ -171,7 +171,7 @@ mod tests {
     }
     /// Left to the renderer: the mesher draws nothing for it.
     fn is_prop(id: BlockId) -> bool {
-        class_of(id) & (CUBE | SHAPED) == 0
+        class_of(id) & (OPAQUE | WET | GLASS | SHAPED) == 0
     }
 
     /// Mesh a chunk that holds only `id`, into buffers of exactly this many words.
