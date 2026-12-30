@@ -192,29 +192,41 @@ priv fn quad(
     let va = 6 * TANGENT_V[f].to_u32()
     let plane = (d + 1 - (f & 1)).to_u32() << 6 * AXIS[f].to_u32()
     let p0 = plane | u.to_u32() << ua | v.to_u32() << va
-    let pw = w.to_u32() << ua
-    let ph = h.to_u32() << va
-    let tw = w.to_u32() << 5
-    let th = h.to_u32() << 13
-    let ao0 = key >> 24 & 3
-    let ao1 = key >> 26 & 3
-    let ao2 = key >> 28 & 3
-    let ao3 = key >> 30
-    let n = f.to_u32()
-    let mat = key & 0xFFFF | (key >> 20 & 15) << 16 | (key >> 16 & 15) << 24
-    put(mut vtx[vn..vn + 4], p0, n | ao0 << 3, mat)
-    put(mut vtx[vn + 4..vn + 8], p0 + pw, n | ao1 << 3 | tw, mat)
-    put(mut vtx[vn + 8..vn + 12], p0 + pw + ph, n | ao2 << 3 | tw | th, mat)
-    put(mut vtx[vn + 12..vn + 16], p0 + ph, n | ao3 << 3 | th, mat)
-    let flip: u64 = if ao0 + ao2 != ao1 + ao3 { 6 } else { 0 }
-    let order = WINDING[f] * 6 + flip
-    let base = (vn / 4).to_u32()
-    for i in 0u64..6 {
-        idx[xn + i] = base + QUAD_ORDER[order + i]
-    }
+    write_corners(mut vtx[vn..vn + 16], p0, w.to_u32() << ua, h.to_u32() << va, w.to_u32(), h.to_u32(), f.to_u32(), key)
+    let flip: u64 = if (key >> 24 & 3) + (key >> 28 & 3) != (key >> 26 & 3) + (key >> 30) { 1 } else { 0 }
+    write_order(mut idx[xn..xn + 6], QUAD_ORDER[WINDING[f] + flip], (vn / 4).to_u32())
     cur.vn = vn + 16
     cur.xn = xn + 6
     true
+}
+
+/// The four vertices of a cube quad. `pw` and `ph` are its size as position steps.
+@inline(always) @overflow(wrap)
+priv fn write_corners(mut out: [u32], p0: u32, pw: u32, ph: u32, w: u32, h: u32, n: u32, key: u32) {
+    let mat = key & 0xFFFF | (key >> 20 & 15) << 16 | (key >> 16 & 15) << 24
+    out[0] = p0
+    out[1] = n | (key >> 24 & 3) << 3
+    out[2] = mat
+    out[3] = 0
+    out[4] = p0 + pw
+    out[5] = n | (key >> 26 & 3) << 3 | w << 5
+    out[6] = mat
+    out[7] = 0
+    out[8] = p0 + pw + ph
+    out[9] = n | (key >> 28 & 3) << 3 | w << 5 | h << 13
+    out[10] = mat
+    out[11] = 0
+    out[12] = p0 + ph
+    out[13] = n | key >> 30 << 3 | h << 13
+    out[14] = mat
+    out[15] = 0
+}
+
+@inline(always) @overflow(wrap)
+pub fn write_order(mut out: [u32], order: [u32; 6], base: u32) {
+    for i in 0u64..6 {
+        out[i] = base + order[i]
+    }
 }
 
 /// One 16-byte vertex: packed position, normal with AO and texture, material with light, spare.

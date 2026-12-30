@@ -148,14 +148,8 @@ priv fn uv(u: u32, v: u32) -> u32 { u << 5 | v << 13 }
 @inline(always) @overflow(wrap)
 priv fn quad_idx(mut idx: [u32], mut cur: Cursor) {
     let b = (cur.vn / 4).to_u32()
-    let at = cur.xn
-    idx[at] = b
-    idx[at + 1] = b + 1
-    idx[at + 2] = b + 2
-    idx[at + 3] = b
-    idx[at + 4] = b + 2
-    idx[at + 5] = b + 3
-    cur.xn = at + 6
+    write_order(mut idx[cur.xn..cur.xn + 6], QUAD_ORDER[0], b)
+    cur.xn += 6
 }
 
 priv fn cuboid(q: [u8; 7], c: Cell, mut vtx: [u32], mut idx: [u32], mut cur: Cursor) {

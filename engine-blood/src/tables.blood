@@ -23,12 +23,12 @@ pub const CLASS: [u8; 65] = [
     1,
 ]
 
-/// Corner order by winding and by which diagonal splits the quad, six per row.
-pub const QUAD_ORDER: [u32; 24] = [
-    0, 1, 2, 0, 2, 3,
-    0, 1, 3, 1, 2, 3,
-    0, 2, 1, 0, 3, 2,
-    0, 3, 1, 1, 3, 2,
+/// Corner order by winding and by which diagonal splits the quad.
+pub const QUAD_ORDER: [[u32; 6]; 4] = [
+    [0, 1, 2, 0, 2, 3],
+    [0, 1, 3, 1, 2, 3],
+    [0, 2, 1, 0, 3, 2],
+    [0, 3, 1, 1, 3, 2],
 ]
 
 /// x low, x high, y low, y high, z low, z high in sixteenths, then the material.
