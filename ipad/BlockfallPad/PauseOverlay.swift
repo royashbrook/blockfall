@@ -24,6 +24,13 @@ final class FittingRow: UIStackView {
     }
 }
 
+/// The system draws a switch less than 44 points high. This one answers a finger that far around.
+final class RoomySwitch: UISwitch {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: min(0, (bounds.width - 44) / 2), dy: min(0, (bounds.height - 44) / 2)).contains(point)
+    }
+}
+
 final class PauseOverlay: UIView {
     var onResume: (() -> Void)?
     var onMode: (() -> Void)?
@@ -76,7 +83,7 @@ final class PauseOverlay: UIView {
         let touchWidth = touchSize.widthAnchor.constraint(equalToConstant: 230)
         touchWidth.priority = .init(600)
         touchWidth.isActive = true
-        touchSize.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        touchSize.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         status.textColor = UIColor.systemYellow
         status.font = .boldSystemFont(ofSize: 15)
@@ -324,7 +331,7 @@ final class GraphicsSettingsViewController: UIViewController {
         apply: @escaping (Bool) -> Void
     ) {
         let label = settingsLabel(title: title, detail: detail)
-        let control = UISwitch()
+        let control = RoomySwitch()
         control.isOn = initial
         control.addAction(UIAction { [weak control] _ in
             guard let toggle = control else { return }
@@ -351,6 +358,7 @@ final class GraphicsSettingsViewController: UIViewController {
         valueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 105).isActive = true
 
         let slider = UISlider()
+        slider.heightAnchor.constraint(equalToConstant: 44).isActive = true
         slider.minimumValue = range.lowerBound
         slider.maximumValue = range.upperBound
         slider.value = value

@@ -73,7 +73,6 @@ final class HUDView: UIView {
     private lazy var hotbarWidth = hotbar.widthAnchor.constraint(equalToConstant: 510)
     private lazy var hotbarHeight = hotbar.heightAnchor.constraint(equalToConstant: 66)
     private lazy var minimapSide = minimap.widthAnchor.constraint(equalToConstant: 150)
-    private lazy var topButtonsWidth = topButtons.widthAnchor.constraint(equalToConstant: 284)
     private lazy var notesWidth = notes.widthAnchor.constraint(equalToConstant: 330)
     private lazy var joystickAtBottom = joystick.bottomAnchor.constraint(
         equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -22)
@@ -273,7 +272,6 @@ final class HUDView: UIView {
         let mapFits = width >= 340 && height >= 420
         minimapSide.constant = map
         minimap.isHidden = !minimapWanted || !mapFits
-        topButtonsWidth.constant = min(284, width - 20)
         notesWidth.constant = min(330, wide ? 330 : width - 24 - (mapFits ? map + 10 : 0))
         notesAtTop.isActive = false
         notesUnderButtons.isActive = false
@@ -392,9 +390,11 @@ final class HUDView: UIView {
         modeButton.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
         mapButton.addTarget(self, action: #selector(mapTapped), for: .touchUpInside)
         topButtons.spacing = 8
-        topButtons.distribution = .fillProportionally
         topButtons.translatesAutoresizingMaskIntoConstraints = false
-        [mapButton, modeButton, inventoryButton, pauseButton].forEach(topButtons.addArrangedSubview)
+        for (button, width) in [(mapButton, 64), (modeButton, 70), (inventoryButton, 72), (pauseButton, 54)] as [(UIButton, CGFloat)] {
+            button.widthAnchor.constraint(equalToConstant: width).isActive = true
+            topButtons.addArrangedSubview(button)
+        }
         addSubview(topButtons)
 
         hotbar.axis = .vertical
@@ -444,7 +444,6 @@ final class HUDView: UIView {
             topButtons.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
             topButtons.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
             topButtons.heightAnchor.constraint(equalToConstant: 44),
-            topButtonsWidth,
 
             minimap.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
             minimap.topAnchor.constraint(equalTo: topButtons.bottomAnchor, constant: 12),
@@ -534,7 +533,7 @@ final class HUDView: UIView {
             close.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -14),
             close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 76),
-            close.heightAnchor.constraint(equalToConstant: 40),
+            close.heightAnchor.constraint(equalToConstant: 44),
             inventoryGrid.leadingAnchor.constraint(equalTo: inventoryPanel.leadingAnchor, constant: 18),
             inventoryGrid.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -18),
             inventoryGrid.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
@@ -588,7 +587,7 @@ final class HUDView: UIView {
             close.centerXAnchor.constraint(equalTo: chestPanel.centerXAnchor),
             close.topAnchor.constraint(equalTo: chestGrid.bottomAnchor, constant: 10),
             close.widthAnchor.constraint(equalToConstant: 100),
-            close.heightAnchor.constraint(equalToConstant: 40),
+            close.heightAnchor.constraint(equalToConstant: 44),
             close.bottomAnchor.constraint(equalTo: chestPanel.bottomAnchor, constant: -16),
         ])
         fitPanel(chestPanel, gridHeight: chestGridHeight)

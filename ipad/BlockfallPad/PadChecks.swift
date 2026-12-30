@@ -243,7 +243,16 @@ enum PadChecks {
             }
             guard let name else { v.subviews.forEach { walk($0, scroll) }; return }
             pieces.append(Piece(name: name, frame: frame, scroll: scroll))
-            if (v is UIButton || v is VirtualJoystick) && min(frame.width, frame.height) < 40 {
+            // 44 points is what a finger needs. A switch is drawn smaller by the system, so for
+            // that one what answers a touch counts.
+            let parts = CGFloat((v as? UISegmentedControl)?.numberOfSegments ?? 1)
+            if v is UISwitch {
+                let middle = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+                for (dx, dy) in [(-21.5, 0), (21.5, 0), (0, -21.5), (0, 21.5)] as [(CGFloat, CGFloat)]
+                where !v.point(inside: CGPoint(x: middle.x + dx, y: middle.y + dy), with: nil) {
+                    found.append("\(name) does not answer a finger \(dx), \(dy) from its middle")
+                }
+            } else if v is UIControl || v is VirtualJoystick, min(frame.width / parts, frame.height) < 44 {
                 found.append("\(name) is too small to tap, \(frame.size)")
             }
             if v is IPadWorldMapView && frame.width < 180 { found.append("the map is too small, \(frame.size)") }
