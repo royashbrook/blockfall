@@ -257,7 +257,11 @@ impl NetSession {
             self.peers.push(peer);
         }
         let mut r = PktReader::new(data);
-        match r.pkt_type() {
+        let kind = r.pkt_type();
+        if !self.in_the_same_world() && kind != Some(PktType::Welcome) {
+            return;
+        }
+        match kind {
             Some(PktType::Hello) => {
                 // Host welcomes the client with the seed (+ mode) so it can gen
                 // the identical world locally.
@@ -280,13 +284,11 @@ impl NetSession {
                     None => return,
                 };
                 self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
+                // Built a moment ago, but at home.
+                self.local_edits.borrow_mut().clear();
             }
             Some(PktType::BlockEdit) => {
-                if self.role == NetRole::Host {
-                    if !self.joined_peers.contains(&peer) {
-                        return;
-                    }
-                } else if !self.joined {
+                if self.role == NetRole::Host && !self.joined_peers.contains(&peer) {
                     return;
                 }
                 let w = match r.get_ivec3() {
@@ -329,9 +331,6 @@ impl NetSession {
             }
             Some(PktType::PlayerState) => {
                 if self.role == NetRole::Host && !self.joined_peers.contains(&peer) {
-                    return;
-                }
-                if self.role == NetRole::Client && !self.joined {
                     return;
                 }
                 let claimed_origin = match r.get_u16() { Some(v) => v, None => return };
@@ -379,6 +378,9 @@ impl NetSession {
         // these synchronously from set_block_internal; here they queue and we
         // drain them each tick (still in edit order).
         self.drain_local_edits(world);
+        if !self.in_the_same_world() {
+            return;
+        }
 
         self.snap_timer += dt;
         if self.snap_timer < 0.05 {
@@ -404,12 +406,21 @@ impl NetSession {
             let mut q = self.local_edits.borrow_mut();
             std::mem::take(&mut *q)
         };
+        if !self.in_the_same_world() {
+            return;
+        }
         for (w, b) in edits {
             self.on_local_edit(w, b);
         }
     }
 
     // ---- internals --------------------------------------------------------
+
+    /// A client is still in their own world until the host answers, and stays there when
+    /// that world cannot be saved. Then nothing goes from one world to the other.
+    fn in_the_same_world(&self) -> bool {
+        self.role == NetRole::Host || self.joined
+    }
 
     fn on_local_edit(&mut self, w: IVec3, b: BlockId) {
         if self.role == NetRole::Host {
@@ -673,12 +684,40 @@ mod tests {
         assert_eq!(session.remote.get(&7).unwrap().appearance, bf_player_appearance::default());
     }
 
+    /// Until the host has let us in, all it hears is that we would like to come. That also
+    /// goes for what was built at home in the very frame its answer arrives.
+    #[test]
+    fn nothing_from_home_is_sent_to_the_host() {
+        let mut world = World::new(None);
+        world.init_world(123);
+        let mut session = NetSession::new(NetRole::Client);
+        session.install_edit_callback(&mut world);
+        let sent = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
+        let captured = sent.clone();
+        session.set_sender(Box::new(move |_, _, data| captured.borrow_mut().push(data.to_vec())));
+        session.on_peer_join(1);
+        world.debug_edit(1, 20, 1, 42);
+        session.update(0.05, &mut world);
+        assert_eq!(*sent.borrow(), [hello_packet()], "before the host answers");
+
+        world.debug_edit(2, 20, 1, 42);
+        session.on_payload(1, NetChannel::ReliableOrdered, &welcome_packet(999), &mut world);
+        assert!(session.joined());
+        session.update(0.0, &mut world);
+        assert_eq!(sent.borrow().len(), 1, "the block from home went along");
+        let there = IVec3 { x: 3, y: 20, z: 1 };
+        world.debug_edit(there.x, there.y, there.z, 42);
+        session.update(0.0, &mut world);
+        assert_eq!(sent.borrow()[1..], [edit_packet(there, 42)], "control: a block built there");
+    }
+
     #[test]
     fn changed_local_appearance_is_sent_on_next_snapshot() {
         let mut world = World::new(None);
         world.init_world(123);
         let mut session = NetSession::new(NetRole::Client);
         session.peers.push(1);
+        session.joined = true;
         let sent = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
         let captured = sent.clone();
         session.set_sender(Box::new(move |_, _, data| captured.borrow_mut().push(data.to_vec())));

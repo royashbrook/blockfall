@@ -103,7 +103,12 @@ struct Pair<'c> {
 }
 
 impl<'c> Pair<'c> {
-    fn join(mut host: World<'c>, mut guest: World<'c>) -> Pair<'c> {
+    fn join(host: World<'c>, guest: World<'c>) -> Pair<'c> {
+        let p = Pair::ask_to_join(host, guest);
+        assert!(p.gs.joined(), "control: guest joined");
+        p
+    }
+    fn ask_to_join(mut host: World<'c>, mut guest: World<'c>) -> Pair<'c> {
         let (hs, ho) = session(NetRole::Host, &mut host);
         let (mut gs, go) = session(NetRole::Client, &mut guest);
         let to_guest: Wire = Default::default();
@@ -113,7 +118,6 @@ impl<'c> Pair<'c> {
         gs.on_peer_join(1);
         let mut p = Pair { host, guest, hs, gs, ho, go, he, ge, hi, gi, to_guest, to_host, now: 0.0 };
         p.pump(30);
-        assert!(p.gs.joined(), "control: guest joined");
         p
     }
     fn pump(&mut self, n: usize) {
@@ -221,6 +225,31 @@ fn a_player_whose_world_cannot_be_saved_does_not_leave_it() {
     assert_eq!((w.world_seed(), w.debug_block_at(x + 2, y, z + 2)), (777, world::BRICK));
     let toast = frames(&mut w, 1).hud.achievement_toast;
     assert!(String::from_utf8_lossy(&toast).contains("could not be saved, so you stayed."));
+}
+
+/// And while they are at home, the two worlds have nothing to do with each other.
+#[test]
+fn a_player_who_could_not_leave_shares_nothing_with_the_host() {
+    let c = registry();
+    let file = std::env::temp_dir().join(format!("bf-stayed-{}", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    let (mut host, mut guest) = (new_world(&c), new_world(&c));
+    host.init_world(SEED);
+    guest.init_world(777);
+    guest.set_save_dir(file.join("world").to_str().unwrap());
+    let (x, _, z) = home(&guest);
+    let mut p = Pair::ask_to_join(host, guest);
+    assert!(!p.gs.joined(), "control: they stayed");
+    p.guest.debug_edit(x + 2, 60, z + 2, world::BRICK);
+    p.host.debug_edit(x + 4, 60, z + 2, world::GLOW);
+    p.pump(60);
+    let _ = std::fs::remove_file(&file);
+    let at = |w: &World| [2, 4].map(|dx| w.debug_block_at(x + dx, 60, z + 2));
+    assert_eq!(at(&p.guest), [world::BRICK, world::AIR], "at home");
+    assert_eq!(at(&p.host), [world::AIR, world::GLOW], "in the host's world");
+    let seen = frames(&mut p.host, 1);
+    let players = unsafe { std::slice::from_raw_parts(seen.entities, seen.entity_count as usize) };
+    assert!(!players.iter().any(|e| e.kind == 100), "the host sees someone who is not there");
 }
 
 /// The same promise through the app's own calls, over a real socket: the world is saved
