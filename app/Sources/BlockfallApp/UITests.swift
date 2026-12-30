@@ -39,6 +39,9 @@ final class UITests: NSObject {
             pauseMenu(device)
             characterEditor(device)
             anotherApp(device)
+            minimapArrow()
+            loadedInTheBackground(device)
+            leftAlone(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -604,5 +607,78 @@ final class UITests: NSObject {
         leave()
         check(app.mapOverlay != nil && app.pauseOverlay == nil, "the map already pauses, it stays as it is")
         app.mapOverlay?.onClose?()
+    }
+
+    /// The minimap has north up, so the arrow points up when the player looks north.
+    private func minimapArrow() {
+        begin("the minimap arrow")
+        for (name, x, z) in [("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0)] as [(String, Float, Float)] {
+            let map = MinimapView(frame: NSRect(x: 0, y: 0, width: 176, height: 176))
+            map.debugPreview(markers: [], playerX: 0, playerZ: 0, facing: atan2(x, z), period: 32768)
+            guard let rep = map.bitmapImageRepForCachingDisplay(in: map.bounds) else { continue }
+            map.cacheDisplay(in: map.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / 176
+            /// How bright it is this far ahead of the middle. Pictures count down, as z does.
+            func bright(_ ahead: CGFloat) -> CGFloat {
+                rep.colorAt(x: Int((88 + CGFloat(x) * ahead) * scale), y: Int((88 + CGFloat(z) * ahead) * scale))?
+                    .usingColorSpace(.sRGB)?.brightnessComponent ?? 0
+            }
+            // White from the middle to near the tip, and a notch behind.
+            check(bright(4) > 0.9 && bright(-6) < 0.6, "looking \(name), the arrow must point \(name): \(bright(4)) ahead, \(bright(-6)) behind")
+        }
+    }
+
+    /// The world is ready while the player is in another app.
+    private func loadedInTheBackground(_ device: MTLDevice) {
+        begin("loading in the background")
+        for away in [true, false] {
+            makeWorlds(["Test"])
+            let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
+            app.appIsActive = { !away }
+            app.hideLoadingOverlay()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))   // it fades out first
+            check(app.loadingOverlay == nil, "the loading screen must go")
+            check((app.pauseOverlay != nil) == away && app.gameView?.worldIsPaused == away,
+                  away ? "it must wait paused" : "it must not pause for a player who is there")
+            app.quitToMenu()
+        }
+    }
+
+    /// With the engine's own count of who is here: a guest counts its host at once, and
+    /// nobody after it has left. Nothing has to answer for that.
+    private func leftAlone(_ device: MTLDevice) {
+        begin("playing together, then alone")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let renderer = app.renderer, let engine = renderer.engine else {
+            check(false, "no game"); return
+        }
+        func join() { check("127.0.0.1".withCString { bf_net_client_connect(engine, $0, 9) } == BF_OK, "could not join") }
+        func leave() { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) }
+        /// A real frame of the game. Only the picture is never shown.
+        func frame() { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        var active = true
+        app.appIsActive = { active }
+
+        join()
+        frame()
+        active = false
+        leave()
+        frame()
+        check(!game.worldIsPaused, "a game with someone in it must go on while the player is away")
+        bf_net_stop(engine)
+        frame()
+        check(game.worldIsPaused && app.pauseOverlay != nil, "nobody is left and the player is away: it must pause")
+
+        // The same with the player there.
+        send(.keyDown, esc, to: app)
+        active = true
+        join()
+        frame()
+        bf_net_stop(engine)
+        frame()
+        check(!game.worldIsPaused, "it must not pause under a player who is there")
+        leave()
+        check(game.worldIsPaused, "alone again, leaving the app must pause")
     }
 }

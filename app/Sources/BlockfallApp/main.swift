@@ -363,6 +363,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.gameView?.requestDialogueEnd()
             }
         }
+        // The last other player has gone while this one is in another app.
+        r.onAloneAgain = { [weak self] in
+            guard let self, !self.appIsActive() else { return }
+            self.pauseWhileAway()
+        }
         // #239: walking ~5 blocks away ends the chat naturally.
         r.onPlayerPos = { [weak self] x, z in self?.dialogue.playerMoved(x: x, z: z) }
         gameView = mtkView
@@ -371,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // #135 fade out and remove the loading overlay, then hand the player control
     // (grab the mouse for camera look). Idempotent — safe if called after teardown.
-    private func hideLoadingOverlay() {
+    func hideLoadingOverlay() {
         guard let ov = loadingOverlay else { return }
         loadingOverlay = nil
         renderer?.onLoadProgress = nil
@@ -397,7 +402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.window.makeFirstResponder(gv)
             }
             // It finished loading while the player was in another app.
-            if !NSApp.isActive { self.pauseWhileAway() }
+            if !self.appIsActive() { self.pauseWhileAway() }
         })
     }
 
@@ -1126,6 +1131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dialogue.close()
         tradeOverlay?.onClose?()
     }
+    var appIsActive: () -> Bool = { NSApp.isActive }
     lazy var withOthers: () -> Bool = { [weak self] in self?.renderer?.othersConnected ?? false }
 
     // Losing focus (Cmd-Tab/Cmd-H) means keyUp/mouseUp won't arrive — clear held

@@ -230,7 +230,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var entityRenderer: EntityRenderer!
     private var particles: ParticleSystem!
     // Engine state
-    private var engine: OpaquePointer?
+    private(set) var engine: OpaquePointer?
     private var lastTime: CFTimeInterval = CACurrentMediaTime()
     // #127 cosmetic animation clock. Drives grass sway, creature/leaf wiggle, pollen,
     // ambient sprites, and precipitation. It accumulates frame dt ONLY when the world is
@@ -1150,6 +1150,14 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Someone else is in this world, as its host or as a guest.
     var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
+    private var hadOthers = false
+    var onAloneAgain: (() -> Void)?
+    /// Each frame: tell the app when the last other player has gone.
+    func noticeWhoIsHere() {
+        let others = othersConnected
+        if hadOthers && !others, let tell = onAloneAgain { DispatchQueue.main.async(execute: tell) }
+        hadOthers = others
+    }
 
     /// Write an explicit checkpoint without tearing down the renderer. iPadOS
     /// calls this before the scene becomes inactive because the process may be
@@ -1207,6 +1215,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // (any peer connected) never pause the shared world, so dt stays real.
         let worldPaused = (gameView?.worldIsPaused ?? false) && !othersConnected
         _ = bf_frame_begin(e, &input, worldPaused ? 0.0 : dt)
+        noticeWhoIsHere()
         // #127 advance the cosmetic animation clock only while NOT paused, so grass sway,
         // creature/leaf wiggle, pollen, ambient sprites, and precipitation all freeze on
         // pause and resume from the same value on unpause (no jump). It tracks the same
