@@ -10,6 +10,7 @@ final class AudioTests {
     func run() -> Bool {
         memory()
         sameSound()
+        otherDevice()
         print(failures == 0 ? "AUDIOTEST OK" : "AUDIOTEST FAIL: \(failures) problem(s)")
         return failures == 0
     }
@@ -59,6 +60,39 @@ final class AudioTests {
             check(worst < 1e-6, "track \(track) sounds different, by up to \(worst)")
             print("audiotest: track \(track), \(mix.count / 2) frames, largest difference \(worst)")
         }
+    }
+
+    /// Headphones come or go while the music plays: the engine stops, says so, and must play on.
+    private func otherDevice() {
+        let audio = GameAudio(offline: true)
+        audio.start()
+        guard let engine = audio.engine else { check(false, "no sound engine"); return }
+        /// The loudest sample while it plays on for a while.
+        func loudness(_ seconds: Double) -> Float {
+            guard let out = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096) else { return 0 }
+            var peak: Float = 0
+            wait(seconds) {
+                if engine.isRunning, (try? engine.renderOffline(4096, to: out)) == .success {
+                    for i in 0..<Int(out.frameLength) { peak = max(peak, abs(out.floatChannelData![0][i])) }
+                }
+                return false
+            }
+            return peak
+        }
+        func change() {
+            engine.stop()   // the system does this, and then tells the app
+            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        }
+        wait(120) { audio.trackBuffers[0] != nil }
+        check(loudness(3) > 0.005, "the music must play before the change")
+        change()
+        check(loudness(3) > 0.005, "the music must play on after the change")
+        check(engine.isRunning, "the engine must run again")
+        audio.stop()
+        change()
+        wait(0.5)
+        check(!engine.isRunning, "sound that was switched off must stay off")
+        print("audiotest: a new sound device")
     }
 
     private func render(_ buffers: [AVAudioPCMBuffer]) -> [Float] {

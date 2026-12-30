@@ -59,6 +59,7 @@ final class GameAudio {
 
     /// Start the engine and begin looping background music + ambience.
     func start() {
+        wanted = true
         // #161: schedule the kick first so even an engine-start failure below keeps
         // retrying; the timer self-invalidates once music launches or is disabled.
         musicKickTimer?.invalidate()
@@ -87,6 +88,7 @@ final class GameAudio {
 
     /// Stop everything.
     func stop() {
+        wanted = false
         musicBankNodes.forEach { $0.stop() }
         sfxPool.forEach        { $0.stop() }
         ambienceWindNode?.stop()
@@ -101,6 +103,41 @@ final class GameAudio {
         musicKickTimer?.invalidate()
         musicKickTimer = nil
         engine?.stop()
+    }
+
+    /// Between start() and stop(): sound should be playing.
+    private var wanted = false
+    private var configurationWatch: NSObjectProtocol?
+    deinit { configurationWatch.map(NotificationCenter.default.removeObserver) }
+
+    /// Headphones came or went, or the speaker changed its rate. The engine has stopped
+    /// itself, so start it again on what is there now and go on with the same track.
+    private func outputChanged() {
+        guard wanted, let engine, !engine.isRunning else { return }
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+        do {
+            try engine.start()
+        } catch {
+            // The new device may need a moment.
+            NSLog("[Blockfall #360] audio engine did not restart: %@", "\(error)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.outputChanged() }
+            return
+        }
+        if musicEnabled {
+            if isReady && musicLaunched && !introActive {
+                crossfadeTimer?.invalidate()
+                crossfadeTimer = nil
+                musicBankNodes.forEach { $0.stop() }
+                musicBankMixers[1 - activeBank].outputVolume = 0
+                musicBankMixers[activeBank].outputVolume = 0
+                playTrackOnBank(currentTrackIndex, bank: activeBank)
+                swellInBank(activeBank, dur: 0.8)
+            } else {
+                introActive = false
+                startMusic()
+            }
+        }
+        if ambienceEnabled { startAmbience() }
     }
 
     // -----------------------------------------------------------------------
@@ -291,7 +328,7 @@ final class GameAudio {
 
     private enum TrackGroup { case day, evening }
     private var currentTrackGroup: TrackGroup = .day
-    private var currentTrackIndex: Int        = 0
+    private(set) var currentTrackIndex: Int   = 0
     private var trackTimer:     Timer?
     private var crossfadeTimer: Timer?   // running crossfade step timer
     // #161: level-triggered launch kick. startMusic no-ops until the async buffers are
@@ -427,6 +464,8 @@ final class GameAudio {
 
         // Store engine reference now so the graph exists; not yet started.
         self.engine = eng
+        configurationWatch = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: eng, queue: .main) { [weak self] _ in self?.outputChanged() }
 
         // Synthesize on a background thread. #1: build the FIRST track first and start
         // music right away, so the player hears music within a second or two. The tracks
