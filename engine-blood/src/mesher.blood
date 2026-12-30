@@ -47,7 +47,8 @@ pub fn mesh(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut 
         cls[i] = c
         seen |= c
     }
-    mesh_cubes(input, cls, mut vtx, mut idx, mut cur)
+    if !mesh_cubes(input, cls, mut vtx, mut idx, mut cur) { return false }
+    seen & SHAPED == 0 || mesh_shapes(input, doors, cls, mut vtx, mut idx, mut cur)
 }
 
 @inline(always)

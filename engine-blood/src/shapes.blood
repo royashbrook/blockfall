@@ -1,0 +1,448 @@
+namespace bfmesh
+
+/// Rows in the door slab: the chunk, the one below, the one above, and a stop row at each end.
+priv const DOOR_ROWS: u64 = 50
+/// Row of the chunk's own y = 0.
+priv const DOOR_Y0: u64 = 17
+priv const Y: u64 = 18
+priv const Z: u64 = 324
+
+/// Where a shaped block sits and how it is lit.
+@derive(Copy)
+pub struct Cell {
+    pub pos: u32
+    /// Sky and block light, already in place for the vertex's third word.
+    pub lit: u32
+}
+
+@overflow(wrap)
+pub fn mesh_shapes(
+    input: MeshInput, doors: [u16], cls: [u8; 5832],
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    for y in 0u64..16 {
+        for x in 0u64..16 {
+            for z in 0u64..16 {
+                let p = ORIGIN + x + y * Y + z * Z
+                if cls[p] & SHAPED != 0 && !shape(input, doors, cls, p, x, y, z, mut vtx, mut idx, mut cur) {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn shape(
+    input: MeshInput, doors: [u16], cls: [u8; 5832], p: u64, x: u64, y: u64, z: u64,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    let l = input.light[p].to_u32()
+    let c = Cell { pos: (x | y << 6 | z << 12).to_u32(), lit: l >> 4 << 16 | (l & 15) << 24 }
+    match input.blocks[p] {
+        53 => pieces(IRON_BARS, 0, 0, c, mut vtx, mut idx, mut cur),
+        57 => {
+            let wx = input.cx * 16 + x.to_i32()
+            let wz = input.cz * 16 + z.to_i32()
+            let mirror = wx.to_u32() * 0x9E37_79B9 ^ wz.to_u32() * 0x85EB_CA6B
+            pieces(RUBBLE, 4, mirror & 3, c, mut vtx, mut idx, mut cur)
+        }
+        51 => {
+            let axis = beam_axis(input, p)
+            pieces(BEAM[axis..axis + 1], 1, 0, c, mut vtx, mut idx, mut cur)
+        }
+        56 => pieces(CHOPPING, 13, 0, c, mut vtx, mut idx, mut cur),
+        58 => pieces(MASON, 12, 0, c, mut vtx, mut idx, mut cur),
+        59 => pieces(BLACKSMITH, 13, 0, c, mut vtx, mut idx, mut cur),
+        60 => pieces(HERBALIST, 14, 0, c, mut vtx, mut idx, mut cur),
+        61 => pieces(BUILDER, 14, 0, c, mut vtx, mut idx, mut cur),
+        62 => pieces(BENCH, 12, 0, c, mut vtx, mut idx, mut cur),
+        63 => pieces(BROOM, 11, 0, c, mut vtx, mut idx, mut cur),
+        31 => {
+            let i = x + 16 * (y + 16 * z)
+            let filled = input.filled[i >> 3] >> (i & 7).to_u8() & 1 != 0
+            barrel(c, filled, mut vtx, mut idx, mut cur)
+        }
+        52 => bed(input, cls, p, x, y, z, c, mut vtx, mut idx, mut cur),
+        33 | 50 => door(doors, x, y, z, c, mut vtx, mut idx, mut cur),
+        12 | 54 => {
+            if cls[p - Y] & OPAQUE == 0 { return true }
+            if !room(vtx, idx, cur, 224, 84) { return false }
+            if input.blocks[p] == 12 {
+                cuboid([0, 16, 0, 6, 0, 16, 12], c, mut vtx, mut idx, mut cur)
+            } else {
+                bowl(c, mut vtx, mut idx, mut cur)
+            }
+            true
+        }
+        32 => torch(c, mut vtx, mut idx, mut cur),
+        _ => true,
+    }
+}
+
+@inline @overflow(wrap)
+priv fn room(vtx: [u32], idx: [u32], cur: Cursor, vn: u64, xn: u64) -> bool {
+    vtx.len() - cur.vn >= vn && idx.len() - cur.xn >= xn
+}
+
+/// A beam points along its longest run of neighbours. A lone one stands upright.
+@overflow(wrap)
+priv fn beam_axis(input: MeshInput, p: u64) -> u64 {
+    let sx = beam_at(input, p - 1) + beam_at(input, p + 1)
+    let sy = beam_at(input, p - Y) + beam_at(input, p + Y)
+    let sz = beam_at(input, p - Z) + beam_at(input, p + Z)
+    if sx > 0 && sx >= sy && sx >= sz {
+        0
+    } else if sz > 0 && sz >= sy {
+        2
+    } else {
+        1
+    }
+}
+
+@inline
+priv fn beam_at(input: MeshInput, i: u64) -> u32 {
+    if input.blocks[i] == 51 { 1 } else { 0 }
+}
+
+/// `whole` is how many pieces must fit before the first is written; 0 checks one at a time.
+@overflow(wrap)
+priv fn pieces(
+    list: [[u8; 7]], whole: u64, mirror: u32, c: Cell,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    if !room(vtx, idx, cur, whole * 96, whole * 36) { return false }
+    for i in 0..list.len() {
+        if !room(vtx, idx, cur, 96, 36) { return false }
+        let q: [u8; 7] = list[i]
+        if mirror & 1 != 0 {
+            let x0 = q[0]
+            q[0] = 16 - q[1]
+            q[1] = 16 - x0
+        }
+        if mirror & 2 != 0 {
+            let z0 = q[4]
+            q[4] = 16 - q[5]
+            q[5] = 16 - z0
+        }
+        cuboid(q, c, mut vtx, mut idx, mut cur)
+    }
+    true
+}
+
+/// One vertex of a shape. `x`, `y`, `z` are sixteenths of a cell and may run past 16.
+@inline(always) @overflow(wrap)
+priv fn vert(c: Cell, x: u32, y: u32, z: u32, nuv: u32, mat: u32, mut vtx: [u32], mut cur: Cursor) {
+    let at = cur.vn
+    let step = x >> 4 | y >> 4 << 6 | z >> 4 << 12
+    let frac = (x & 15) << 18 | (y & 15) << 22 | (z & 15) << 26
+    put(mut vtx[at..at + 4], c.pos + step | frac, nuv | 3 << 3, mat | c.lit)
+    cur.vn = at + 4
+}
+
+@inline(always)
+priv fn uv(u: u32, v: u32) -> u32 { u << 5 | v << 13 }
+
+/// The six indices of a quad whose four vertices are about to be written.
+@inline(always) @overflow(wrap)
+priv fn quad_idx(mut idx: [u32], mut cur: Cursor) {
+    let b = (cur.vn / 4).to_u32()
+    let at = cur.xn
+    idx[at] = b
+    idx[at + 1] = b + 1
+    idx[at + 2] = b + 2
+    idx[at + 3] = b
+    idx[at + 4] = b + 2
+    idx[at + 5] = b + 3
+    cur.xn = at + 6
+}
+
+priv fn cuboid(q: [u8; 7], c: Cell, mut vtx: [u32], mut idx: [u32], mut cur: Cursor) {
+    let x0 = q[0].to_u32()
+    let x1 = q[1].to_u32()
+    let y0 = q[2].to_u32()
+    let y1 = q[3].to_u32()
+    let z0 = q[4].to_u32()
+    let z1 = q[5].to_u32()
+    let mat = q[6].to_u32()
+    side_x(c, x1, y0, y1, z0, z1, 0, mat, mut vtx, mut idx, mut cur)
+    side_x(c, x0, y0, y1, z1, z0, 1, mat, mut vtx, mut idx, mut cur)
+    side_z(c, z1, y0, y1, x1, x0, 4, mat, mut vtx, mut idx, mut cur)
+    side_z(c, z0, y0, y1, x0, x1, 5, mat, mut vtx, mut idx, mut cur)
+    top(c, x0, x1, y1, z0, z1, mat, mut vtx, mut idx, mut cur)
+    bottom(c, x0, x1, y0, z0, z1, mat, mut vtx, mut idx, mut cur)
+}
+
+/// A wall at fixed x, wound from `za` to `zb`.
+priv fn side_x(
+    c: Cell, x: u32, y0: u32, y1: u32, za: u32, zb: u32, n: u32, mat: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) {
+    quad_idx(mut idx, mut cur)
+    vert(c, x, y0, za, n, mat, mut vtx, mut cur)
+    vert(c, x, y1, za, n | uv(0, 1), mat, mut vtx, mut cur)
+    vert(c, x, y1, zb, n | uv(1, 1), mat, mut vtx, mut cur)
+    vert(c, x, y0, zb, n | uv(1, 0), mat, mut vtx, mut cur)
+}
+
+/// A wall at fixed z, wound from `xa` to `xb`.
+priv fn side_z(
+    c: Cell, z: u32, y0: u32, y1: u32, xa: u32, xb: u32, n: u32, mat: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) {
+    quad_idx(mut idx, mut cur)
+    vert(c, xa, y0, z, n, mat, mut vtx, mut cur)
+    vert(c, xa, y1, z, n | uv(0, 1), mat, mut vtx, mut cur)
+    vert(c, xb, y1, z, n | uv(1, 1), mat, mut vtx, mut cur)
+    vert(c, xb, y0, z, n | uv(1, 0), mat, mut vtx, mut cur)
+}
+
+priv fn top(
+    c: Cell, x0: u32, x1: u32, y: u32, z0: u32, z1: u32, mat: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) {
+    quad_idx(mut idx, mut cur)
+    vert(c, x1, y, z0, 2, mat, mut vtx, mut cur)
+    vert(c, x0, y, z0, 2 | uv(1, 0), mat, mut vtx, mut cur)
+    vert(c, x0, y, z1, 2 | uv(1, 1), mat, mut vtx, mut cur)
+    vert(c, x1, y, z1, 2 | uv(0, 1), mat, mut vtx, mut cur)
+}
+
+priv fn bottom(
+    c: Cell, x0: u32, x1: u32, y: u32, z0: u32, z1: u32, mat: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) {
+    quad_idx(mut idx, mut cur)
+    vert(c, x0, y, z0, 3, mat, mut vtx, mut cur)
+    vert(c, x1, y, z0, 3 | uv(1, 0), mat, mut vtx, mut cur)
+    vert(c, x1, y, z1, 3 | uv(1, 1), mat, mut vtx, mut cur)
+    vert(c, x0, y, z1, 3 | uv(0, 1), mat, mut vtx, mut cur)
+}
+
+priv fn torch(c: Cell, mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
+    if !room(vtx, idx, cur, 176, 66) { return false }
+    torch_sides(c, 6, 10, 0, 7, mut vtx, mut idx, mut cur)
+    bottom(c, 6, 10, 0, 6, 10, 32, mut vtx, mut idx, mut cur)
+    torch_sides(c, 5, 11, 7, 11, mut vtx, mut idx, mut cur)
+    bottom(c, 5, 11, 7, 5, 11, 32, mut vtx, mut idx, mut cur)
+    top(c, 5, 11, 11, 5, 11, 32, mut vtx, mut idx, mut cur)
+    true
+}
+
+priv fn torch_sides(
+    c: Cell, lo: u32, hi: u32, y0: u32, y1: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) {
+    side_x(c, hi, y0, y1, lo, hi, 0, 32, mut vtx, mut idx, mut cur)
+    side_x(c, lo, y0, y1, hi, lo, 1, 32, mut vtx, mut idx, mut cur)
+    side_z(c, hi, y0, y1, hi, lo, 4, 32, mut vtx, mut idx, mut cur)
+    side_z(c, lo, y0, y1, lo, hi, 5, 32, mut vtx, mut idx, mut cur)
+}
+
+/// Trodden snow: a raised rim around a sunken floor.
+priv fn bowl(c: Cell, mut vtx: [u32], mut idx: [u32], mut cur: Cursor) {
+    side_x(c, 16, 0, 3, 0, 16, 0, 54, mut vtx, mut idx, mut cur)
+    side_x(c, 0, 0, 3, 16, 0, 1, 54, mut vtx, mut idx, mut cur)
+    side_z(c, 16, 0, 3, 16, 0, 4, 54, mut vtx, mut idx, mut cur)
+    side_z(c, 0, 0, 3, 0, 16, 5, 54, mut vtx, mut idx, mut cur)
+    bottom(c, 0, 16, 0, 0, 16, 54, mut vtx, mut idx, mut cur)
+    top(c, 0, 16, 3, 0, 5, 54, mut vtx, mut idx, mut cur)
+    top(c, 0, 16, 3, 11, 16, 54, mut vtx, mut idx, mut cur)
+    top(c, 0, 5, 3, 5, 11, 54, mut vtx, mut idx, mut cur)
+    top(c, 11, 16, 3, 5, 11, 54, mut vtx, mut idx, mut cur)
+    side_x(c, 5, 1, 3, 5, 11, 0, 54, mut vtx, mut idx, mut cur)
+    side_x(c, 11, 1, 3, 11, 5, 1, 54, mut vtx, mut idx, mut cur)
+    side_z(c, 5, 1, 3, 11, 5, 4, 54, mut vtx, mut idx, mut cur)
+    side_z(c, 11, 1, 3, 5, 11, 5, 54, mut vtx, mut idx, mut cur)
+    top(c, 5, 11, 1, 5, 11, 54, mut vtx, mut idx, mut cur)
+}
+
+/// Two bed cells make one bed, drawn by the lower one. A lone cell draws a short bed.
+@overflow(wrap)
+priv fn bed(
+    input: MeshInput, cls: [u8; 5832], p: u64, x: u64, y: u64, z: u64, c: Cell,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    let along_z = false
+    let len: u8 = 32
+    if input.blocks[p - 1] == 52 { return true }
+    if input.blocks[p + 1] != 52 {
+        if input.blocks[p - Z] == 52 { return true }
+        if input.blocks[p + Z] == 52 { along_z = true } else { len = 16 }
+    }
+    if !room(vtx, idx, cur, 12 * 96, 12 * 36) { return false }
+    let s = if along_z { Z } else { 1 }
+    let low_wall = cls[p - s] & OPAQUE != 0
+    let high = if len == 16 {
+        cls[p + s]
+    } else if (if along_z { z } else { x }) < 15 {
+        cls[p + 2 * s]
+    } else {
+        class_of(input.far_blocks[if along_z { 4 * 4 * 256 + x * 16 + y } else { y * 16 + z }])
+    }
+    let head: [u8; 6] = if low_wall || high & OPAQUE == 0 {
+        [1, 3, 3, 8, 8, len - 3]
+    } else {
+        [len - 3, len - 1, len - 8, len - 3, 3, len - 8]
+    }
+    // Length, then width, then height.
+    let parts: [[u8; 7]; 12] = [
+        [1, len - 1, 1, 3, 3, 6, 4],
+        [1, len - 1, 13, 15, 3, 6, 4],
+        [1, 3, 3, 13, 3, 6, 4],
+        [len - 3, len - 1, 3, 13, 3, 6, 4],
+        [1, 4, 1, 4, 0, 3, 4],
+        [1, 4, 12, 15, 0, 3, 4],
+        [len - 4, len - 1, 1, 4, 0, 3, 4],
+        [len - 4, len - 1, 12, 15, 0, 3, 4],
+        [head[0], head[1], 1, 15, 6, 15, 4],
+        [3, len - 3, 3, 13, 6, 10, 28],
+        [head[2], head[3], 4, 12, 10, 13, 28],
+        [head[4], head[5], 3, 13, 10, 11, 52],
+    ]
+    for i in 0u64..12 {
+        let t: [u8; 7] = parts[i]
+        let q: [u8; 7] = if along_z {
+            [t[2], t[3], t[4], t[5], t[0], t[1], t[6]]
+        } else {
+            [t[0], t[1], t[4], t[5], t[2], t[3], t[6]]
+        }
+        cuboid(q, c, mut vtx, mut idx, mut cur)
+    }
+    true
+}
+
+@inline
+priv fn is_door(b: u16) -> bool { b == 33 || b == 50 }
+
+/// Can this block hold a door frame?
+@inline
+priv fn frame(b: u16) -> u32 {
+    if b == 51 || class_of(b) & OPAQUE != 0 { 1 } else { 0 }
+}
+
+/// A door takes its axis from the walls beside its whole vertical run, and its state from the
+/// bottom cell of that run.
+@overflow(wrap)
+priv fn door(
+    doors: [u16], x: u64, y: u64, z: u64, c: Cell,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    if !room(vtx, idx, cur, 96, 36) { return false }
+    let zs = PAD * DOOR_ROWS
+    let low = x + 1 + PAD * (y + DOOR_Y0) + zs * (z + 1)
+    let high = low
+    while is_door(doors[low - PAD]) { low -= PAD }
+    while is_door(doors[high + PAD]) { high += PAD }
+    let wall_x: u32 = 0
+    let wall_z: u32 = 0
+    let i = low
+    while i <= high {
+        wall_x += frame(doors[i - 1]) + frame(doors[i + 1])
+        wall_z += frame(doors[i - zs]) + frame(doors[i + zs])
+        i += PAD
+    }
+    let rotated = wall_z > wall_x
+    let open = doors[low] == 50
+    if open == rotated {
+        cuboid([0, 16, 0, 16, 0, 3, 33], c, mut vtx, mut idx, mut cur)
+    } else {
+        cuboid([0, 3, 0, 16, 0, 16, 33], c, mut vtx, mut idx, mut cur)
+    }
+    true
+}
+
+priv fn barrel(c: Cell, filled: bool, mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
+    if !room(vtx, idx, cur, 712 * 4, 1044) { return false }
+    for i in 0u64..9 {
+        frustum(c, BARREL[i], mut vtx, mut idx, mut cur)
+    }
+    let crest = Cell { pos: c.pos, lit: if filled { c.lit & 0x00FF_FFFF | 15 << 24 } else { c.lit } }
+    for i in 0u64..9 {
+        let q: [u8; 7] = BARREL_PLATES[i]
+        if q[6] == 7 {
+            q[6] = if filled { 7 } else { 53 }
+            cuboid(q, crest, mut vtx, mut idx, mut cur)
+        } else {
+            cuboid(q, c, mut vtx, mut idx, mut cur)
+        }
+    }
+    true
+}
+
+@inline @overflow(wrap)
+priv fn ring_x(r: u64, i: u64) -> u32 { RINGS[r * 8 + (i & 7)][0].to_u32() }
+
+@inline @overflow(wrap)
+priv fn ring_z(r: u64, i: u64) -> u32 { RINGS[r * 8 + (i & 7)][1].to_u32() }
+
+/// One eight-sided section of the barrel, with caps where the section asks for them.
+@overflow(wrap)
+priv fn frustum(c: Cell, s: [u8; 6], mut vtx: [u32], mut idx: [u32], mut cur: Cursor) {
+    let lower = s[0].to_u64()
+    let upper = s[1].to_u64()
+    let y0 = s[2].to_u32()
+    let y1 = s[3].to_u32()
+    let mat = s[5].to_u32()
+    for i in 0u64..8 {
+        let j = i + 1
+        let dx = (ring_x(lower, i) + ring_x(lower, j) + ring_x(upper, i) + ring_x(upper, j)).to_i32() - 32
+        let dz = (ring_z(lower, i) + ring_z(lower, j) + ring_z(upper, i) + ring_z(upper, j)).to_i32() - 32
+        let n: u32 = if dx.abs() >= dz.abs() {
+            if dx < 0 { 1 } else { 0 }
+        } else if dz < 0 {
+            5
+        } else {
+            4
+        }
+        quad_idx(mut idx, mut cur)
+        vert(c, ring_x(lower, i), y0, ring_z(lower, i), n, mat, mut vtx, mut cur)
+        vert(c, ring_x(upper, i), y1, ring_z(upper, i), n | uv(0, 1), mat, mut vtx, mut cur)
+        vert(c, ring_x(upper, j), y1, ring_z(upper, j), n | uv(1, 1), mat, mut vtx, mut cur)
+        vert(c, ring_x(lower, j), y0, ring_z(lower, j), n | uv(1, 0), mat, mut vtx, mut cur)
+    }
+    let hollow = s[4] & CAP_RING != 0
+    if s[4] & CAP_BOTTOM != 0 {
+        for i in 0u64..8 {
+            cap(c, lower, i, i + 1, y0, 3, hollow, mat, mut vtx, mut idx, mut cur)
+        }
+    }
+    if s[4] & CAP_TOP != 0 {
+        // The top is wound the other way round.
+        for i in 0u64..8 {
+            cap(c, upper, i + 1, i, y1, 2, hollow, mat, mut vtx, mut idx, mut cur)
+        }
+    }
+}
+
+/// One eighth of a cap: a quad around the hole, or a triangle to the middle.
+@overflow(wrap)
+priv fn cap(
+    c: Cell, r: u64, i: u64, j: u64, y: u32, n: u32, hollow: bool, mat: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) {
+    if hollow {
+        quad_idx(mut idx, mut cur)
+        flat_vert(c, r, i, y, n, mat, mut vtx, mut cur)
+        flat_vert(c, r, j, y, n, mat, mut vtx, mut cur)
+        flat_vert(c, INNER, j, y, n, mat, mut vtx, mut cur)
+        flat_vert(c, INNER, i, y, n, mat, mut vtx, mut cur)
+    } else {
+        let b = (cur.vn / 4).to_u32()
+        for k in 0u64..3 {
+            idx[cur.xn + k] = b + k.to_u32()
+        }
+        cur.xn += 3
+        vert(c, 8, y, 8, n | uv(8, 8), mat, mut vtx, mut cur)
+        flat_vert(c, r, i, y, n, mat, mut vtx, mut cur)
+        flat_vert(c, r, j, y, n, mat, mut vtx, mut cur)
+    }
+}
+
+/// A ring point with its own x and z as the texture position.
+priv fn flat_vert(c: Cell, r: u64, i: u64, y: u32, n: u32, mat: u32, mut vtx: [u32], mut cur: Cursor) {
+    let x = ring_x(r, i)
+    let z = ring_z(r, i)
+    vert(c, x, y, z, n | uv(x, z), mat, mut vtx, mut cur)
+}
