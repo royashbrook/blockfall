@@ -1,0 +1,17 @@
+[package]
+name = "twin-size"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "The Rust twin alone, as a C library, to compare its size and build time with Blood's"
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+std = []
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

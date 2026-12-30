@@ -4,6 +4,7 @@
 pub mod blood;
 pub mod cases;
 pub mod flat;
+pub mod layout;
 pub mod rust_flat;
 pub mod tables;
 

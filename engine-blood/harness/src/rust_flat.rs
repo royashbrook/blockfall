@@ -1,7 +1,7 @@
 //! The Rust twin of the Blood mesher: the same algorithm over the same flat input, so timing
 //! the two compares the languages and not the algorithms.
 
-use crate::flat::{MeshInput, DOOR_Y, DOOR_Y0, PAD, PAD_VOL};
+use crate::layout::{MeshInput, DOOR_Y, DOOR_Y0, PAD, PAD_VOL};
 use crate::tables::*;
 
 pub struct Out<'a> {
