@@ -655,12 +655,53 @@ fn wait_for_autosave(w: &mut World) -> std::io::Result<()> {
     if let Some(done) = w.autosave(60.0) {
         return done;
     }
-    loop {
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 30 {
         std::thread::sleep(std::time::Duration::from_millis(1));
         if let Some(done) = w.autosave(0.0) {
             return done;
         }
     }
+    panic!("the autosave did not finish in 30 seconds");
+}
+
+/// A village that grows builds its shops around what the player built there. The chunk is
+/// on the disk already, without them, so the next save has to write it again. On loading
+/// nothing is added to a chunk the player changed.
+#[test]
+fn shops_a_village_grew_beside_a_players_block_are_saved() {
+    let (c, x) = registry();
+    let d = dir("growth");
+    let mut w = new_world(&c, &x);
+    w.init_world(4242);
+    // A plain village: a city has its shops from the start.
+    let (ax, az) = (0..64)
+        .filter_map(|i| worldgen::worldgen_settlement_near(i % 8 * 2000, i / 8 * 2000, 1000, 4242))
+        .find(|&(typ, ..)| !worldgen::worldgen_is_city(typ))
+        .map(|(_, ax, az)| (ax, az))
+        .unwrap();
+    // Where its first shop comes, with a block of the player's in every chunk it reaches.
+    let ground = worldgen::worldgen_surface_height(ax - 4, az + 4, 4242);
+    let blocks = |w: &World| -> Vec<u16> {
+        let corner = |v: i32| v.div_euclid(16) * 16;
+        let (cx, cz) = (corner(ax - 4), corner(az + 4));
+        (0..16 * 16 * 48)
+            .map(|i| w.debug_block_at(cx + i % 16, corner(ground) + i / 256, cz + i / 16 % 16))
+            .collect()
+    };
+    for y in 0..3 {
+        w.debug_edit(ax - 4, ground.div_euclid(16) * 16 + y * 16 + 15, az + 4, world::GLOW);
+    }
+    assert!(w.save(&d));
+    let before = blocks(&w);
+    w.debug_set_village_tier(ax, az, 2);
+    let grown = blocks(&w);
+    assert!(before != grown, "control: the village grew here");
+    assert!(w.save(&d));
+    let back = blocks(&new_world_from(&c, &x, &d));
+    let _ = std::fs::remove_dir_all(&d);
+    let lost = grown.iter().zip(&back).filter(|(a, b)| a != b).count();
+    assert_eq!(lost, 0, "blocks of the shops that were not saved");
 }
 
 /// Autosaves only write what changed. Nothing may fall between two of them: not a block
