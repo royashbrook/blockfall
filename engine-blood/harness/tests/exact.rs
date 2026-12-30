@@ -2,6 +2,7 @@
 
 use bfcore::mesher::GreedyMesher;
 use bfcore::types::ChunkCoord;
+use bfmesh_harness::blood;
 use bfmesh_harness::cases::{self, Case};
 use bfmesh_harness::flat::Flat;
 use bfmesh_harness::rust_flat::{self, Done};
@@ -24,8 +25,9 @@ struct Rig {
 
 type Mesher = fn(&Flat, &mut [u32], &mut [u32]) -> Done;
 
-const MESHERS: [(&str, Mesher); 1] = [
+const MESHERS: [(&str, Mesher); 2] = [
     ("rust twin", |f, v, i| rust_flat::mesh(&f.input, &f.doors, v, i)),
+    ("blood", |f, v, i| blood::mesh(&f.input, &f.doors, v, i)),
 ];
 
 impl Rig {

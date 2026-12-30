@@ -1,12 +1,226 @@
 namespace bfmesh
 
-/// Tiny proof that a Blood staticlib can be called through the C ABI.
-@export("bfm_probe")
-pub fn c_probe(xs: [u16], mut out: [u32]) -> u32 {
-    let t: u32 = 0
-    for i in 0..xs.len() {
-        t += xs[i].to_u32()
+/// Cells per side with one cell of padding around the 16-cell chunk.
+pub const PAD: u64 = 18
+pub const PAD_VOL: u64 = 5832
+/// Padded index of the chunk's own (0, 0, 0).
+pub const ORIGIN: u64 = 343
+
+/// One chunk, flattened by the caller. Padded arrays run x first, then y, then z.
+@repr(C)
+pub struct MeshInput {
+    pub blocks: [u16; 5832]
+    pub light: [u8; 5832]
+    /// Six directions, four layers past the padding, 16x16 cells, indexed by the two tangents.
+    pub far_blocks: [u16; 6144]
+    pub far_light: [u8; 6144]
+    /// One bit per voxel: is the loot barrel there filled?
+    pub filled: [u8; 512]
+    pub cx: i32
+    pub cz: i32
+}
+
+/// Words written to each output buffer so far.
+@derive(Copy)
+pub struct Cursor {
+    pub vn: u64
+    pub xn: u64
+}
+
+/// Meshes one chunk. `out` gets the vertex count, the index count, and 1 when a buffer ran out.
+@export("bfm_mesh")
+pub fn c_mesh(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut out: [u32]) -> u32 {
+    let cur = Cursor { vn: 0, xn: 0 }
+    let ok = mesh(input, doors, mut vtx, mut idx, mut cur)
+    out[0] = (cur.vn / 4).to_u32()
+    out[1] = cur.xn.to_u32()
+    out[2] = if ok { 0 } else { 1 }
+    1
+}
+
+@overflow(wrap)
+pub fn mesh(input: MeshInput, doors: [u16], mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
+    let cls: [u8; 5832] = [0; 5832]
+    let seen: u8 = 0
+    for i in 0..PAD_VOL {
+        let c = class_of(input.blocks[i])
+        cls[i] = c
+        seen |= c
     }
-    out[0] = t
-    t + 1
+    mesh_cubes(input, cls, mut vtx, mut idx, mut cur)
+}
+
+@inline(always)
+pub fn class_of(b: u16) -> u8 {
+    let i = b.to_u64()
+    CLASS[if i < 64 { i } else { 64 }]
+}
+
+priv const AXIS: [u64; 6] = [0, 0, 1, 1, 2, 2]
+priv const TANGENT_U: [u64; 6] = [1, 1, 0, 0, 0, 0]
+priv const TANGENT_V: [u64; 6] = [2, 2, 2, 2, 1, 1]
+/// First row of `QUAD_ORDER` for the face, so that quads wind counter-clockwise from outside.
+priv const WINDING: [u64; 6] = [0, 2, 2, 0, 0, 2]
+priv const STRIDE: [u64; 3] = [1, 18, 324]
+
+@overflow(wrap)
+priv fn mesh_cubes(input: MeshInput, cls: [u8; 5832], mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
+    for f in 0u64..6 {
+        let a = STRIDE[AXIS[f]]
+        let n = if f & 1 == 0 { a } else { 0 - a }
+        let su = STRIDE[TANGENT_U[f]]
+        let sv = STRIDE[TANGENT_V[f]]
+        for d in 0u64..16 {
+            let mask: [u32; 256] = [0; 256]
+            let any: u32 = 0
+            for u in 0u64..16 {
+                for v in 0u64..16 {
+                    let p = ORIGIN + d * a + u * su + v * sv
+                    let c = cls[p]
+                    if c & CUBE == 0 { continue }
+                    let q = p + n
+                    let nb = cls[q]
+                    let emit = if c & OPAQUE != 0 {
+                        nb & OPAQUE == 0
+                    } else if c & WET != 0 {
+                        f == 2 && nb & AIR != 0
+                    } else {
+                        nb & OPEN != 0
+                    }
+                    if !emit { continue }
+                    let light = if nb & LEAF == 0 {
+                        input.light[q]
+                    } else {
+                        light_past_leaves(input, cls, f, p, n, d, u * 16 + v)
+                    }
+                    let mat = if c & WET != 0 { 9 } else { input.blocks[p].to_u32() }
+                    let key = mat | light.to_u32() << 16 | face_ao(cls, q, su, sv) << 24
+                    mask[u * 16 + v] = key
+                    any |= key
+                }
+            }
+            if any != 0 && !merge(mut mask, f, d, mut vtx, mut idx, mut cur) { return false }
+        }
+    }
+    true
+}
+
+/// Leaves store no light, so a face behind foliage takes the light of the first cell past it.
+@cold @overflow(wrap)
+priv fn light_past_leaves(input: MeshInput, cls: [u8; 5832], f: u64, p: u64, n: u64, d: u64, uv: u64) -> u8 {
+    let depth = if f & 1 == 0 { d } else { 15 - d }
+    let light: u8 = 0
+    for step in 2u64..6 {
+        let reach = depth + step
+        let c: u8 = 0
+        if reach <= 16 {
+            let q = p + n * step
+            light = input.light[q]
+            c = cls[q]
+        } else {
+            let i = (f * 4 + reach - 17) * 256 + uv
+            light = input.far_light[i]
+            c = class_of(input.far_blocks[i])
+        }
+        if c & LEAF == 0 { return light }
+    }
+    light
+}
+
+@inline(always)
+priv fn solid(cls: [u8; 5832], i: u64) -> u32 { (cls[i] & OPAQUE).to_u32() }
+
+@inline(always) @overflow(wrap)
+priv fn corner(s1: u32, s2: u32, c: u32) -> u32 {
+    if s1 & s2 != 0 { 0 } else { 3 - s1 - s2 - c }
+}
+
+/// The four corner AO values, two bits each: -u-v, +u-v, +u+v, -u+v.
+@inline(always) @overflow(wrap)
+priv fn face_ao(cls: [u8; 5832], q: u64, su: u64, sv: u64) -> u32 {
+    let ul = solid(cls, q - su)
+    let uh = solid(cls, q + su)
+    let vl = solid(cls, q - sv)
+    let vh = solid(cls, q + sv)
+    let a0 = corner(ul, vl, solid(cls, q - su - sv))
+    let a1 = corner(uh, vl, solid(cls, q + su - sv))
+    let a2 = corner(uh, vh, solid(cls, q + su + sv))
+    let a3 = corner(ul, vh, solid(cls, q - su + sv))
+    a0 | a1 << 2 | a2 << 4 | a3 << 6
+}
+
+/// Greedy merge: widest run in u, then as many equal rows in v. Used cells are zeroed.
+@overflow(wrap)
+priv fn merge(mut mask: [u32; 256], f: u64, d: u64, mut vtx: [u32], mut idx: [u32], mut cur: Cursor) -> bool {
+    for u in 0u64..16 {
+        for v in 0u64..16 {
+            let key = mask[u * 16 + v]
+            if key == 0 { continue }
+            let w: u64 = 1
+            while u + w < 16 && mask[(u + w) * 16 + v] == key { w += 1 }
+            let h: u64 = 1
+            while v + h < 16 && row_matches(mask, (u * 16) + v + h, w, key) { h += 1 }
+            for k in 0..w {
+                for j in 0..h {
+                    mask[(u + k) * 16 + v + j] = 0
+                }
+            }
+            if !quad(f, d, u, v, w, h, key, mut vtx, mut idx, mut cur) { return false }
+        }
+    }
+    true
+}
+
+@inline(always) @overflow(wrap)
+priv fn row_matches(mask: [u32; 256], at: u64, w: u64, key: u32) -> bool {
+    for k in 0..w {
+        if mask[at + k * 16] != key { return false }
+    }
+    true
+}
+
+@inline @overflow(wrap)
+priv fn quad(
+    f: u64, d: u64, u: u64, v: u64, w: u64, h: u64, key: u32,
+    mut vtx: [u32], mut idx: [u32], mut cur: Cursor,
+) -> bool {
+    let vn = cur.vn
+    let xn = cur.xn
+    if vtx.len() - vn < 16 || idx.len() - xn < 6 { return false }
+    let ua = 6 * TANGENT_U[f].to_u32()
+    let va = 6 * TANGENT_V[f].to_u32()
+    let plane = (d + 1 - (f & 1)).to_u32() << 6 * AXIS[f].to_u32()
+    let p0 = plane | u.to_u32() << ua | v.to_u32() << va
+    let pw = w.to_u32() << ua
+    let ph = h.to_u32() << va
+    let tw = w.to_u32() << 5
+    let th = h.to_u32() << 13
+    let ao0 = key >> 24 & 3
+    let ao1 = key >> 26 & 3
+    let ao2 = key >> 28 & 3
+    let ao3 = key >> 30
+    let n = f.to_u32()
+    let mat = key & 0xFFFF | (key >> 20 & 15) << 16 | (key >> 16 & 15) << 24
+    put(mut vtx[vn..vn + 4], p0, n | ao0 << 3, mat)
+    put(mut vtx[vn + 4..vn + 8], p0 + pw, n | ao1 << 3 | tw, mat)
+    put(mut vtx[vn + 8..vn + 12], p0 + pw + ph, n | ao2 << 3 | tw | th, mat)
+    put(mut vtx[vn + 12..vn + 16], p0 + ph, n | ao3 << 3 | th, mat)
+    let flip: u64 = if ao0 + ao2 != ao1 + ao3 { 6 } else { 0 }
+    let order = WINDING[f] * 6 + flip
+    let base = (vn / 4).to_u32()
+    for i in 0u64..6 {
+        idx[xn + i] = base + QUAD_ORDER[order + i]
+    }
+    cur.vn = vn + 16
+    cur.xn = xn + 6
+    true
+}
+
+/// One 16-byte vertex: packed position, normal with AO and texture, material with light, spare.
+@inline(always) @overflow(wrap)
+priv fn put(mut out: [u32], pos: u32, nuv: u32, mat: u32) {
+    out[0] = pos
+    out[1] = nuv
+    out[2] = mat
+    out[3] = 0
 }
