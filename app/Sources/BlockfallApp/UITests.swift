@@ -38,6 +38,7 @@ final class UITests {
             anotherApp(device)
             aDamagedWorld(device)
             leavingWithoutASave(device)
+            openTwice(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -418,6 +419,26 @@ final class UITests {
         press("Save")
         check(app.charEditorOverlay == nil && app.pauseOverlay != nil, "Save must go back to the pause menu")
         check(CharacterAppearance.load() != before, "Save must keep the new look")
+    }
+
+    private func openTwice(_ device: MTLDevice) {
+        begin("one world in two copies of the game")
+        let first = newGame(device), world = MenuController.worldsRoot.appendingPathComponent("Test")
+        let second = AppDelegate()
+        second.window = first.window
+        second.device = device
+        for fresh in [false, true] {
+            var said: [(title: String, text: String)] = []
+            second.tell = { said.append(($0, $1)) }
+            second.startGame(saveDir: world.path, fresh: fresh)
+            check(second.renderer == nil, "the second one must stay out")
+            check(said.count == 1 && said[0].title == Renderer.loadFailureTitle && said[0].text.contains("already open"),
+                  "it must say the world is open already, it said \(said)")
+        }
+        first.quitToMenu()
+        second.startGame(saveDir: world.path)
+        check(second.renderer != nil, "it must open when the first one is gone")
+        second.quitToMenu()
     }
 
     private func leavingWithoutASave(_ device: MTLDevice) {

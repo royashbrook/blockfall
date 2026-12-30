@@ -73,6 +73,7 @@ typedef enum bf_result {
     BF_ERR_OUT_OF_MEMORY     = 6,
     BF_ERR_NET               = 7,
     BF_ERR_NOT_READY         = 8,   /* called before world loaded           */
+    BF_ERR_BUSY              = 9,   /* another copy of the game has it open */
     BF_ERR_INTERNAL          = 99
 } bf_result;
 
@@ -113,7 +114,9 @@ BF_API void        bf_engine_destroy(bf_engine e);
 BF_API const char* bf_last_error(bf_engine e);
 BF_API const char* bf_last_error_global(void); /* for create() failures      */
 
-/* World lifecycle. [MAIN]. */
+/* World lifecycle. [MAIN]. From the first load or save an engine holds its save folder
+ * until it is destroyed or its process ends. In a folder that another one holds, load and
+ * save return BF_ERR_BUSY and nothing is written there.                      */
 BF_API bf_result   bf_world_new (bf_engine e, uint64_t seed);
 /* From cfg.save_dir; an empty folder starts a new world. A damaged file does not stop
  * this: what can be read is loaded, and bf_world_lost says what is missing. On failure

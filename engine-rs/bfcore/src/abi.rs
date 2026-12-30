@@ -106,6 +106,7 @@ pub enum bf_result {
     BF_ERR_OUT_OF_MEMORY = 6,
     BF_ERR_NET = 7,
     BF_ERR_NOT_READY = 8,
+    BF_ERR_BUSY = 9,
     BF_ERR_INTERNAL = 99,
 }
 

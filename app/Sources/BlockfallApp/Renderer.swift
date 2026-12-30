@@ -1076,8 +1076,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         // an existing world loads its save.
         if freshWorld {
             _ = bf_world_new(e, worldSeed)
-            saveWorld()                   // write an initial save so the world persists immediately
-        } else if bf_world_load(e) != BF_OK {
+        }
+        // A new world gets an initial save, so it persists immediately.
+        let result = freshWorld ? bf_world_save(e) : bf_world_load(e)
+        if result == BF_ERR_BUSY {
+            loadFailure = "It is already open in another Blockfall. Close that one first, then try again."
+        } else if !freshWorld, result != BF_OK {
             loadFailure = "Its save could not be read (\(String(cString: bf_last_error(e)))). "
                 + "Nothing was changed, so what is in the folder is still there. "
                 + "Ask a grown-up to help."

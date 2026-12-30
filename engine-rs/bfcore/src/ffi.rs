@@ -92,6 +92,7 @@ struct Engine {
     /// (see module docs). Dropped FIRST via the explicit Drop impl below.
     world: ManuallyDrop<World<'static>>,
     world_ready: bool,
+    folder: Option<std::fs::File>, // our lock on the save folder, see open_elsewhere
     lost: std::ffi::CString, // see bf_world_lost
     clock: f64,
 
@@ -217,6 +218,7 @@ pub unsafe extern "C" fn bf_engine_create(
         worldgen,
         world: ManuallyDrop::new(world),
         world_ready: false,
+        folder: None,
         lost: Default::default(),
         clock: 0.0,
         evt_fn: None,
@@ -326,9 +328,34 @@ pub unsafe extern "C" fn bf_world_new(e: bf_engine, seed: u64) -> bf_result {
 fn world_is_ready(e: &mut Engine) {
     let dir = cstr_or(e.cfg.save_dir, "");
     if !dir.is_empty() {
-        e.world.set_save_dir(&dir);
+        let _ = std::fs::create_dir_all(&dir); // if this fails, saving says so
+        if !open_elsewhere(e) {
+            e.world.set_save_dir(&dir);
+        }
     }
     e.world_ready = true;
+}
+
+/// Is the save folder in use by another copy of the game? Two of them saving there would
+/// mix two worlds into one. If it is free, it is ours from here on. The system drops the
+/// lock when the process ends, however it ends, so a crash never keeps a world shut.
+fn open_elsewhere(e: &mut Engine) -> bool {
+    if e.folder.is_some() {
+        return false;
+    }
+    let Ok(folder) = std::fs::File::open(cstr_or(e.cfg.save_dir, "")) else {
+        return false; // not there yet
+    };
+    match folder.try_lock() {
+        Ok(()) => e.folder = Some(folder),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            set_err("another copy of the game has this world open");
+            return true;
+        }
+        // Some network disks know no locks. Playing there without one beats not playing.
+        Err(std::fs::TryLockError::Error(_)) => {}
+    }
+    false
 }
 
 #[no_mangle]
@@ -345,6 +372,9 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
         .set_render_distance(e.cfg.render_distance_chunks as i32);
     // Until this works there is no world, so nothing can be saved over the files.
     e.world_ready = false;
+    if open_elsewhere(e) {
+        return bf_result::BF_ERR_BUSY;
+    }
     match e.world.try_load(&dir) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
@@ -386,6 +416,10 @@ pub unsafe extern "C" fn bf_world_save(e: bf_engine) -> bf_result {
     if !e.world_ready {
         set_err("no world is loaded");
         return bf_result::BF_ERR_NOT_READY;
+    }
+    if open_elsewhere(e) {
+        tell_save_done(e, false);
+        return bf_result::BF_ERR_BUSY;
     }
     let saved = e.world.try_save(&cstr_or(e.cfg.save_dir, ""));
     let ok = saved.is_ok();

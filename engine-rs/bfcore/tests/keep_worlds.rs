@@ -540,6 +540,71 @@ fn a_game_killed_while_saving_leaves_a_whole_world() {
     println!("{journals} of 12 kills landed between two files of a save");
 }
 
+/// Two copies of the game on one world would mix their saves. The second one is told so and
+/// writes nothing. When the first is gone, even killed, the world opens again.
+#[test]
+fn a_world_that_is_open_in_another_copy_of_the_game_does_not_open_twice() {
+    if let Ok(d) = std::env::var("BF_KEEP_OPEN") {
+        let (e, _k) = engine(&d);
+        assert_eq!(unsafe { bf_world_load(e) }, bf_result::BF_OK);
+        println!("open");
+        std::thread::sleep(std::time::Duration::from_secs(120)); // the test kills it before
+        return;
+    }
+    let d = dir("twice");
+    let play = |e, seconds: i32| unsafe {
+        for _ in 0..seconds * 10 {
+            bf_frame_begin(e, &idle(), 0.1);
+        }
+    };
+    unsafe {
+        let (e, _k) = engine(&d);
+        assert_eq!(bf_world_new(e, 777), bf_result::BF_OK);
+        assert_eq!(bf_world_save(e), bf_result::BF_OK);
+        let (second, _k) = engine(&d);
+        assert_eq!(bf_world_load(second), bf_result::BF_ERR_BUSY, "twice in one process");
+        bf_engine_destroy(second);
+        bf_engine_destroy(e);
+    }
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_world_that_is_open_in_another_copy_of_the_game_does_not_open_twice", "--nocapture"])
+        .env("BF_KEEP_OPEN", &d)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = std::io::BufReader::new(other.stdout.take().unwrap());
+    let is_open = std::io::BufRead::lines(out).any(|line| line.unwrap().contains("open"));
+    let before = folder(&d);
+    let (load, why, save, new, save_new, after_kill);
+    unsafe {
+        let (e, _k) = engine(&d);
+        load = bf_world_load(e);
+        why = std::ffi::CStr::from_ptr(bf_last_error(e)).to_str().unwrap().to_string();
+        save = bf_world_save(e);
+        play(e, 61);
+        // A new world in the same folder is no way around it either.
+        new = bf_world_new(e, 5);
+        save_new = bf_world_save(e);
+        play(e, 61);
+        bf_engine_destroy(e);
+    }
+    let after = folder(&d);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    unsafe {
+        let (e, _k) = engine(&d);
+        after_kill = (bf_world_load(e), bf_world_save(e));
+        bf_engine_destroy(e);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(is_open, "control: the other copy has it open");
+    assert_eq!((load, save), (bf_result::BF_ERR_BUSY, bf_result::BF_ERR_NOT_READY));
+    assert!(why.contains("another copy"), "{why}");
+    assert_eq!((new, save_new), (bf_result::BF_OK, bf_result::BF_ERR_BUSY));
+    assert!(before == after, "the second copy wrote in the folder");
+    assert_eq!(after_kill, (bf_result::BF_OK, bf_result::BF_OK), "after the first was killed");
+}
+
 /// Nobody quits, nobody saves: after a minute of play the world is on the disk.
 #[test]
 fn a_minute_of_play_is_saved_without_quitting() {
