@@ -7,6 +7,7 @@
 // ============================================================================
 import AppKit
 import CBlockcore
+import Metal
 
 final class UITests {
     private var failures = 0
@@ -26,6 +27,13 @@ final class UITests {
         NSApplication.shared.setActivationPolicy(.prohibited)
 
         deletingAWorld()
+        theWorldList()
+        if let device = MTLCreateSystemDefaultDevice() {
+            GameView.movesCursor = false
+            playingAWorld(device)
+        } else {
+            print("SKIP: the checks that play a world (no Metal device)")
+        }
 
         print(failures == 0 ? "UITEST OK" : "UITEST FAIL: \(failures) problem(s)")
         return failures == 0
@@ -51,6 +59,7 @@ final class UITests {
     private func shot(_ v: NSView, _ size: NSSize, _ name: String) {
         v.frame = NSRect(origin: .zero, size: size)
         v.layoutSubtreeIfNeeded()
+        check(v.frame.size == size, "\(name) can't get as small as \(size), it became \(v.frame.size)")
         guard let shots, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
         v.cacheDisplay(in: v.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?
@@ -108,5 +117,86 @@ final class UITests {
         check(FileManager.default.fileExists(atPath: bin.appendingPathComponent("world.meta").path),
               "the world must be in the Trash, whole")
         check(button("🗑", in: menu.rootView) == nil, "and it must leave the list")
+    }
+
+    private func theWorldList() {
+        begin("the world list")
+        makeWorlds((1...12).map { "World \($0)" })
+        let menu = MenuController()
+        for (w, h) in [(560, 440), (900, 600), (1280, 800)] {
+            shot(menu.rootView, NSSize(width: w, height: h), "menu-\(w)x\(h)")
+            guard let scroll = all(NSScrollView.self, in: menu.rootView).first,
+                  let first = button("🗑", in: scroll)?.superview else { check(false, "no list"); return }
+            let row = first.convert(first.bounds, to: scroll), view = scroll.bounds
+            check(view.insetBy(dx: -1, dy: -1).contains(row), "the first world is not in view at \(w)x\(h)")
+            check(names(in: menu).first == "World 1", "the world played last must come first")
+            check(row.width > view.width - 30, "a row must be as wide as the list at \(w)x\(h)")
+        }
+
+        for (w, h) in [(560, 440), (1280, 800)] {
+            button("❓ How to Play", in: menu.rootView)?.performClick(nil)
+            shot(menu.rootView, NSSize(width: w, height: h), "howto-\(w)x\(h)")
+            if let got = button("Got it! Let's play! 🚀", in: menu.rootView) {
+                let r = got.convert(got.bounds, to: menu.rootView)
+                check(menu.rootView.bounds.contains(r), "How to Play must fit at \(w)x\(h)")
+            }
+            button("Got it! Let's play! 🚀", in: menu.rootView)?.performClick(nil)
+            button("+ New World", in: menu.rootView)?.performClick(nil)
+            shot(menu.rootView, NSSize(width: w, height: h), "newworld-\(w)x\(h)")
+            button("← Back", in: menu.rootView)?.performClick(nil)
+        }
+
+        // Names a folder can't have, typed into the real form.
+        makeWorlds(["Old"])
+        let root = MenuController.worldsRoot
+        for typed in ["Cats/Dogs", "../../Outside", "..", ".hidden", "a:b", "/", "", "Old"] {
+            var made: String?
+            menu.onPlayWorld = { dir, _, _, _ in made = dir }
+            all(NSTextField.self, in: menu.rootView).first { $0.placeholderString == "My World" }?.stringValue = typed
+            button("🌱 Create & Play!", in: menu.rootView)?.performClick(nil)
+            guard let made else { check(false, "no world was made for \"\(typed)\""); continue }
+            let dir = URL(fileURLWithPath: made).standardizedFileURL
+            check(dir.deletingLastPathComponent().path == root.standardizedFileURL.path,
+                  "\"\(typed)\" must stay in the worlds folder, it went to \(dir.path)")
+            try? Data("save".utf8).write(to: dir.appendingPathComponent("world.meta"))
+            menu.refresh()
+            check(names(in: menu).contains(dir.lastPathComponent), "\"\(typed)\" must be in the list")
+        }
+        check(names(in: menu).count == 9, "every name must give its own world")
+
+        // A world 0.1.0 made from a name with a slash sits one folder too deep.
+        makeWorlds(["Plain", "Cats/Dogs"])
+        menu.refresh()
+        check(names(in: menu).sorted() == ["Cats/Dogs", "Plain"], "a world lost to a slash must be found again")
+    }
+
+    private func names(in menu: MenuController) -> [String] {
+        all(NSButton.self, in: menu.rootView).filter { $0.title == "🗑" }.compactMap { del in
+            del.superview.flatMap { all(NSTextField.self, in: $0).first { !$0.stringValue.hasPrefix("Last played") }?.stringValue }
+        }
+    }
+
+    // ---- in the game -------------------------------------------------------
+
+    /// The whole app on a new world, in a window that is never shown.
+    private func startGame(saveDir: String, device: MTLDevice) -> AppDelegate {
+        let app = AppDelegate()
+        app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        app.window.isReleasedWhenClosed = false
+        app.device = device
+        app.startGame(saveDir: saveDir, fresh: true, seed: 24)
+        return app
+    }
+
+    private func playingAWorld(_ device: MTLDevice) {
+        begin("playing a world")
+        makeWorlds(["Newer", "Older"])
+        let older = MenuController.worldsRoot.appendingPathComponent("Older")
+        let app = startGame(saveDir: older.path, device: device)
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -864_000)],
+                                               ofItemAtPath: older.path)
+        app.quitToMenu()
+        check(names(in: app.menu) == ["Older", "Newer"], "a world that was just played must come first")
     }
 }

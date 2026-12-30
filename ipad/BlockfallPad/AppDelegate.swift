@@ -364,6 +364,7 @@ final class WorldMenuViewController: UIViewController {
         let safe = requested
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
+            .drop { $0 == "." || $0.isWhitespace }   // a dot in front would hide the folder
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let baseName = safe.isEmpty ? nextWorldName() : String(safe.prefix(48))
         let root = try worldsDirectory()

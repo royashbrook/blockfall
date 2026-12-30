@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func startGame(saveDir: String, fresh: Bool = false, seed: UInt64 = 0) {
+    func startGame(saveDir: String, fresh: Bool = false, seed: UInt64 = 0) {
         // Guard against a second start before the first finishes wiring up (e.g. a
         // fast double-click on "Start Adventure!") — that would spin up a second
         // engine and leak the first renderer mid-frame.
@@ -1021,7 +1021,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(s.doubleValue, forKey: "gfxBloomStr")
         renderer?.gfxBloomStr = Float(s.doubleValue)
     }
-    @objc private func quitToMenu() {
+    @objc func quitToMenu() {
         stopUncappedDrawPump()
         pauseOverlay?.removeFromSuperview(); pauseOverlay = nil
         mapOverlay?.removeFromSuperview(); mapOverlay = nil   // #182

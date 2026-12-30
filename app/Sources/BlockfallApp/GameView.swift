@@ -255,19 +255,22 @@ final class GameView: MTKView {
     override func mouseDragged(with e: NSEvent) { if captured { lookDX += Float(e.deltaX); lookDY += Float(e.deltaY) } }
     override func rightMouseDragged(with e: NSEvent) { if captured { lookDX += Float(e.deltaX); lookDY += Float(e.deltaY) } }
 
+    static var movesCursor = true   // off in the headless checks: this is the real mouse
     private var cursorHidden = false   // keep hide/unhide balanced so the cursor never gets stuck
     private func capturePointer() {
         captured = true
+        window?.makeFirstResponder(self)
+        guard GameView.movesCursor else { return }
         CGAssociateMouseAndMouseCursorPosition(0)
         if !cursorHidden { NSCursor.hide(); cursorHidden = true }
         window?.acceptsMouseMovedEvents = true
-        window?.makeFirstResponder(self)
     }
     private func releasePointer() {
         // Releasing the pointer mid-mine (inventory open / pause) would otherwise
         // never deliver mouseUp's MINE_STOP and the engine mines forever.
         queue(BF_ACT_MINE_STOP)
         captured = false
+        guard GameView.movesCursor else { return }
         CGAssociateMouseAndMouseCursorPosition(1)
         if cursorHidden { NSCursor.unhide(); cursorHidden = false }
         // Warp the cursor to the window centre so it's visible and on the overlay.
