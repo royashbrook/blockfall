@@ -733,7 +733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // #203: trade panel over the game, pointer released like dialogue/chest.
-    private func openTrade(npcId: Int32) {
+    func openTrade(npcId: Int32) {
         guard tradeOverlay == nil, let container = gameContainer else { return }
         gameView?.releaseMouse()
         let tv = TradeView(frame: container.bounds, npcId: npcId, renderer: renderer)

@@ -42,15 +42,28 @@ final class GameView: MTKView {
 
     private var gamePaused = false
     func releaseMouse() { releasePointer() }
-    func grabMouse() { capturePointer() }
-    // Clear all held input. Called when the app loses focus (Cmd-Tab / Cmd-H):
-    // keyUp/mouseUp never arrive for the other app, so without this a held key
-    // would walk you forever and a held mine would never stop.
+    // Back to play from a panel: nothing that was pressed before it counts as held.
+    func grabMouse() { clearInput(); capturePointer() }
+    // Clear all held input. A key let go while another view, window or app has the
+    // keyboard sends its keyUp there, and without this it would walk you forever and a
+    // held mine would never stop. So this runs whenever the keyboard goes elsewhere (the
+    // map, the trade panel, the Guide, another app) and when a panel opens or closes.
     func clearInput() {
         pressed.removeAll(); shiftDown = false; ctrlDown = false; lookDX = 0; lookDY = 0
         queue(BF_ACT_MINE_STOP)
     }
-    func setPaused(_ b: Bool) { gamePaused = b; if b { releasePointer() } }
+    func setPaused(_ b: Bool) { gamePaused = b; if b { releasePointer() } else { clearInput() } }
+
+    override func resignFirstResponder() -> Bool { clearInput(); return super.resignFirstResponder() }
+    private var keyWindowWatch: NSObjectProtocol?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let old = keyWindowWatch { NotificationCenter.default.removeObserver(old) }
+        keyWindowWatch = window.map {
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                   object: $0, queue: nil) { [weak self] _ in self?.clearInput() }
+        }
+    }
     var worldIsPaused: Bool { gamePaused }   // #77: renderer freezes the sim while paused (single-player)
 
     // Accumulated mouse look since the last frame (consumed by Renderer).
@@ -209,7 +222,7 @@ final class GameView: MTKView {
     private func toggleInventory() {
         invOpen.toggle()
         queue(invOpen ? BF_ACT_INV_OPEN : BF_ACT_INV_CLOSE)
-        if invOpen { releasePointer() } else { capturePointer() }
+        if invOpen { releasePointer() } else { grabMouse() }
     }
 
     // #109 chest panel: the Renderer drives this when the engine's open-chest state
@@ -225,7 +238,7 @@ final class GameView: MTKView {
         if open {
             releasePointer()
         } else if !invOpen && !questLogOpen {
-            capturePointer()
+            grabMouse()
         }
     }
 
@@ -236,12 +249,14 @@ final class GameView: MTKView {
     private func toggleQuestLog() {
         questLogOpen.toggle()
         onToggleQuestLog?()
-        if questLogOpen { releasePointer() } else if !invOpen { capturePointer() }
+        if questLogOpen { releasePointer() } else if !invOpen { grabMouse() }
     }
     override func keyUp(with e: NSEvent) { pressed.remove(e.keyCode) }
     override func flagsChanged(with e: NSEvent) {
         shiftDown = e.modifierFlags.contains(.shift)
         ctrlDown  = e.modifierFlags.contains(.control)
+        // macOS sends no keyUp for a key let go while Command is down.
+        if e.modifierFlags.contains(.command) { pressed.removeAll() }
     }
 
     // ---- mouse -------------------------------------------------------------
@@ -266,9 +281,7 @@ final class GameView: MTKView {
         window?.acceptsMouseMovedEvents = true
     }
     private func releasePointer() {
-        // Releasing the pointer mid-mine (inventory open / pause) would otherwise
-        // never deliver mouseUp's MINE_STOP and the engine mines forever.
-        queue(BF_ACT_MINE_STOP)
+        clearInput()   // a panel is opening: walking and mining stop here
         captured = false
         guard GameView.movesCursor else { return }
         CGAssociateMouseAndMouseCursorPosition(1)

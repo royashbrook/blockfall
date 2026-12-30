@@ -31,6 +31,7 @@ final class UITests {
         if let device = MTLCreateSystemDefaultDevice() {
             GameView.movesCursor = false
             playingAWorld(device)
+            heldKeys(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -198,5 +199,72 @@ final class UITests {
                                                ofItemAtPath: older.path)
         app.quitToMenu()
         check(names(in: app.menu) == ["Older", "Newer"], "a world that was just played must come first")
+    }
+
+    /// A key or modifier event, sent to whatever has the keyboard in the app's window.
+    private func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
+                      again: Bool = false, to app: AppDelegate) {
+        guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                                       windowNumber: app.window.windowNumber, context: nil, characters: "",
+                                       charactersIgnoringModifiers: "", isARepeat: again, keyCode: code),
+              let target = app.window.firstResponder else { check(false, "no event or nobody to send it to"); return }
+        switch type {
+        case .keyDown: target.keyDown(with: e)
+        case .keyUp: target.keyUp(with: e)
+        default: target.flagsChanged(with: e)
+        }
+    }
+
+    private let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
+
+    /// A game that is past its loading screen.
+    private func newGame(_ device: MTLDevice) -> AppDelegate {
+        makeWorlds(["Test"])
+        let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
+        app.loadingOverlay?.removeFromSuperview()
+        app.loadingOverlay = nil
+        return app
+    }
+
+    private func heldKeys(_ device: MTLDevice) {
+        begin("held keys")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView else { check(false, "no game"); return }
+        func moving() -> Bool {
+            let i = game.makeFrameInput()
+            return i.move_forward != 0 || i.sneak != 0
+        }
+        // Walk and sneak into each panel, let the keys go while it is up, and come back.
+        let panels: [(String, () -> Void, () -> Void)] = [
+            ("the map", { self.send(.keyDown, self.M, to: app) }, { self.send(.keyDown, self.esc, to: app) }),
+            ("the trade panel", { app.openTrade(npcId: 4) }, { app.tradeOverlay?.onClose?() }),
+            // The Guide is a window of its own. All the game sees of it is that its window
+            // no longer has the keyboard.
+            ("the Guide", { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: app.window) }, {}),
+            ("the pause menu", { self.send(.keyDown, self.esc, to: app) }, { self.send(.keyDown, self.esc, to: app) }),
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }, { self.send(.keyDown, self.E, to: app) }),
+            ("the quest log", { self.send(.keyDown, self.L, to: app) }, { self.send(.keyDown, self.L, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }, { game.setChestPanel(open: false) }),
+        ]
+        for (name, open, close) in panels {
+            game.grabMouse()
+            send(.keyDown, W, to: app)
+            send(.flagsChanged, shift, .shift, to: app)
+            check(moving(), "W and Shift must move the player before \(name)")
+            _ = game.drainActions()
+            open()
+            check(!moving(), "still moving after \(name) opened")
+            check(game.drainActions().contains { $0.kind == BF_ACT_MINE_STOP }, "still mining after \(name) opened")
+            close()
+            check(!moving(), "still moving after \(name) closed, with the keys let go")
+        }
+        check(app.mapOverlay == nil && app.tradeOverlay == nil && app.pauseOverlay == nil, "every panel must be closed again")
+
+        // No keyUp comes while Command is down.
+        send(.keyDown, W, to: app)
+        send(.flagsChanged, 55, .command, to: app)
+        send(.flagsChanged, 55, to: app)
+        check(!moving(), "still moving after W was let go under Command")
     }
 }
