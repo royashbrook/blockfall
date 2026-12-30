@@ -119,6 +119,17 @@ impl PaletteChunk {
         self.light[Self::voxel(lx, ly, lz)] = (sky << 4) | (block & 0x0F);
     }
 
+    /// Packed light of every cell (sky << 4 | block, x first), or None while the chunk is unlit.
+    pub fn light(&self) -> Option<&[u8]> {
+        (!self.light.is_empty()).then_some(&self.light[..])
+    }
+
+    /// Replace the light of every cell, packed like `light`.
+    pub fn set_all_light(&mut self, light: Vec<u8>) {
+        assert_eq!(light.len(), CHUNK_VOL);
+        self.light = light;
+    }
+
     fn palette_index_for(&mut self, b: BlockId) -> u32 {
         if let Some(i) = self.palette.iter().position(|&p| p == b) {
             return i as u32;
