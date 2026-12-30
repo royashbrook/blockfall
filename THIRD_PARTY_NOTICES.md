@@ -2,7 +2,7 @@
 
 Blockfall binaries include the following third-party software.
 
-## Sparkle 2.9.4
+## Sparkle 2.11.2
 
 Copyright (c) 2006-2013 Andy Matuschak.
 Copyright (c) 2009-2013 Elgato Systems GmbH.

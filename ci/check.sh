@@ -38,6 +38,10 @@ PLIST="$ROOT/build/Blockfall.app/Contents/Info.plist"
 [ "$(plutil -extract CFBundleShortVersionString raw "$PLIST")" = "$VERSION" ] || FAIL=1
 [ "$(plutil -extract CFBundleVersion raw "$PLIST")" = "$BUILD_NUMBER" ] || FAIL=1
 [ -d "$ROOT/build/Blockfall.app/Contents/Frameworks/Sparkle.framework" ] || FAIL=1
+# The bundled Sparkle is the one app/Package.swift asks for.
+SPARKLE="$ROOT/build/Blockfall.app/Contents/Frameworks/Sparkle.framework/Resources/Info.plist"
+grep -q "sparkle-project/Sparkle\", exact: \"$(plutil -extract CFBundleShortVersionString raw "$SPARKLE")\"" \
+  "$ROOT/app/Package.swift" || { echo "FAIL: the bundled Sparkle is not the one in Package.swift"; FAIL=1; }
 [ -f "$ROOT/build/Blockfall.app/Contents/Resources/LICENSE.txt" ] || FAIL=1
 [ -f "$ROOT/build/Blockfall.app/Contents/Resources/Sparkle-LICENSE.txt" ] || FAIL=1
 [ "$(plutil -extract SUFeedURL raw "$PLIST")" = \

@@ -54,7 +54,7 @@ Issue: #329
 
 ## Sparkle updates through GitHub Releases
 
-Sparkle 2.9.4 is pinned by SwiftPM. Its private EdDSA key is stored in the login
+Sparkle 2.11.2 is pinned by SwiftPM. Its private EdDSA key is stored in the login
 Keychain under the `blockfall` account; only the public key is committed. Back
 up the private key somewhere secure:
 

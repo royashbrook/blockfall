@@ -13,7 +13,7 @@ let package = Package(
         .library(name: "CBlockcore", targets: ["CBlockcore"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.4"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2"),
     ],
     targets: [
         .binaryTarget(
