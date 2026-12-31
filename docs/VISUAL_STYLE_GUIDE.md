@@ -152,6 +152,24 @@ Those loops must be quiet enough that real actions remain obvious.
 - Keep the middle of the screen readable during play. Put spectacle in the sky,
   distance, silhouette, and event timing rather than permanent screen clutter.
 
+### Nothing flashes
+
+Flashing light can cause seizures. This rule comes before every other one here, and it holds in
+every mode a player can reach, in menus, tests and demos too:
+
+- **No large part of the picture may flash more than three times in a second.** A flash is a jump in
+  brightness and back again. This counts for lightning, damage, magic, new looks, moving between
+  water and air, and for effects that only flash when a player does something quickly.
+- Everything that can change the whole picture goes through one place, `PictureGate` in
+  `Renderer.swift`: the look, water over the eyes, the Grey, rain, clouds, the sun and the sky. Steps
+  come at most every 0.4 seconds, all of them together, and a day never passes in less than two
+  seconds, however fast the world's clock runs.
+- Big light effects swell and fade, they do not blink. One slow wave is better than several quick ones.
+- Tools that switch the picture quickly never show it. They run without a window, or behind a plain
+  colour, and nothing on the screen can start them.
+- `Blockfall --flashtest` measures this and is part of `ci/check.sh`. A new effect that lights up a
+  large part of the picture gets its own line there (`film` in `LookStudy.swift`).
+
 ## UI and interaction readability
 
 - HUD, menus, prompts, and world labels share a consistent type scale and visual
@@ -175,6 +193,8 @@ Art is not complete if it only looks correct from one camera angle.
 - Validate the base M1 performance gates before increasing scene-wide density.
 
 ## Review checklist
+
+First of all: nothing flashes, however fast a player does things.
 
 For each visual feature, capture the same representative scene with:
 

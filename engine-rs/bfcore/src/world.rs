@@ -46,6 +46,7 @@ mod debug;
 mod falling;
 mod interaction;
 mod lifecycle;
+mod light_box;
 mod map;
 mod trade;
 mod meshing;
@@ -68,6 +69,7 @@ use self::chests::ChestData;
 use self::debris::Debris;
 use self::falling::FallingBlock;
 use self::map::TotemMark;
+pub use self::light_box::{LIGHT_BOX_BYTES, LIGHT_BOX_XZ, LIGHT_BOX_Y};
 pub use self::map::{
     MapMarkerInfo, HOME_CLEARING_CELLS, MAP_CELL, MAP_CELLS, MAP_EXPLORED_BYTES, WARP_TOTEM,
 };

@@ -33,6 +33,7 @@ final class UITests: NSObject {
         if let device = MTLCreateSystemDefaultDevice() {
             GameView.movesCursor = false
             playingAWorld(device)
+            firstWorld(device)
             movedWorldOpens(device)
             heldKeys(device)
             onePress(device)
@@ -352,6 +353,22 @@ final class UITests: NSObject {
         return app
     }
 
+    private func firstWorld(_ device: MTLDevice) {
+        begin("the first world of a test copy")
+        makeWorlds([])
+        let app = AppDelegate()
+        app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        app.window.isReleasedWhenClosed = false
+        app.device = device
+        app.openFirstWorld(23)
+        check(app.renderer != nil, "it must open a world")
+        app.quitToMenu()
+        check(names(in: app.menu) == ["Look Around"], "the world must be in the list, found \(names(in: app.menu))")
+        app.openFirstWorld(23)
+        check(app.renderer == nil, "with a world there it must stay in the menu")
+    }
+
     private func playingAWorld(_ device: MTLDevice) {
         begin("playing a world")
         makeWorlds(["Newer", "Older"])
@@ -541,6 +558,12 @@ final class UITests: NSObject {
                     check(app.renderer?.difficulty == Int32(b.tag), "\(chosen) must set the difficulty")
                     for level in ["Easy", "Normal", "Hard"] { readable(level, in: menu, "\(name), \(chosen) chosen") }
                 }
+                for choice in Look.choices {
+                    all(NSButton.self, in: menu).first { $0.title.hasSuffix(choice.name) }?.performClick(nil)
+                    check(app.renderer.map { Look.id(of: $0.look) } == choice.id, "\(choice.name) must change the look at once")
+                    check(UserDefaults.standard.string(forKey: Look.key) == choice.id, "\(choice.name) must be remembered")
+                }
+                for choice in Look.choices { readable(choice.name, in: menu, name) }
                 for box in ["Show HUD", "VSync", "Music"] { readable(box, in: menu, name) }
             }
         }

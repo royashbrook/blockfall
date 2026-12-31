@@ -602,8 +602,11 @@ final class MenuController: NSObject {
     static var worldsRoot: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory,
                                                    in: .userDomainMask).first!
-        return appSupport.appendingPathComponent("Blockfall/worlds", isDirectory: true)
+        return appSupport.appendingPathComponent(dataFolder + "/worlds", isDirectory: true)
     }
+    /// A test copy of the app names a folder of its own in its Info.plist (ci/looks-app.sh).
+    static let dataFolder = Bundle.main.object(forInfoDictionaryKey: "BFDataFolder") as? String ?? "Blockfall"
+    var hasNoWorlds: Bool { MenuController.loadWorlds().isEmpty }
 
     private static func loadWorlds() -> [WorldInfo] {
         let root = worldsRoot

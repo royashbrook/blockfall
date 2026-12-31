@@ -83,10 +83,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var celOutlineSlider: NSSlider?
     private weak var bloomSlider: NSSlider?   // #205 greyed when Bloom is toggled off
     private var difficultyButtons: [NSButton] = []
+    private var lookButtons: [NSButton] = []
     private var uncappedDrawTimer: DispatchSourceTimer?
     private var pauseRebuildPending = false
-    private lazy var updaterController = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    /// Only in an app that says where its updates are. A test copy has none and never asks.
+    private lazy var updaterController = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL").map { _ in
+        SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    }
 
     private func installApplicationMenu() {
         let menuBar = NSMenu()
@@ -101,11 +104,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         about.target = NSApp
         appMenu.addItem(about)
 
-        let updates = NSMenuItem(title: "Check for Updates…",
-                                 action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
-                                 keyEquivalent: "")
-        updates.target = updaterController
-        appMenu.addItem(updates)
+        if let updaterController {
+            let updates = NSMenuItem(title: "Check for Updates…",
+                                     action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+                                     keyEquivalent: "")
+            updates.target = updaterController
+            appMenu.addItem(updates)
+        }
         appMenu.addItem(.separator())
 
         let quit = NSMenuItem(title: "Quit Blockfall",
@@ -175,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Below this there is not enough room for the title, four reachable
         // actions, and a useful slice of the scrollable options at 2x text.
         window.contentMinSize = NSSize(width: 560, height: 440)
-        window.title = "Blockfall"
+        window.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Blockfall"
         window.center()
         window.acceptsMouseMovedEvents = true
 
@@ -218,7 +223,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             startGame(saveDir: dir, fresh: true, seed: 24)
         } else {
             window.contentView = menu.rootView
+            if let seed = Bundle.main.object(forInfoDictionaryKey: "BFFirstWorldSeed") as? Int { openFirstWorld(seed) }
         }
+    }
+
+    /// A test copy opens right in a world worth seeing, as long as there is no other.
+    func openFirstWorld(_ seed: Int) {
+        guard menu.hasNoWorlds, let dir = try? MenuController.makeWorldFolder(named: "Look Around") else { return }
+        startGame(saveDir: dir.path, fresh: true, seed: UInt64(seed))
     }
 
     /// Say something and wait for OK. The headless checks listen in (--uitest).
@@ -568,16 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let diffLabel = NSTextField(labelWithString: "Difficulty")
         diffLabel.font = .systemFont(ofSize: mfs(14)); diffLabel.textColor = .white
         difficultyButtons = ["Easy", "Normal", "Hard"].enumerated().map { level, name in
-            let b = NSButton(title: name, target: self, action: #selector(difficultyChanged(_:)))
-            b.tag = level
-            b.isBordered = false
-            b.wantsLayer = true
-            b.layer?.cornerRadius = 8
-            b.layer?.borderWidth = 2
-            b.translatesAutoresizingMaskIntoConstraints = false
-            b.heightAnchor.constraint(equalToConstant: mfs(30)).isActive = true
-            b.widthAnchor.constraint(equalToConstant: mfs(88)).isActive = true
-            return b
+            choiceButton(name, tag: level, width: 88, #selector(difficultyChanged(_:)))
         }
         styleDifficultyButtons()
         // Side by side they are too wide for big text, so then they go under each other.
@@ -585,6 +588,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let diffRow = NSStackView(views: [diffLabel] + difficultyButtons)
         diffRow.orientation = bigText ? .vertical : .horizontal
         diffRow.spacing = 10; diffRow.alignment = bigText ? .leading : .centerY
+
+        // ---- Look (#362): how the world is painted, live + persisted. The player's, not the world's. ----
+        let lookTitle = NSTextField(labelWithString: "Look")
+        lookTitle.font = .boldSystemFont(ofSize: mfs(18)); lookTitle.textColor = .white
+        lookButtons = Look.choices.enumerated().map { i, choice in
+            choiceButton(choice.name, tag: i, width: 150, #selector(lookChanged(_:)))
+        }
+        styleLookButtons()
+        let perRow = policy.twoOptionColumns || menuScale <= 1.2 ? 2 : 1
+        let lookRows = stride(from: 0, to: lookButtons.count, by: perRow).map { i in
+            NSStackView(views: Array(lookButtons[i..<min(i + perRow, lookButtons.count)]))
+        }
+        for row in lookRows { row.orientation = .horizontal; row.spacing = 10 }
+        let lookStack = NSStackView(views: lookRows)
+        lookStack.orientation = .vertical; lookStack.spacing = 8; lookStack.alignment = .leading
 
         // ---- Audio toggles (#3: music + ambience on/off, live + persisted) ----
         let auTitle = NSTextField(labelWithString: "Audio")
@@ -606,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // action bar (Keep Playing / Save & Go to Menu) at the bottom.
         // Wide windows use two columns. Compact windows put Text Size first in
         // one vertical column, so it remains the first reachable scroll item.
-        let leftCol = NSStackView(views: [fxTitle, fxStack])
+        let leftCol = NSStackView(views: [lookTitle, lookStack, fxTitle, fxStack])
         leftCol.orientation = .vertical; leftCol.spacing = 14; leftCol.alignment = .leading
         let rightCol = NSStackView(views: [sliderRow, showHUD, rdRow, diffRow, auTitle, auStack])
         rightCol.orientation = .vertical; rightCol.spacing = 16; rightCol.alignment = .leading
@@ -1009,11 +1027,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer?.setDifficulty(Int32(b.tag))
         styleDifficultyButtons()
     }
+    private func styleDifficultyButtons() {
+        style(difficultyButtons, ["Easy", "Normal", "Hard"], chosen: Int(renderer?.difficulty ?? 1))
+    }
+    @objc private func lookChanged(_ b: NSButton) {   // #362
+        let choice = Look.choices[b.tag]
+        UserDefaults.standard.set(choice.id, forKey: Look.key)
+        renderer?.look = choice.look
+        styleLookButtons()
+        // The menu covers the world, so it steps aside for a moment to show what changed.
+        guard let menu = pauseOverlay, window.isVisible else { return }
+        menu.alphaValue = 0.10
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak menu] in
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.4; menu?.animator().alphaValue = 1 }
+        }
+    }
+    private func styleLookButtons() {
+        let id = Look.id(of: renderer?.look)
+        style(lookButtons, Look.choices.map(\.name), chosen: Look.choices.firstIndex { $0.id == id } ?? 0)
+    }
+    private func choiceButton(_ title: String, tag: Int, width: CGFloat, _ action: Selector) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.tag = tag
+        b.isBordered = false
+        b.wantsLayer = true
+        b.layer?.cornerRadius = 8
+        b.layer?.borderWidth = 2
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.heightAnchor.constraint(equalToConstant: mfs(30)).isActive = true
+        b.widthAnchor.constraint(equalToConstant: mfs(width)).isActive = true
+        return b
+    }
     /// Drawn by hand: the system's own control was dark on dark. The chosen one is dark on
     /// gold with a tick, the others white on dark.
-    private func styleDifficultyButtons() {
-        let chosen = Int(renderer?.difficulty ?? 1)
-        for (b, name) in zip(difficultyButtons, ["Easy", "Normal", "Hard"]) {
+    private func style(_ buttons: [NSButton], _ names: [String], chosen: Int) {
+        for (b, name) in zip(buttons, names) {
             let on = b.tag == chosen
             let gold = NSColor(calibratedRed: 0.98, green: 0.84, blue: 0.30, alpha: 1)
             b.layer?.backgroundColor = (on ? gold : NSColor(calibratedWhite: 0.16, alpha: 1)).cgColor
@@ -1438,6 +1486,10 @@ if CommandLine.arguments.contains("--dialogueprobe") {
     print("dialogueprobe OK")
     exit(0)
 }
+if CommandLine.arguments.contains("--insideouttest") { exit(runInsideOutTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--planttest") { exit(runPlantTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--lookwiretest") { exit(runLookWireTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--flashtest") { exit(runFlashTest() ? 0 : 1) }     // #362
 if CommandLine.arguments.contains("--washouttest") {
     let ok = runWashoutTest()
     exit(ok ? 0 : 1)
@@ -1539,6 +1591,10 @@ if let idx = CommandLine.arguments.firstIndex(of: "--materialshot"),
 if let idx = CommandLine.arguments.firstIndex(of: "--shot"), idx + 1 < CommandLine.arguments.count {
     let ok = runPerfTest(seconds: 0, jsonPath: nil, shotPath: CommandLine.arguments[idx + 1])
     exit(ok ? 0 : 1)
+}
+// --looks <folder>: pictures of the same places in every look (#362).
+if let idx = CommandLine.arguments.firstIndex(of: "--looks"), idx + 1 < CommandLine.arguments.count {
+    exit(runLookStudy(folder: CommandLine.arguments[idx + 1]) ? 0 : 1)
 }
 // --portrait <path>: headless render of the editor portrait across a few appearance
 // variants, so the look can be checked without the desktop UI (#71).

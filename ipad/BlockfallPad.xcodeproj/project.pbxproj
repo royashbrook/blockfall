@@ -25,6 +25,8 @@
 		7C2CAC5649A3B410A658409A /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = A4D8C6A5ADE3BB6BDC452A83 /* THIRD_PARTY_NOTICES.md */; };
 		B6320DF903785AE057DC13E5 /* EntityRendererTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F177BA725F73401A8A8D00F2 /* EntityRendererTypes.swift */; };
 		B8393DF4E9480256F5E6F7FE /* HUDItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E9DCE400D98A5F04C29347 /* HUDItems.swift */; };
+		A17C5E0B93D24F6688E1C201 /* Look.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17C5E0B93D24F6688E1C202 /* Look.swift */; };
+		FBA47C2FB03238535792E670 /* LookShaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3398F32A4BF3C930DB3E8CC8 /* LookShaders.swift */; };
 		B9D658042581D2517F944304 /* GameView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBA9E78562945CC0399817C1 /* GameView.swift */; };
 		C2F3CB3CDDDEC811DAC2EC6C /* EngineInterop.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6EBBB6057E5926738E6C3F9 /* EngineInterop.swift */; };
 		C4F25C189303ACAE512F32D3 /* CharacterAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19CDFC39C8162A14BB2F59A6 /* CharacterAppearance.swift */; };
@@ -47,6 +49,8 @@
 		49A685C2D38961D336E9D8DE /* TownNames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TownNames.swift; sourceTree = "<group>"; };
 		4C49E6ED6ECA5CB912D0ECFB /* EntityRendererShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRendererShaders.swift; sourceTree = "<group>"; };
 		51E9DCE400D98A5F04C29347 /* HUDItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HUDItems.swift; sourceTree = "<group>"; };
+		A17C5E0B93D24F6688E1C202 /* Look.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Look.swift; sourceTree = "<group>"; };
+		3398F32A4BF3C930DB3E8CC8 /* LookShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LookShaders.swift; sourceTree = "<group>"; };
 		51FC717B71C7BEF0178F154B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		5DA0887F81EF252DA32B4D8E /* CBlockcore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = CBlockcore.xcframework; path = ../app/Artifacts/CBlockcore.xcframework; sourceTree = "<group>"; };
 		71527C1D9B24ABD7E0B7F418 /* RendererBuffers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendererBuffers.swift; sourceTree = "<group>"; };
@@ -95,6 +99,8 @@
 				F177BA725F73401A8A8D00F2 /* EntityRendererTypes.swift */,
 				8ED32FCD391A61D68FDAD884 /* GameAudio.swift */,
 				51E9DCE400D98A5F04C29347 /* HUDItems.swift */,
+				A17C5E0B93D24F6688E1C202 /* Look.swift */,
+				3398F32A4BF3C930DB3E8CC8 /* LookShaders.swift */,
 				C64010A9CBB80D4EC2186E00 /* NetDiscovery.swift */,
 				850B50FCBF801E37C4BCBDFA /* ParticleSystem.swift */,
 				A625F86D95E291D4338778FD /* Renderer.swift */,
@@ -247,6 +253,8 @@
 				B9D658042581D2517F944304 /* GameView.swift in Sources */,
 				D39F26025C88CA0BC99678A1 /* GameViewController.swift in Sources */,
 				B8393DF4E9480256F5E6F7FE /* HUDItems.swift in Sources */,
+				A17C5E0B93D24F6688E1C201 /* Look.swift in Sources */,
+				FBA47C2FB03238535792E670 /* LookShaders.swift in Sources */,
 				508BC2ADC88E92D50C487394 /* HUDView.swift in Sources */,
 				EC9F52A35999B71231A3D111 /* NetDiscovery.swift in Sources */,
 				737B9AF3CD6EAE8CFE2163B7 /* ParticleSystem.swift in Sources */,
