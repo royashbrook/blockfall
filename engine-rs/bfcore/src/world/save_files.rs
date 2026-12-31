@@ -79,9 +79,12 @@ fn put_aside(dir: &str, files: &SaveFiles, damaged: &SaveFiles) -> Result<()> {
         }
     }
     sync_folder(dir)?;
-    // One that this save does not replace would be found damaged again next time.
-    for (name, _) in damaged.iter().filter(|(name, _)| !files.iter().any(|f| f.0 == *name)) {
-        match std::fs::remove_file(format!("{dir}/{name}")) {
+    // One that this save does not replace would be found damaged again next time. But an
+    // earlier save that failed late may have put a good one in its place.
+    for (name, bytes) in damaged.iter().filter(|(name, _)| !files.iter().any(|f| f.0 == *name)) {
+        let path = format!("{dir}/{name}");
+        match std::fs::read(&path) {
+            Ok(b) if b == *bytes => std::fs::remove_file(&path)?,
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -253,6 +256,54 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A world with a damaged journal is saved twice, and both saves are stopped after every
+    /// possible step. The second one still has the damaged journal to put aside, but the good
+    /// one of the first may be there by now, and a part of its files already in place.
+    #[test]
+    fn two_saves_cut_short_after_a_damaged_journal_leave_one_whole_save() {
+        let dir = std::env::temp_dir().join(format!("bf-two-cut-short-{}", std::process::id()));
+        let dir = dir.to_str().unwrap();
+        let bad: SaveFiles = vec![(JOURNAL.into(), b"BFSJ\x01\x00\x00\x00\x05".into())];
+        let saves = [files(1, 2), files(2, 2), files(3, 2)];
+        // What a player finds, as one of the three saves.
+        let find = |what: &str| {
+            let mut got = read_save(dir).unwrap();
+            got.remove(JOURNAL); // the damaged one, which only gets noted
+            let got = sorted(got);
+            saves.iter().position(|s| *s == got).unwrap_or_else(|| panic!("{what}: a mix of saves"))
+        };
+        let save = |n: usize, steps: usize| {
+            STEPS.set(steps);
+            let done = write_save(dir, &saves[n], &bad).is_ok();
+            STEPS.set(usize::MAX);
+            done
+        };
+        let mut good_journals = 0;
+        for first in 0.. {
+            let mut first_done = false;
+            for second in 0.. {
+                let _ = std::fs::remove_dir_all(dir);
+                write_save(dir, &saves[0], &Vec::new()).unwrap();
+                std::fs::write(format!("{dir}/{JOURNAL}"), &bad[0].1).unwrap();
+                first_done = save(1, first);
+                let after_first = find(&format!("{first} steps"));
+                let journal = read_journal(dir).unwrap();
+                good_journals += i32::from(journal.is_some_and(|j| j != bad[0].1));
+                let second_done = save(2, second);
+                let after_second = find(&format!("{first} steps, then {second}"));
+                assert!(after_second >= after_first, "{first} steps, then {second}: went back");
+                if second_done {
+                    break;
+                }
+            }
+            if first_done {
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(good_journals > 0, "control: some first saves stopped with their journal in place");
     }
 
     /// A journal is only ever renamed into place whole. If one is damaged anyway, the files
