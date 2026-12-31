@@ -373,6 +373,7 @@ private func move(_ stage: Stage, _ looks: [(id: String, name: String, look: Loo
 /// People must never be drawn inside out, whatever was drawn before them (#362). Leaves close by
 /// show their other side, so a villager in front of them has to look the same as with the leaves
 /// taken away. Character Shadows are off: with them on, their blobs come in between and hide the fault.
+/// The clock stands still, so the same scene gives the same picture however slow the Mac is.
 func runInsideOutTest() -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
     setvbuf(stdout, nil, _IOLBF, 0)
@@ -381,8 +382,15 @@ func runInsideOutTest() -> Bool {
     view.time = 0.36
     let stage = Stage(device, view)
     defer { stage.close() }
+    // The few trees around him are enough, and nothing needs drawing until they are there. In a
+    // debug build the whole forest takes minutes.
+    stage.renderer.setRenderDistance(8)
+    stage.view.awake = false
+    stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0 }
     guard stage.settle(5) else { print("FAIL: the forest never finished loading"); return false }
+    stage.view.awake = true
     stage.renderer.gfxCharShadows = false
+    stage.renderer.stoppedAt = 100
 
     let p = view.pose
     var someone = bf_entity_draw()
@@ -393,6 +401,11 @@ func runInsideOutTest() -> Bool {
     withUnsafeMutablePointer(to: &someone) { one in
         stage.actors = { f in
             f.entities = UnsafePointer(one); f.entity_count = present ? 1 : 0
+            // In the first place of the list he would walk or work like the creature that had it.
+            var doing = bf_entity_role_action_view()
+            if bf_entity_role_actions(stage.renderer.engine, &doing) == BF_OK, doing.count > 0 {
+                UnsafeMutablePointer(mutating: doing.entries)?[0] = bf_entity_role_action()
+            }
             guard leaves else { f.prop_instance_count = 0; return }
             closeLeaves = (0..<Int(f.prop_instance_count)).filter { i in
                 guard let leaf = f.prop_instances?[i], leaf.type == 5 || leaf.type == 27 else { return false }
@@ -402,29 +415,46 @@ func runInsideOutTest() -> Bool {
             }.count
         }
     }
-    func light(_ someoneThere: Bool, _ withLeaves: Bool, _ name: String) -> [Float]? {
+    func shot(_ someoneThere: Bool, _ withLeaves: Bool, _ name: String) -> [UInt8]? {
         present = someoneThere; leaves = withLeaves
-        stage.frame()
         guard let t = stage.frame(picture: true)?.picture else { return nil }
         if let folder = ProcessInfo.processInfo.environment["BF_INSIDEOUT_SHOTS"], let c = cgImageFromTexture(t) {
             _ = writeCGImagePNG(c, to: "\(folder)/\(name).png")
         }
-        return Light(t).pixels
+        var raw = [UInt8](repeating: 0, count: t.width * t.height * 4)
+        t.getBytes(&raw, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+        return raw
     }
+    func same(_ a: [UInt8], _ b: [UInt8]) -> Bool { a.count == b.count && memcmp(a, b, a.count) == 0 }
     var ok = true
     for look in Look.choices where look.look != nil {
         stage.renderer.look = look.look
-        guard let empty = light(false, false, "\(look.id)-empty"), let right = light(true, false, "\(look.id)-right") else { print("FAIL: no picture"); return false }
-        let body = empty.indices.filter { abs(empty[$0] - right[$0]) > 0.05 }
-        // They breathe and blink, so the best of three counts.
-        var wrong: Float = 1
-        for i in 0..<3 {
-            guard let now = light(true, true, "\(look.id)-leaves-\(i)") else { print("FAIL: no picture"); return false }
-            wrong = min(wrong, Float(body.filter { abs(now[$0] - right[$0]) > 0.06 }.count) / Float(max(body.count, 1)))
+        // The last bits of land may still arrive. Go on when nothing changes any more.
+        var before = shot(true, true, "\(look.id)-leaves"), quiet = 0, tries = 0
+        while quiet < 3, tries < 200 {
+            guard let now = shot(true, true, "\(look.id)-leaves"), let old = before else { print("FAIL: no picture"); return false }
+            quiet = same(now, old) ? quiet + 1 : 0; tries += 1; before = now
         }
-        let fine = body.count > 20_000 && closeLeaves > 0 && wrong < 0.10
-        print(String(format: "%@ %@: %.1f%% of a villager changes when leaves are drawn first (%d pixels, %d leaves close by)",
-                     fine ? "ok  " : "FAIL", look.name, wrong * 100, body.count, closeLeaves))
+        guard quiet == 3 else { print("FAIL \(look.name): the same scene never gave the same picture twice"); return false }
+        guard let empty = shot(false, false, "\(look.id)-empty"), let right = shot(true, false, "\(look.id)-right"),
+              let now = shot(true, true, "\(look.id)-leaves"), let again = shot(true, false, "\(look.id)-again") else { print("FAIL: no picture"); return false }
+        // One pixel in 16 is enough: where he is, and where he looks different.
+        let (body, changed) = empty.withUnsafeBufferPointer { e in right.withUnsafeBufferPointer { r in now.withUnsafeBufferPointer { n in
+            var body = 0, changed = 0
+            let row = Int(Stage.size.width) * 4
+            for y in stride(from: 0, to: r.count, by: row * 4) { for i in stride(from: y, to: y + row, by: 16) {
+                func far(_ a: UInt8, _ b: UInt8) -> Bool { a > b ? a - b > 12 : b - a > 12 }
+                guard far(e[i], r[i]) || far(e[i + 1], r[i + 1]) || far(e[i + 2], r[i + 2]) else { continue }
+                body += 1
+                if far(n[i], r[i]) || far(n[i + 1], r[i + 1]) || far(n[i + 2], r[i + 2]) { changed += 1 }
+            } }
+            return (body, changed)
+        } } }
+        let wrong = Float(changed) / Float(max(body, 1))
+        let still = same(right, again) && before.map { same($0, now) } == true
+        let fine = body > 5_000 && closeLeaves > 0 && still && wrong < 0.03
+        print(String(format: "%@ %@: %.2f%% of a villager changes when leaves are drawn first (%d pixels, %d leaves close by, the same scene twice is %@)",
+                     fine ? "ok  " : "FAIL", look.name, wrong * 100, body, closeLeaves, still ? "the same picture" : "NOT the same picture"))
         ok = ok && fine
     }
     return ok

@@ -228,6 +228,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var adjustFrame: ((inout bf_render_frame) -> Void)?
     var frameDrawn: ((MTLCommandBuffer, MTLTexture) -> Void)?
     var showsHand = true
+    /// A stopped clock: nothing moves, however long a frame takes. Only for headless checks.
+    var stoppedAt: Double?
     // Sub-systems
     private var entityRenderer: EntityRenderer!
     private var particles: ParticleSystem!
@@ -1139,8 +1141,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let e = engine,
               let drawable = view.currentDrawable else { return }
 
-        let now = CACurrentMediaTime()
-        let dt = now - lastTime; lastTime = now
+        let now = stoppedAt ?? CACurrentMediaTime()
+        let dt = stoppedAt == nil ? now - lastTime : 0; lastTime = now
         frameCounter += 1
         perfLogFrames += 1
         registry.currentFrame = frameCounter
@@ -1560,6 +1562,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                   count: Int(frame.entity_count), shadow: es,
                                   occ: shadowVolTex, occCoarse: shadowVolCoarseTex,
                                   camPosH: horizonCamH,
+                                  animationTime: stoppedAt.map { Float($0) },
                                   roleActions: entityRoles.entries,
                                   roleActionCount: Int(entityRoles.count),
                                   appearances: entityAppearances.entries,
