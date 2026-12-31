@@ -648,6 +648,7 @@ pub struct World<'c> {
     waves: Vec<wake::Circle>,                 // colour going through villages that just woke
     colour_here: f32,                         // for the light and the air: follows the player slowly
     sparks_at: Option<IVec3>,                 // the place for the next torch
+    host_told: bool,                          // as a guest: we know the host's villages
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,

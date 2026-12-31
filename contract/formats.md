@@ -74,7 +74,7 @@ chunk blobs (§1). Only edited/generated-then-touched chunks are stored; pure
 procedural chunks regenerate from seed (saves space, verified by determinism
 hash, Track C).
 
-## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 2)
+## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 3)
 
 The host owns the world (`session.rs`), over custom reliability on UDP (`net.rs`), on the
 home network only. Bonjour discovery (`_blockfall._udp`). Three channels (`NetChannel`):
@@ -102,7 +102,8 @@ each side makes the untouched land itself.
 
 Bonjour's TXT record holds `id`, a random number for this copy of the game while it runs, so
 nobody joins themselves. Version 1 (Blockfall 0.1.0) has no such record, which is how it is
-told apart. It says nothing itself when versions differ, so only the newer side tells its
+told apart. Version 3 has where the colour is (#364): one byte more in Welcome, and more in
+Places. It says nothing itself when versions differ, so only the newer side tells its
 player.
 
 At most 128 reliable packets of at most 1200 bytes are on their way per link. A message is
@@ -111,12 +112,12 @@ at most 64 KiB.
 | Message (`uint16 type` first) | From | Then |
 |---|---|---|
 | 1 Hello | guest | `uint64 who`, a random number until the guest leaves, `uint64 visit` to get back into or 0, `float x,z` there, `uint32` the last deed with an answer |
-| 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow, `uint64 visit`, a random number, `uint32` the last deed of this guest that is done |
+| 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow, `uint64 visit`, a random number, `uint32` the last deed of this guest that is done, `uint8` 1 if the world began grey: then the guest finds its first village from the seed |
 | 3 BlockEdit | host | `int32 x,y,z, uint16 block` that is there now. The first time a chunk changes, and when more than 16 of its blocks do at once, the whole chunk is sent instead |
 | 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
 | 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
 | 8 Got | guest | `uint32` bytes of chunk messages taken in; the host stays within 64 KiB of it. `uint32` the last deed with an answer |
-| 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified`, then found places `int32 x,z` |
+| 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified, uint8 count` and as many torches `int8 dx,dz`, then `uint32 m`, m found places `int32 x,z`, then the regions that have their colour, `uint8 x,z` each |
 | 10 Chests | host | for each: `int32 x,y,z, uint8 touched`, 9 stacks; not touched means as the seed fills it |
 | 11 Deed | guest | `uint32 number, int32 x,y,z` where they stood, `uint8 what, int32 x,y,z` where, and what goes with it, see below |
 | 12 Answer | host | `uint32 number, uint8, uint16 block`: 2 and what the deed made of it, 1 and what is there instead, or `0, 0`; `uint8 n`, n stacks for the backpack; the rest is UTF-8 text for the screen |
@@ -136,6 +137,11 @@ host's. They are numbered from 1 and sent in order, with at most 64 without an a
 | 3 | breaks a chest, block and all | | everything in it, and air. Or the block that stays |
 | 4 | gives to a villager | `uint8 trade`, a stack, out of their backpack already | what is not needed, and what the villager says |
 | 5 | finds the village there | | |
+
+The host counts the torches in a village and brings back colour there, also around a guest's
+glow block or beacon. It tells everyone with Places, which holds all of it, so whoever comes
+later sees the same. How it spreads is not sent: each game shows that when it hears of a new
+torch.
 
 The host does each number once. A block is only changed if what they saw is still there, or
 only something that grew; within 160 blocks of where they stood; not a chest with things in

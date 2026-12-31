@@ -78,6 +78,7 @@ impl<'c> World<'c> {
             waves: Vec::new(),
             colour_here: 1.0,
             sparks_at: None,
+            host_told: false,
             edited: HashSet::new(),
             gen_queue: Vec::new(),
             last_center: ChunkCoord { x: 0, y: 0, z: 0 },

@@ -55,6 +55,8 @@ const HEIGHTS: std::ops::Range<i32> = -256..4096;
 /// Changed chunks a world takes in from others: about 20 times the biggest world so far.
 const MOST_CHUNKS: usize = 100_000;
 const MOST_VILLAGES: usize = 1024;
+/// Regions with colour that fit in the message with those: more than 1000 villages have.
+const MOST_COLOURED: usize = 12_000;
 
 impl<'c> World<'c> {
     /// Is this the world of a friend?
@@ -168,6 +170,8 @@ impl<'c> World<'c> {
         let mut text = String::new();
         if self.block_name(now) == "torch" {
             text = self.count_village_torch(at).1;
+        } else if self.lights_up_land(now) {
+            self.restore_region(cc);
         }
         Answer { block: Some(now), changed: true, text, ..Answer::default() }
     }
@@ -301,8 +305,9 @@ impl<'c> World<'c> {
         Some(cc)
     }
 
-    /// How far each village has grown and which places were found. Roads and workshops
-    /// follow from that, also in chunks nobody changed.
+    /// How far each village has grown and where its torches are, which places were found, and
+    /// the land that has its colour. Roads and workshops follow from that, also in chunks
+    /// nobody changed.
     pub(crate) fn pack_places(&self) -> Vec<u8> {
         let mut villages: Vec<_> = self.villages.iter().collect();
         villages.sort_by_key(|(&at, _)| at);
@@ -313,11 +318,17 @@ impl<'c> World<'c> {
                 out.extend_from_slice(&n.to_le_bytes());
             }
             out.extend_from_slice(&[v.tier, v.lights, u8::from(v.fortified)]);
+            out.extend_from_slice(&Self::pack_torches((ax, az), &v.torches));
         }
+        out.extend_from_slice(&(self.visited_villages.len() as u32).to_le_bytes());
         for &(ax, az) in &self.visited_villages {
             out.extend_from_slice(&ax.to_le_bytes());
             out.extend_from_slice(&az.to_le_bytes());
         }
+        let mut land: Vec<[u8; 2]> = self.region_sat.iter().filter(|(_, &sat)| sat >= 1.0).map(|(k, _)| [k.x as u8, k.z as u8]).collect();
+        land.sort_unstable();
+        land.truncate(MOST_COLOURED);
+        out.extend(land.into_iter().flatten());
         out
     }
 
@@ -327,15 +338,26 @@ impl<'c> World<'c> {
         for _ in 0..r.u32().unwrap_or(0).min(MOST_VILLAGES as u32) {
             let (Some(x), Some(z), Some(wood_cells), Some(progress)) = (r.i32(), r.i32(), r.i32(), r.i32()) else { return };
             let (Some(tier), Some(lights), Some(fortified)) = (r.u8(), r.u8(), r.u8()) else { return };
+            let Some(torches) = Self::read_torches(&mut r) else { return };
             if self.is_village(x, z) {
-                let tier = tier.min(3);
-                villages.insert((x, z), VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0, torches: Vec::new() });
+                let (tier, torches) = (tier.min(3), Self::torches_around((x, z), &torches));
+                villages.insert((x, z), VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0, torches });
             }
         }
+        let Some(count) = r.u32() else { return };
         let mut found = Vec::new();
-        while let (Some(x), Some(z)) = (r.i32(), r.i32()) {
+        for _ in 0..count {
+            let (Some(x), Some(z)) = (r.i32(), r.i32()) else { return };
             if found.len() < map::MAP_MAX_VILLAGES && self.is_village(x, z) && !found.contains(&(x, z)) {
                 found.push((x, z));
+            }
+        }
+        // The colour of the land is the host's too, also where theirs is grey.
+        let regions = WRAP_CHUNKS / KREGION_CHUNKS;
+        self.region_sat.clear();
+        while let Some((x, z)) = r.u8().zip(r.u8()) {
+            if i32::from(x) < regions && i32::from(z) < regions {
+                self.region_sat.insert(RegionKey { x: x.into(), z: z.into() }, 1.0);
             }
         }
         let grown: Vec<(i32, i32)> =
@@ -345,10 +367,25 @@ impl<'c> World<'c> {
         let lit = |v: &VillageState| v.lights >= Self::VILLAGE_WARD_LIGHTS;
         let shining: Vec<(i32, i32)> =
             villages.iter().filter(|(at, v)| lit(v) && !self.villages.get(at).is_some_and(lit)).map(|(&at, _)| at).collect();
-        self.villages = villages;
+        let before = std::mem::replace(&mut self.villages, villages);
         self.visited_villages = found;
-        for (ax, az) in shining {
-            self.restore_village_ward(ax, az);
+        // What was there when we came is there at once. What comes later we see happen.
+        let news = std::mem::replace(&mut self.host_told, true);
+        self.add_patches(news);
+        for at in self.villages.keys().copied().collect::<Vec<_>>() {
+            // The host's own wave may still be on its way when ours is done.
+            if self.is_awake(at) && !shining.contains(&at) && !self.waves.iter().any(|w| w.is_of(at)) {
+                self.restore_village_ward(at.0, at.1);
+            }
+        }
+        for at in shining {
+            let known = before.get(&at).map(|v| v.torches.as_slice()).unwrap_or_default();
+            let last = self.villages[&at].torches.iter().find(|t| !known.contains(t)).copied();
+            if news {
+                self.wake_village(at, last.unwrap_or(at));
+            } else {
+                self.restore_village_ward(at.0, at.1);
+            }
         }
         if same_roads {
             return;
@@ -424,8 +461,31 @@ mod tests {
             w.take_places(&[u32::MAX.to_le_bytes().to_vec(), junk].concat());
         }
         assert!(w.villages.is_empty() && w.visited_villages.is_empty(), "no village is at a random place");
+        // A real village, with far too many torches in impossible places (#364).
+        let (_, ax, az) = worldgen::worldgen_settlement_near(500, 500, 4000, 4242).unwrap();
+        let mut places = 1u32.to_le_bytes().to_vec();
+        for n in [ax, az, i32::MAX, i32::MIN] {
+            places.extend_from_slice(&n.to_le_bytes());
+        }
+        places.extend_from_slice(&[9, 7, 1, 255]);
+        places.extend(noise(510));
+        places.extend_from_slice(&0u32.to_le_bytes());
+        places.extend(noise(40_001)); // land in colour, and half a region
+        w.take_places(&places);
+        let torches = &w.villages[&(ax, az)].torches;
+        assert!(torches.len() <= 8 && torches.iter().all(|t| (t.0 - ax).abs().max((t.1 - az).abs()) <= 48), "{torches:?}");
+        assert!(w.region_sat.iter().all(|(k, _)| (0..256).contains(&k.x) && (0..256).contains(&k.z)));
+        w.spread_colour(0.1);
+        assert!(w.colour_circles().iter().flatten().all(|v| v.is_finite()));
+        let whole = std::mem::take(&mut w.villages);
+        for n in 0..places.len().min(700) {
+            w.take_places(&places[..n]); // cut short anywhere
+        }
+        w.villages = whole;
+        w.take_places(&0u32.to_le_bytes().repeat(2));
+        assert!(w.villages.is_empty() && w.region_sat.is_empty());
         let start = std::time::Instant::now();
-        (0..100).for_each(|_| w.take_places(&0u32.to_le_bytes()));
+        (0..100).for_each(|_| w.take_places(&0u32.to_le_bytes().repeat(2)));
         assert!(start.elapsed().as_millis() < 500, "news without a change took {:?}", start.elapsed() / 100);
 
         for i in 0..MOST_CHUNKS as i32 + 500 {

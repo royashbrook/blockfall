@@ -198,15 +198,21 @@ impl<'c> World<'c> {
             self.notify_quest("place_block", &pbname);
         }
         // Glow blocks and ancient beacons remain direct wilderness restorers.
-        if pb == self.glow_id || (self.beacon_id != 0 && pb == self.beacon_id) {
+        if self.lights_up_land(pb) {
             self.notify_quest("light_beacon", &pbname);
             let rc = Self::to_chunk(place);
             if self.region_sat(rc) < 0.99 {
                 self.regions_restored += 1;
                 self.notify_quest("restore_region", "dim_barrens");
             }
-            self.restore_region(rc);
+            if !self.asks_the_host() {
+                self.restore_region(rc); // or else the host does it, for everyone
+            }
         }
+    }
+
+    pub(super) fn lights_up_land(&self, b: BlockId) -> bool {
+        b == self.glow_id || (self.beacon_id != 0 && b == self.beacon_id)
     }
 
     pub(super) fn break_block(&mut self, t: IVec3) {
