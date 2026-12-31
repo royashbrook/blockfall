@@ -339,6 +339,7 @@ typedef struct bf_hud_slot {
     uint16_t   _pad;
 } bf_hud_slot;
 
+#define BF_MESSAGE_BYTES 128 /* room for any message to the player */
 #define BF_HOTBAR_SLOTS    9
 #define BF_INVENTORY_SLOTS 36   /* 9 hotbar + 27 main, Minecraft-faithful    */
 
@@ -367,7 +368,7 @@ typedef struct bf_hud_state {
     float        oxygen;            /* 0..1 air remaining underwater (1 = full) */
     char         look_name[40];     /* name of the block/creature under the crosshair, "" if none */
     /* v5 additions */
-    char         achievement_toast[48]; /* recently-unlocked achievement banner, "" if none */
+    char         achievement_toast[BF_MESSAGE_BYTES]; /* the message on screen, "" if none */
     uint8_t      achievements_done;
     uint8_t      achievements_total;
     uint8_t      weather;          /* 0=clear, 1=rain, 2=snow (for the HUD label) */

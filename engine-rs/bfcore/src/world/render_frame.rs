@@ -619,6 +619,16 @@ impl<'c> World<'c> {
         dst[..n].copy_from_slice(&bytes[..n]);
     }
 
+    /// "Tall grass" for tall_grass_block, "Yellow flower" for flower_yellow.
+    fn plain_name(id: &str) -> String {
+        let words = match id.strip_prefix("flower_") {
+            Some(colour) => format!("{colour} flower"),
+            None => id.trim_end_matches("_block").replace('_', " "),
+        };
+        let mut letters = words.chars();
+        letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
+    }
+
     pub(super) fn fill_hud(&self, h: &mut bf_hud_state) {
         h.mode = self.mode;
         h.selected_slot = self.selected;
@@ -781,7 +791,7 @@ impl<'c> World<'c> {
             let c = &self.creatures[ci as usize];
             let title = if c.model == 20 { Self::profession_title(c.npc_id) } else { "" };
             let nm = if title.is_empty() {
-                c.name.clone()
+                Self::plain_name(&c.name)
             } else if c.given.is_empty() {
                 title.to_string()
             } else {
@@ -790,9 +800,7 @@ impl<'c> World<'c> {
             Self::cstr_copy(&mut h.look_name, &nm);
         } else if self.has_target {
             let bn = self.block_name(self.block_at(self.target));
-            if !bn.is_empty() {
-                Self::cstr_copy(&mut h.look_name, &bn);
-            }
+            Self::cstr_copy(&mut h.look_name, &Self::plain_name(&bn));
         }
     }
 

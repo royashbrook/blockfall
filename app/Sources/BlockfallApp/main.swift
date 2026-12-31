@@ -369,6 +369,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // #82 villager dialogue: load the trees and open the overlay when the engine reports
         // a right-click on a villager. Release the pointer so the player can click choices.
         dialogue.load()
+        dialogue.words.questState = { [weak r] in r?.questState($0) ?? 0 }
+        dialogue.words.villageTier = { [weak r] in r?.villageTier ?? 0 }
         mtkView.readsElsewhere = { [weak self] in
             guard let self else { return false }
             return self.dialogue.isOpen || self.tradeOverlay != nil || self.guide?.isOpen == true
@@ -1474,11 +1476,11 @@ if CommandLine.arguments.contains("--dialogueprobe") {
         print("dialogueprobe FAIL: walk-away did not close/end (closed=\(closed), ended=\(ended))")
         exit(1)
     }
-    // Reopen as the Mason: the action must name all three accepted stone blocks.
+    // Reopen as the Mason: the action must say what she takes.
     dc.show(npcId: 5, in: parent)
     let masonButtons = parent.subviews.first.map(allButtons) ?? []
     let hasMasonMaterials = masonButtons.contains {
-        $0.attributedTitle.string == "Donate held stone, cobblestone, or stone brick"
+        $0.attributedTitle.string == "Give the stone I hold"
     }
     guard dc.isOpen, hasMasonMaterials else {
         print("dialogueprobe FAIL: Mason material guidance missing")

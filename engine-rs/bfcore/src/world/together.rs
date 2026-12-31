@@ -153,7 +153,7 @@ impl<'c> World<'c> {
         let full = here == CHEST && self.chest_has_contents(at);
         if here == now || !near || !fits || full || !self.takes_from_others(at.y, cc) || (new && *new_chunks < 1.0) {
             let too_much = here != now && new && *new_chunks < 1.0;
-            let text = if too_much { "That is a lot of new land at once! Wait a little, then build on here." } else { "" };
+            let text = if too_much { "That was a lot at once! Wait a little, then go on." } else { "" };
             return Answer { block: Some(here), text: text.into(), ..Answer::default() };
         }
         if new {

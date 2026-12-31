@@ -923,15 +923,19 @@ final class HUDView: NSView {
                 .foregroundColor: NSColor(red: 1.0, green: 0.86, blue: 0.30, alpha: 1),
                 .strokeColor: NSColor.black, .strokeWidth: -3.0,
             ]
-            let sz = (toast as NSString).size(withAttributes: attrs)
+            // In as many lines as it takes: a message is never cut off (#364).
+            let text = NSAttributedString(string: toast, attributes: attrs)
+            let sz = text.boundingRect(with: NSSize(width: max(200, min(620 * hudScale, b.width - 80)), height: .greatestFiniteMagnitude),
+                                       options: .usesLineFragmentOrigin).size
             let pad: CGFloat = 16
-            let bx = b.midX - sz.width/2 - pad, by = b.maxY - 96
+            let bx = b.midX - sz.width/2 - pad, by = b.maxY - 72 - sz.height
             let bg = NSRect(x: bx, y: by - 6, width: sz.width + pad*2, height: sz.height + 12)
             NSColor(red: 0.10, green: 0.14, blue: 0.10, alpha: 0.82).setFill()
             NSBezierPath(roundedRect: bg, xRadius: 10, yRadius: 10).fill()
             NSColor(red: 1.0, green: 0.86, blue: 0.30, alpha: 0.8).setStroke()
             let bp = NSBezierPath(roundedRect: bg, xRadius: 10, yRadius: 10); bp.lineWidth = 2; bp.stroke()
-            (toast as NSString).draw(at: NSPoint(x: b.midX - sz.width/2, y: by), withAttributes: attrs)
+            text.draw(with: NSRect(x: b.midX - sz.width/2, y: by, width: ceil(sz.width), height: sz.height),
+                      options: .usesLineFragmentOrigin)
         }
 
         // #95 living-villages donation panel (only when standing near a village).
@@ -949,23 +953,23 @@ final class HUDView: NSView {
         let tierName: String
         switch v.tier {
         case 0: tierName = "Village"
-        case 1: tierName = "Walled Village"
+        case 1: tierName = "Village with a wall"
         case 2: tierName = "Town"
         default: tierName = "City"
         }
-        // Headline + the build and light-ward hints.
-        let title = "\(tierName)  ·  Tier \(v.tier)/3"
+        // Headline + what to bring, and the torches.
+        let title = tierName
         let hint: String
         switch want {
-        case "wood":  hint = "Bring the Woodcutter LOGS for the wall"
-        case "stone": hint = "Bring the Stone Mason STONE to reinforce it"
-        case "iron":  hint = "Bring the Blacksmith IRON for the gate + lamps"
-        case "garrison": hint = "Bring the Blacksmith 32 IRON for the Fortress Garrison"
-        default:      hint = "⚔ Fortress sanctuary — gates and garrison secure every street"
+        case "wood":  hint = "Bring the woodcutter logs"
+        case "stone": hint = "Bring the stone mason stone"
+        case "iron":  hint = "Bring the blacksmith iron"
+        case "garrison": hint = "Bring the blacksmith 32 iron"
+        default:      hint = "⚔ Your castle! Nothing bad can come in"
         }
         let ward = v.ward_active != 0
-            ? "✦ Light ward shining — streets restored"
-            : "Light ward: \(v.lights)/8 nearby torches"
+            ? "✦ Awake"
+            : "\(v.lights) of 8 torches"
         // Progress fraction: wood tier uses wall cells; later tiers use the resource count.
         let frac: CGFloat
         if v.tier <= 1 && v.wood_cells < v.wood_total {
@@ -1084,7 +1088,7 @@ final class HUDView: NSView {
             lines.append(StatusLine(text: "⬛ The Grey",
                                     color: NSColor(white: 0.62, alpha: 1.0), bold: true))
         } else {
-            lines.append(StatusLine(text: "🌈 Restored",
+            lines.append(StatusLine(text: "🌈 In color",
                                     color: NSColor.white.withAlphaComponent(0.85), bold: false))
         }
 

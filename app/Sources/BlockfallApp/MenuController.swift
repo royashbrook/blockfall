@@ -324,7 +324,7 @@ private final class HowToPlayOverlay: NSView {
             ("Space",               "Jump!"),
             ("Shift",               "Sneak / go down slowly"),
             ("Hold Left Click",     "Mine a block (break it!)"),
-            ("Right Click",         "Place a block from your hand"),
+            ("Right Click",         "Put down what is in your hand"),
             ("1 – 9",               "Pick a slot in your hotbar"),
             ("E",                   "Open / close your backpack"),
             ("C",                   "Switch Creative ↔ Survival mode"),
@@ -356,7 +356,7 @@ private final class HowToPlayOverlay: NSView {
             return row
         }
 
-        let encouragement = NSTextField(labelWithString: "💡 Tip: Start in Creative mode to build anything for free!")
+        let encouragement = NSTextField(labelWithString: "💡 Put eight torches in a grey village and see what happens!")
         encouragement.font = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 13), toHaveTrait: .italicFontMask)
         encouragement.textColor = NSColor(red: 0.95, green: 0.85, blue: 0.20, alpha: 0.85)
         encouragement.alignment = .center

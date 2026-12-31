@@ -3174,7 +3174,7 @@ fn mason_dialogue_accepts_all_stone_materials_without_a_camera_target() {
     w.debug_set_selected(0);
     assert!(w.debug_begin_villager_dialogue(mason));
     w.action(&donate);
-    assert!(w.debug_ach_toast().contains("stone, cobblestone, or stone bricks"));
+    assert!(w.debug_ach_toast().contains("I need stone"));
 }
 
 #[test]

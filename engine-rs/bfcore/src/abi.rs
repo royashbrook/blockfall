@@ -363,6 +363,8 @@ pub struct bf_hud_slot {
     pub _pad: u16,
 }
 
+/// Room for any message to the player. World::toast checks that they fit.
+pub const BF_MESSAGE_BYTES: usize = 128;
 pub const BF_HOTBAR_SLOTS: usize = 9;
 pub const BF_INVENTORY_SLOTS: usize = 36;
 
@@ -387,7 +389,7 @@ pub struct bf_hud_state {
     pub craftable_count: u8,
     pub oxygen: f32,
     pub look_name: [u8; 40],
-    pub achievement_toast: [u8; 48],
+    pub achievement_toast: [u8; BF_MESSAGE_BYTES],
     pub achievements_done: u8,
     pub achievements_total: u8,
     pub weather: u8,
@@ -728,10 +730,10 @@ mod parity {
         assert_eq!(size_of::<bf_colour_circle>(), 16, "bf_colour_circle");
         assert_eq!(size_of::<bf_camera>(), 188, "bf_camera");
         assert_eq!(size_of::<bf_hud_slot>(), 8, "bf_hud_slot");
-        assert_eq!(size_of::<bf_hud_state>(), 904, "bf_hud_state");
+        assert_eq!(size_of::<bf_hud_state>(), 984, "bf_hud_state");
         assert_eq!(size_of::<bf_quest_entry>(), 168, "bf_quest_entry");
         assert_eq!(size_of::<bf_quest_target>(), 68, "bf_quest_target");
-        assert_eq!(size_of::<bf_render_frame>(), 1176, "bf_render_frame");
+        assert_eq!(size_of::<bf_render_frame>(), 1256, "bf_render_frame");
         assert_eq!(size_of::<bf_gpu_buffer>(), 24, "bf_gpu_buffer");
         assert_eq!(size_of::<bf_gpu_allocator>(), 24, "bf_gpu_allocator");
         assert_eq!(size_of::<bf_event>(), 36, "bf_event");
@@ -933,12 +935,12 @@ mod parity {
         assert_eq!(offset_of!(bf_hud_state, oxygen), 760);
         assert_eq!(offset_of!(bf_hud_state, look_name), 764);
         assert_eq!(offset_of!(bf_hud_state, achievement_toast), 804);
-        assert_eq!(offset_of!(bf_hud_state, achievements_done), 852);
-        assert_eq!(offset_of!(bf_hud_state, achievements_total), 853);
-        assert_eq!(offset_of!(bf_hud_state, weather), 854);
-        assert_eq!(offset_of!(bf_hud_state, biome_name), 855);
-        assert_eq!(offset_of!(bf_hud_state, in_dim), 879);
-        assert_eq!(offset_of!(bf_hud_state, equipment), 880);
+        assert_eq!(offset_of!(bf_hud_state, achievements_done), 932);
+        assert_eq!(offset_of!(bf_hud_state, achievements_total), 933);
+        assert_eq!(offset_of!(bf_hud_state, weather), 934);
+        assert_eq!(offset_of!(bf_hud_state, biome_name), 935);
+        assert_eq!(offset_of!(bf_hud_state, in_dim), 959);
+        assert_eq!(offset_of!(bf_hud_state, equipment), 960);
     }
 
     #[test]
@@ -952,9 +954,9 @@ mod parity {
         assert_eq!(offset_of!(bf_render_frame, entities), 224);
         assert_eq!(offset_of!(bf_render_frame, entity_count), 232);
         assert_eq!(offset_of!(bf_render_frame, hud), 236);
-        assert_eq!(offset_of!(bf_render_frame, shadow_draws), 1144);
-        assert_eq!(offset_of!(bf_render_frame, shadow_draw_count), 1152);
-        assert_eq!(offset_of!(bf_render_frame, prop_instances), 1160);
-        assert_eq!(offset_of!(bf_render_frame, prop_instance_count), 1168);
+        assert_eq!(offset_of!(bf_render_frame, shadow_draws), 1224);
+        assert_eq!(offset_of!(bf_render_frame, shadow_draw_count), 1232);
+        assert_eq!(offset_of!(bf_render_frame, prop_instances), 1240);
+        assert_eq!(offset_of!(bf_render_frame, prop_instance_count), 1248);
     }
 }

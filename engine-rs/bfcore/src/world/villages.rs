@@ -493,9 +493,9 @@ impl<'c> World<'c> {
         });
         self.fx(1, target, 0);
         self.toast(if closed {
-            "The fortress portcullis rises."
+            "The gate goes up."
         } else {
-            "The fortress portcullis lowers."
+            "The gate comes down."
         });
         true
     }
@@ -980,7 +980,7 @@ impl<'c> World<'c> {
             None => return false,
         };
         if held.item == 0 {
-            self.toast("Hold the material you want to donate, then ask again.");
+            self.toast("Hold what you want to give, and ask again.");
             return true;
         }
         if !(4..=6).contains(&npc) {
@@ -1013,16 +1013,16 @@ impl<'c> World<'c> {
         match npc {
             4 => {
                 if self.effective_village_tier(ax, az) >= 3 {
-                    return (0, "Woodcutter: the city is built. Dov can still raise a fortress garrison.".into());
+                    return (0, "Woodcutter: We have all we need. Thank you!".into());
                 }
                 if !["oak_log", "birch_log", "pine_log"].contains(&name.as_str()) {
-                    return (0, "Woodcutter: I need oak, birch, or pine logs.".into());
+                    return (0, "Woodcutter: I need logs. Any kind of tree is fine!".into());
                 }
                 if self.raw_village_tier(ax, az) >= 2 {
-                    return (0, "Woodcutter: our stone walls need no more logs.".into());
+                    return (0, "Woodcutter: Our wall is made of stone now. No more logs!".into());
                 }
                 if stack.count < 2 {
-                    return (0, "Woodcutter: bring me more logs for the wall.".into());
+                    return (0, "Woodcutter: I need two logs for one piece of wall.".into());
                 }
                 let (built, wood, stone) = self.with_wall_land(ax, az, |w| {
                     let built = w.build_palisade_segment(ax, az, i32::from(stack.count / 2), Self::WALL_WOOD);
@@ -1033,7 +1033,7 @@ impl<'c> World<'c> {
                     if wood + stone >= Self::PALISADE_CELLS && self.raw_village_tier(ax, az) < 1 {
                         self.promote_village(ax, az, 1);
                     }
-                    return (0, "Woodcutter: our palisade is complete!".into());
+                    return (0, "Woodcutter: The wall is done! Thank you!".into());
                 }
                 let vs = self.village_state_mut(ax, az);
                 vs.wood_cells = wood;
@@ -1042,68 +1042,68 @@ impl<'c> World<'c> {
                     self.promote_village(ax, az, 1);
                 }
                 let text = if complete {
-                    "Woodcutter: our wall is complete! Ask Bria the mason to make it stone."
+                    "Woodcutter: The wall is done! The stone mason can make it stronger."
                 } else {
-                    "Woodcutter: the village wall grows!"
+                    "Woodcutter: Look, the wall is growing!"
                 };
                 ((built * 2) as u16, text.into())
             }
             5 => {
                 const STONE_NEEDED: i32 = 16;
                 if self.effective_village_tier(ax, az) >= 3 {
-                    return (0, "Mason: the city stands. Bring Dov iron for the outer fortress.".into());
+                    return (0, "Stone Mason: We have all the stone we need. Thank you!".into());
                 }
                 if !["stone_brick", "cobblestone", "stone"].contains(&name.as_str()) {
-                    return (0, "Stone Mason: I need stone, cobblestone, or stone bricks.".into());
+                    return (0, "Stone Mason: I need stone. Any kind is fine!".into());
                 }
                 let tier = self.raw_village_tier(ax, az);
                 if tier < 1 {
-                    return (0, "Mason: build Finn's wooden wall first, then I can make it stone.".into());
+                    return (0, "Stone Mason: First the woodcutter has to build a wall.".into());
                 }
                 if tier >= 2 {
-                    return (0, "Mason: the stonework is done. Speak to Dov the blacksmith next.".into());
+                    return (0, "Stone Mason: The stone wall is done! Now ask the blacksmith.".into());
                 }
                 let (used, progress) = self.add_progress(ax, az, stack.count, STONE_NEEDED);
                 if progress < STONE_NEEDED {
-                    return (used, format!("Mason: good stone. ({progress}/{STONE_NEEDED} for the upgrade)"));
+                    return (used, format!("Stone Mason: Good stone! {progress} of {STONE_NEEDED}."));
                 }
                 self.with_wall_land(ax, az, |w| {
                     w.upgrade_palisade_material(ax, az, Self::WALL_STONE);
                     w.stamp_stone_accents(ax, az);
                 });
                 self.promote_village(ax, az, 2);
-                (used, "Mason: cut stone and proud towers! Now Dov can forge the iron gate.".into())
+                (used, "Stone Mason: A stone wall! Now the blacksmith can make a gate.".into())
             }
             _ => {
                 const IRON_NEEDED: i32 = 8;
                 if !["iron_ingot", "raw_iron"].contains(&name.as_str()) {
-                    return (0, "Blacksmith: I need iron ingots or raw iron.".into());
+                    return (0, "Blacksmith: I need iron!".into());
                 }
                 let tier = self.effective_village_tier(ax, az);
                 if tier < 2 {
-                    return (0, "Blacksmith: get Bria to finish the stonework, then bring me iron.".into());
+                    return (0, "Blacksmith: First the stone mason has to build a wall.".into());
                 }
                 let fortifying = tier >= 3;
                 if fortifying && self.city_is_fortified(ax, az) {
-                    return (0, "Blacksmith: the fortress is secure and the garrison is on watch.".into());
+                    return (0, "Blacksmith: Our castle is done, and the guards are here!".into());
                 }
                 let needed = if fortifying { Self::FORTRESS_IRON_NEEDED } else { IRON_NEEDED };
                 let (used, progress) = self.add_progress(ax, az, stack.count, needed);
                 if progress < needed {
-                    let what = if fortifying { "fortress garrison" } else { "city gate" };
-                    return (used, format!("Blacksmith: fine iron. ({progress}/{needed} for the {what})"));
+                    let what = if fortifying { "castle" } else { "gate" };
+                    return (used, format!("Blacksmith: Good iron! {progress} of {needed} for the {what}."));
                 }
                 if !fortifying {
                     self.with_wall_land(ax, az, |w| w.stamp_iron_gate_and_lamps(ax, az));
                     self.promote_village(ax, az, 3);
-                    return (used, "Blacksmith: the city is built! Bring 32 more iron when you are ready to raise its fortress garrison.".into());
+                    return (used, "Blacksmith: The gate is done! With 32 more iron I can build a castle.".into());
                 }
                 self.stamp_fortress(ax, az);
                 let state = self.village_state_mut(ax, az);
                 state.fortified = true;
                 state.progress = 0;
                 self.villager_timer = 0.0;
-                (used, "Blacksmith: fortress complete! Four gates, a full outer wall, and a garrison now guard every city street.".into())
+                (used, "Blacksmith: The castle is done! Four gates, and guards at night!".into())
             }
         }
     }

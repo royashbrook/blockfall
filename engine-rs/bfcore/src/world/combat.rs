@@ -83,7 +83,7 @@ impl<'c> World<'c> {
             let cr = self.creatures[idx].clone();
             self.drop_creature_loot(&cr);
             if cr.carrying_light && self.return_stolen_village_light(cr.home_x, cr.home_z) {
-                self.toast("You recovered a stolen village ward-light.");
+                self.toast("You got the light back!");
             }
             self.creatures.remove(idx);
             self.creatures_calmed += 1;

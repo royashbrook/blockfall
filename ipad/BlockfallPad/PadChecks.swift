@@ -29,6 +29,7 @@ enum PadChecks {
             await damagedWorld(in: window)
             await leavingWithoutASave(in: window)
             await inTheBackground(in: window)
+            await readingAndVillagers(in: window)
             await playingTogether(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
@@ -190,6 +191,35 @@ enum PadChecks {
         view.subviews.contains { !$0.isHidden && (($0 as? UILabel)?.text?.contains(text) == true || says(text, in: $0)) }
     }
 
+    /// The backpack, a barrel and a villager stop the clock, and villagers give their quests (#364).
+    private static func readingAndVillagers(in window: UIWindow) async {
+        begin("reading, and villagers")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        root.showGame(saveDir: worlds.appendingPathComponent("Reading"), fresh: true, seed: 24)
+        guard let game = root.currentGame, let renderer = game.renderer, let view = game.gameView else { check(false, "no game"); return }
+        check(!renderer.worldWaits, "control: the clock runs during play")
+        view.toggleInventory(open: true)
+        check(renderer.worldWaits, "it must wait while the backpack is open")
+        view.toggleInventory(open: false)
+        view.setChestPanel(open: true)
+        check(renderer.worldWaits, "and while a barrel is open")
+        view.setChestPanel(open: false)
+        check(!renderer.worldWaits, "and go on after that")
+        for _ in 0..<50 where game.presentedViewController != nil { await pause(0.1) }   // an earlier message going away
+        renderer.onDialogue?(3)
+        await pause(1)
+        let lena = game.presentedViewController as? UIAlertController
+        check(renderer.worldWaits, "and while a villager talks")
+        check(lena?.message?.contains("I love plants") == true, "she must say her own words, she says \(lena?.message ?? "nothing")")
+        check(lena?.actions.contains { $0.title == "What are you cooking?" } == true, "and the player can ask about her quest")
+        picture(of: window, "villager")
+        lena?.dismiss(animated: false)
+        await pause(0.3)
+        root.showWorldMenu()
+    }
+
     /// From the pause screen into a friend's world, and what the screen says on the way.
     private static func playingTogether(in window: UIWindow) async {
         begin("playing together")
@@ -285,7 +315,7 @@ enum PadChecks {
     /// Their size in a real window on iPadOS 27.
     private static let realWindowButtons = CGSize(width: 66, height: 43)
 
-    private static let screens = ["worlds", "play", "message", "pack", "barrel", "pause", "together", "settings", "map"]
+    private static let screens = ["worlds", "play", "wake", "message", "pack", "barrel", "pause", "together", "settings", "map"]
 
     private static func layouts(in window: UIWindow) async {
         let runs = screens.map { (TouchControlSize.large, $0, CGSize?.none) }
@@ -300,7 +330,7 @@ enum PadChecks {
                 for size in sizes {
                     window.frame = CGRect(origin: .zero, size: size)
                     window.layoutIfNeeded()
-                    if ["play", "message"].contains(screen) { refill() }   // the next frame of the game does this
+                    if ["play", "wake", "message"].contains(screen) { refill() }   // the next frame of the game does this
                     await pause(0.05)
                     window.layoutIfNeeded()
                     for problem in problems(in: views(), window: window) {
@@ -381,11 +411,24 @@ enum PadChecks {
         village.present = 1; village.tier = 2
         fill(&village.want, "iron")
         game.hud.setVillage(village)
+        game.hud.setPeers([])
 
         switch screen {
         case "play": return { [game.hud] }
+        case "wake":
+            fill(&state.quest_objective, "Put a torch where the gold sparks fly.")
+            village.present = 2
+            game.hud.setVillage(village)
+            game.hud.setPeers([
+                HUDView.PeerMarker(onScreen: true, screenPt: CGPoint(x: 300, y: 380), edgeDir: .zero, distM: 12, color: .systemYellow, label: "Torch"),
+                HUDView.PeerMarker(onScreen: false, screenPt: .zero, edgeDir: CGVector(dx: 0.8, dy: 0.6), distM: 640, color: .systemYellow, label: "Village"),
+            ])
+            refill()
+            check(says("Tap your torches", in: game.hud), "it must say which slot to tap")
+            return { [game.hud] }
         case "message":
-            fill(&state.achievement_toast, "Update Blockfall on both to play together.")
+            // The longest there may be, see BF_MESSAGE_BYTES.
+            fill(&state.achievement_toast, String(repeating: "You got 8 torches and more! ", count: 5).prefix(126) + "!")
             refill()
             return { [game.hud] }
         case "together":
@@ -413,8 +456,9 @@ enum PadChecks {
         return { [game.presentedViewController?.view].compactMap { $0 } }
     }
 
-    private static func fill<T>(_ field: inout T, _ text: String) {
+    private static func fill<T>(_ field: inout T, _ text: some StringProtocol) {
         withUnsafeMutableBytes(of: &field) { raw in
+            for i in raw.indices { raw[i] = 0 }
             for (i, byte) in text.utf8.prefix(raw.count - 1).enumerated() { raw[i] = byte }
         }
     }

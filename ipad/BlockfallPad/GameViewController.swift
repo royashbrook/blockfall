@@ -19,6 +19,7 @@ final class GameViewController: UIViewController {
     let togetherOverlay = TogetherOverlay()
     private var controllerObservers: [NSObjectProtocol] = []
     private var dialoguePresented = false
+    private var words = Dialogue()
     private var sceneIsActive = false
     private var loadFailure: String?
     private var lostNote: String?
@@ -147,6 +148,9 @@ final class GameViewController: UIViewController {
             renderer.onDialogue = { [weak self] npcId in
                 DispatchQueue.main.async { self?.showDialogue(npcId: npcId) }
             }
+            words.load()
+            words.questState = { [weak renderer] in renderer?.questState($0) ?? 0 }
+            words.villageTier = { [weak renderer] in renderer?.villageTier ?? 0 }
             togetherOverlay.together = renderer.together
             renderer.together?.onChange = { [weak self, weak renderer] in
                 self?.togetherOverlay.refresh()
@@ -447,18 +451,27 @@ final class GameViewController: UIViewController {
         hud.resetTouchControls()
         gameView.setInterfaceBlocked(true)
 
+        guard let npc = words.npc(npcId) else { finishDialogue(); return }
         let lookedName = renderer?.lookName ?? ""
-        let name = lookedName.isEmpty ? "Villager" : lookedName
-        let alert = UIAlertController(
-            title: name,
-            message: "How can we help this town?",
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: "Donate what is needed", style: .default) {
-            [weak self] _ in
-            self?.gameView.requestDonate()
-            self?.finishDialogue()
-        })
+        say(words.start(npc), npc, npcId, lookedName.contains(" the ") ? lookedName : npc.name)
+    }
+
+    /// One thing the villager says, with what the player can answer.
+    private func say(_ nodeId: Int, _ npc: DialogueNPC, _ npcId: Int, _ name: String) {
+        guard let node = words.node(nodeId, of: npc) else { finishDialogue(); return }
+        let alert = UIAlertController(title: name, message: words.text(node), preferredStyle: .alert)
+        for choice in words.choices(node, of: npc) {
+            alert.addAction(UIAlertAction(title: choice.label, style: .default) { [weak self] _ in
+                if let quest = node.gives_quest { self?.renderer?.sideQuestTalk(questId: UInt32(quest)) }
+                self?.say(choice.target, npc, npcId, name)
+            })
+        }
+        if let what = [4: "logs", 5: "stone", 6: "iron"][npcId] {
+            alert.addAction(UIAlertAction(title: "Give the \(what) I hold", style: .default) { [weak self] _ in
+                self?.gameView.requestDonate()
+                self?.finishDialogue()
+            })
+        }
         if let offers = renderer?.tradeOffers(npcId: Int32(npcId)) {
             for (index, offer) in offers.prefix(4).enumerated() {
                 let title = "\(offer.giveCount) \(itemName(offer.giveItem)) → "
@@ -469,7 +482,8 @@ final class GameViewController: UIViewController {
                 })
             }
         }
-        alert.addAction(UIAlertAction(title: "Done", style: .cancel) { [weak self] _ in
+        // On the iPad there is no way out of an alert without a button.
+        alert.addAction(UIAlertAction(title: "Close", style: .cancel) { [weak self] _ in
             self?.finishDialogue()
         })
         present(alert, animated: true)

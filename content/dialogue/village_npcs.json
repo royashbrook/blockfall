@@ -1,248 +1,252 @@
 [
   {
     "npc_id": 1,
-    "name": "Elder Mira",
-    "root": 0,
+    "name": "Elder",
     "nodes": [
       {
         "id": 0,
-        "text": "Hello there, young builder! Our world has lost its colors. Grey is swallowing everything. But I believe you can help us bring it back!",
+        "text": "Hello, friend! I am so happy you are here. Some villages are still grey and fast asleep.",
         "choices": [
-          { "label": "How can I help?", "goto": 1 },
-          { "label": "What happened?", "goto": 2 },
-          { "label": "What follows the Grey?", "goto": 6 },
-          { "label": "Got any wise advice?", "goto": 4 },
+          { "label": "How do I wake them?", "goto": 1 },
+          { "label": "What is the Grey?", "goto": 2 },
+          { "label": "Do you know a trick?", "goto": 4 },
           { "label": "Tell me a story!", "goto": 5 },
-          { "label": "Maybe later.", "goto": -1 }
+          { "label": "Bye!", "goto": -1 }
         ]
       },
       {
         "id": 1,
-        "text": "Start small. Eight torches around a settlement awaken its light ward and drive the Grey from every street. Ancient beacons can reclaim the wilds beyond. Here, let me give you a task.",
-        "gives_quest": 1,
+        "text": "Put eight torches in a grey village. Every torch brings back some color. The last one wakes everybody up!",
         "choices": [
-          { "label": "I will do it!", "goto": -1 }
+          { "label": "I can do that!", "goto": -1 },
+          { "label": "How do I make torches?", "goto": 3 }
         ]
       },
       {
         "id": 2,
-        "text": "The Dim Barrens grew from the east. First color faded, then songs lost their rhythm, stories lost their middles, and living shapes went hollow. Ancient beacons once held it back, but they have gone dark.",
+        "text": "It took the color first. Then the songs stopped, and everybody fell asleep. Nobody knows where it came from. But it does not like light!",
         "choices": [
-          { "label": "Tell me more.", "goto": 3 },
+          { "label": "Who lives in the Grey?", "goto": 6 },
           { "label": "I will help!", "goto": 1 }
         ]
       },
       {
         "id": 3,
-        "text": "Eight village torches weave a close light ward; old beacons carry that same color much farther. Strong walls and trained guards keep the ward standing while the Grey tests it at night.",
+        "text": "You need a stick and some coal. Look for black dots in the stone, that is coal. Then open your backpack and make torches.",
         "choices": [
-          { "label": "Let us begin.", "goto": -1 }
+          { "label": "Thank you!", "goto": 0 }
         ]
       },
       {
         "id": 4,
-        "text": "Wisdom? Of course! Always carry a torch, never trust a cave that giggles, and if a chicken stares at you, stare right back. Blink first and it owns your hat now. Those are the rules.",
+        "text": "Of course! Always take a torch with you. Never trust a cave that giggles. And if a chicken stares at you, stare right back!",
         "choices": [
-          { "label": "Ha! Thanks, Elder.", "goto": 0 }
+          { "label": "Ha! Thank you!", "goto": 0 }
         ]
       },
       {
         "id": 5,
-        "text": "A story! Once, a brave hero set off to save the whole world, and then... hmm. I forgot the middle part. And the end. Old brains are like buckets with holes. But it was VERY exciting! Trust me.",
+        "text": "Once a hero went out to save the world, and then... hmm. I forgot the middle. And the end. But it was VERY exciting!",
         "choices": [
-          { "label": "Best story ever.", "goto": 0 }
+          { "label": "Best story ever!", "goto": 0 }
         ]
       },
       {
         "id": 6,
-        "text": "We know their ranks by what they do. Smudgelings steal light. Hollows march where color has emptied out. Crooked Heralds conduct them with broken, jerky steps. A Dim Ramlord comes only when the Grey means to crack a ward.",
+        "text": "Smudgelings take lights away. Hollows walk slowly and look for color. They only come at night, and never into a village that is awake.",
         "choices": [
-          { "label": "Why grow a city?", "goto": 7 },
-          { "label": "Where did they come from?", "goto": 8 },
-          { "label": "I understand.", "goto": 0 }
-        ]
-      },
-      {
-        "id": 7,
-        "text": "A village wall stops strays. A town fields more guards. A city has stone, iron, lamps, and enough defenders to hold the lesser Grey — but a Ramlord still needs your help.",
-        "choices": [
-          { "label": "Then we build.", "goto": 0 }
-        ]
-      },
-      {
-        "id": 8,
-        "text": "No one truly knows. Some old songs call it a hunger between stars; others say it is the shadow of a forgotten promise. We know its symptoms and how light resists it. The source remains beyond our oldest story.",
-        "choices": [
-          { "label": "The mystery can wait.", "goto": 0 }
+          { "label": "Good to know!", "goto": 0 }
         ]
       }
     ]
   },
   {
     "npc_id": 2,
-    "name": "Builder Tom",
-    "root": 0,
+    "name": "Builder",
     "nodes": [
       {
         "id": 0,
-        "text": "Hey! Good timing. I am trying to fix up the village but we are short on supplies. Can you help me out?",
+        "text": "Hi! I build things! Some of them even stay up.",
         "choices": [
-          { "label": "Sure, what do you need?", "goto": 1 },
-          { "label": "How is the building going?", "goto": 4 },
+          { "label": "Can I help you?", "goto": 2 },
+          { "label": "How do I make tools?", "goto": 1 },
           { "label": "Any building tips?", "goto": 5 },
-          { "label": "Built anything cool?", "goto": 6 },
-          { "label": "Not right now.", "goto": -1 }
+          { "label": "What did you build?", "goto": 6 },
+          { "label": "Bye!", "goto": -1 }
         ]
       },
       {
         "id": 1,
-        "text": "First things first: you need a crafting table. Four planks in a square. Once you have one, stone tools and proper building become possible.",
-        "gives_quest": 3,
+        "text": "Chop a tree and make planks. Four planks make a crafting table. Then you can make tools from sticks and wood, or sticks and stone.",
         "choices": [
-          { "label": "On it!", "goto": -1 }
+          { "label": "Thank you!", "goto": 0 }
         ]
       },
       {
         "id": 2,
-        "text": "Nice work! With stone tools you can mine proper stone. Bring me some stone bricks for the walls. They look much better than cobblestone.",
+        "text": "Yes, please! I need strong bricks. Can you dig 32 stone and make 8 stone bricks?",
+        "doing": "How are the bricks coming along? You need 32 stone and 8 stone bricks.",
+        "ready": "What great bricks! Thank you! This is for you.",
         "gives_quest": 103,
         "choices": [
-          { "label": "I will get right on it.", "goto": -1 }
-        ]
-      },
-      {
-        "id": 4,
-        "text": "Going GREAT, mostly! I measured twice and cut once, then noticed I was holding the plank upside down. Building is ten percent skill and ninety percent oops. Good old cobblestone never judges me.",
-        "choices": [
-          { "label": "Hang in there, Tom!", "goto": 0 }
+          { "label": "OK!", "goto": -1 }
         ]
       },
       {
         "id": 5,
-        "text": "Tip one: a door is just a wall that changed its mind. Tip two: if a wall looks wobbly, squint until it looks fine. Tip three: never build a roof while standing ON the roof. I learned that one the bumpy way.",
+        "text": "A door is just a wall that changed its mind. And never build a roof while you stand ON the roof. I learned that the bumpy way.",
         "choices": [
-          { "label": "Solid advice... mostly.", "goto": 0 }
+          { "label": "Good tips!", "goto": 0 }
         ]
       },
       {
         "id": 6,
-        "text": "I once built a grand tower! Well, half a tower. The other half is also somewhere. Possibly underground. Possibly in a tree. We do not talk about the tower. The tower does not talk about us either.",
+        "text": "A big tower! Well, half a tower. The other half is somewhere. Maybe in a tree. We do not talk about the tower.",
         "choices": [
-          { "label": "RIP, the tower.", "goto": 0 }
+          { "label": "Poor tower.", "goto": 0 }
         ]
       }
     ]
   },
   {
     "npc_id": 3,
-    "name": "Herbalist Lena",
-    "root": 0,
+    "name": "Herbalist",
     "nodes": [
       {
         "id": 0,
-        "text": "Welcome! I study the plants and creatures of our land. The grey has been hard on them too. The animals seem frightened and lost.",
+        "text": "Hello! I love plants and animals.",
         "choices": [
-          { "label": "How can I help the animals?", "goto": 1 },
-          { "label": "What else do you study?", "goto": 2 },
-          { "label": "Do you really talk to plants?", "goto": 4 },
-          { "label": "What do the animals say?", "goto": 5 },
-          { "label": "Any plant gossip?", "goto": 6 },
-          { "label": "Good to know.", "goto": -1 }
+          { "label": "Can I help the animals?", "goto": 1 },
+          { "label": "What are you cooking?", "goto": 2 },
+          { "label": "Do you talk to plants?", "goto": 4 },
+          { "label": "What do animals say?", "goto": 5 },
+          { "label": "Bye!", "goto": -1 }
         ]
       },
       {
         "id": 1,
-        "text": "You can befriend them with food! Woolly lambs love berry clusters. Befriend two and use their wool. I think it helps the lambs feel safe.",
+        "text": "Yes! Hold some berries and click on a lamb, and it will be your friend. Can you make friends with two lambs, and put down 4 wool blocks for their bed?",
+        "doing": "Did you find the lambs? Give them berries. And do not forget the 4 wool blocks for their bed!",
+        "ready": "The lambs look so happy! Thank you! This is for you.",
         "gives_quest": 101,
         "choices": [
-          { "label": "That sounds wonderful!", "goto": -1 }
+          { "label": "OK!", "goto": -1 }
         ]
       },
       {
         "id": 2,
-        "text": "I make healing stews from mushrooms. The pine forest has plenty, but I am too busy here. Could you collect some for me?",
+        "text": "Mushroom soup! But I need more mushrooms. They grow in the woods. Can you find 8?",
+        "doing": "Are you still looking for mushrooms? Look under the trees!",
+        "ready": "Eight mushrooms! Now I can make soup. Here, this is for you.",
         "gives_quest": 102,
         "choices": [
-          { "label": "Of course!", "goto": -1 }
+          { "label": "OK!", "goto": -1 }
         ]
       },
       {
         "id": 4,
-        "text": "Every single day! The mushrooms are wonderful listeners. The cactus, between us, is a little prickly about feedback. And the flowers? They just blush and say nothing at all.",
+        "text": "Every day! Mushrooms are good at listening. The flowers just blush.",
         "choices": [
-          { "label": "You are funny, Lena.", "goto": 0 }
+          { "label": "You are funny!", "goto": 0 }
         ]
       },
       {
         "id": 5,
-        "text": "Oh, they have OPINIONS. The lambs mostly say baa, which means snacks please. The chickens think they are in charge of everything. And between us... the chickens might be right. Do not tell the chickens I said that.",
+        "text": "The lambs say baa. That means snacks, please! The chickens think they are the boss. They may be right. Do not tell them!",
         "choices": [
-          { "label": "Your secret is safe.", "goto": 0 }
-        ]
-      },
-      {
-        "id": 6,
-        "text": "The mushrooms told me a secret, but it was very quiet and also mushroom flavored, so I missed it. The ferns are terribly dramatic. The moss just vibes. The moss always vibes. Be more like the moss.",
-        "choices": [
-          { "label": "Wise words from the moss.", "goto": 0 }
+          { "label": "I will not tell!", "goto": 0 }
         ]
       }
     ]
   },
   {
     "npc_id": 4,
-    "name": "Woodcutter Finn",
-    "root": 0,
+    "name": "Woodcutter",
+    "roots": [{ "tier": 0, "node": 0 }, { "tier": 1, "node": 10 }],
     "nodes": [
       {
         "id": 0,
-        "text": "I am the village woodcutter! Our homes are open to the wild. Bring me logs and I will raise a strong wooden wall around us. Just hand me logs while we talk and watch our palisade grow!",
+        "text": "Hi! I cut wood. I want to build a wall around our village. Can you bring me logs? Hold them, talk to me and press the blue button.",
         "choices": [
-          { "label": "How many logs do you need?", "goto": 1 },
-          { "label": "Why a wall?", "goto": 2 },
-          { "label": "I will gather some.", "goto": -1 }
+          { "label": "How many?", "goto": 1 },
+          { "label": "OK!", "goto": -1 }
         ]
       },
       {
         "id": 1,
-        "text": "As many as you can spare! Every couple of logs becomes another section of wall. Keep them coming and we will have a full palisade in no time.",
+        "text": "Two logs make one piece of wall. Chop down a few trees and you can see it grow!",
         "choices": [
-          { "label": "On it!", "goto": -1 }
+          { "label": "OK!", "goto": -1 }
         ]
       },
       {
-        "id": 2,
-        "text": "A wall keeps roaming creatures and Grey Smudgelings outside the streets. Once it is up, ask Bria the stone mason; Hollows hit harder, and stronger walls give our guards room to answer.",
+        "id": 10,
+        "text": "Look at our wall! You helped me build it. Thank you!",
         "choices": [
-          { "label": "Good thinking.", "goto": 0 }
+          { "label": "It looks great!", "goto": -1 }
         ]
       }
     ]
   },
   {
     "npc_id": 5,
-    "name": "Stone Mason Bria",
-    "root": 0,
+    "name": "Stone Mason",
+    "roots": [{ "tier": 0, "node": 0 }, { "tier": 1, "node": 1 }, { "tier": 2, "node": 10 }],
     "nodes": [
       {
         "id": 0,
-        "text": "Stone mason, at your service. Once Finn's wooden wall is complete, hold stone, cobblestone, or stone bricks and choose Donate. I will take the useful stack at once, reinforce the wall, and raise proud towers against the Hollows.",
+        "text": "Hi! I work with stone. First the woodcutter builds a wall of wood. Then I can make it stronger.",
         "choices": [
-          { "label": "Sounds grand!", "goto": -1 }
+          { "label": "See you then!", "goto": -1 }
+        ]
+      },
+      {
+        "id": 1,
+        "text": "The wall looks good! Now I can make it from stone. Can you bring me 16 stone? Hold them, talk to me and press the blue button.",
+        "choices": [
+          { "label": "OK!", "goto": -1 }
+        ]
+      },
+      {
+        "id": 10,
+        "text": "Stone walls and tall towers! We did that together. Thank you!",
+        "choices": [
+          { "label": "It looks great!", "goto": -1 }
         ]
       }
     ]
   },
   {
     "npc_id": 6,
-    "name": "Blacksmith Dov",
-    "root": 0,
+    "name": "Blacksmith",
+    "roots": [{ "tier": 0, "node": 0 }, { "tier": 2, "node": 1 }, { "tier": 3, "node": 2 }, { "tier": 4, "node": 10 }],
     "nodes": [
       {
         "id": 0,
-        "text": "After the City gate, bring me 32 more iron. I will wall every home, fit four portcullises, and muster a night garrison. The map marks the safe Fortress with crossed swords.",
+        "text": "Hi! I work with iron. When the stone wall is ready, I will make a gate for it.",
         "choices": [
-          { "label": "I look forward to it.", "goto": -1 }
+          { "label": "See you then!", "goto": -1 }
+        ]
+      },
+      {
+        "id": 1,
+        "text": "What a wall! It needs a gate and lamps. Can you bring me 8 iron? Hold it, talk to me and press the blue button.",
+        "choices": [
+          { "label": "OK!", "goto": -1 }
+        ]
+      },
+      {
+        "id": 2,
+        "text": "I have a big plan: a castle wall around the whole city, with four gates and guards! For that I need 32 iron.",
+        "choices": [
+          { "label": "OK!", "goto": -1 }
+        ]
+      },
+      {
+        "id": 10,
+        "text": "Four gates, a big wall and guards at night. This is the best castle ever. Thank you!",
+        "choices": [
+          { "label": "It looks great!", "goto": -1 }
         ]
       }
     ]

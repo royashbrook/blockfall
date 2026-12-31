@@ -152,7 +152,7 @@ impl<'c> World<'c> {
         self.totem_next += 1;
         let num = self.totem_next;
         self.totems.push(TotemMark { pos: w, num });
-        self.toast(&format!("Totem {} placed! Press M to see your map.", num));
+        self.toast(&format!("Totem {} is on your map now!", num));
     }
 
     /// Unregister the marker for a broken warp totem block. The item refund
@@ -206,7 +206,7 @@ impl<'c> World<'c> {
             return;
         }
         let label = self.settlement_class_at(key.0, key.1).label();
-        self.toast(&format!("{label} discovered! It is on your map now (M)."));
+        self.toast(&format!("You found a {}! It is on your map now.", label.to_lowercase()));
     }
 
     /// False when it is on the map already, or that is full.

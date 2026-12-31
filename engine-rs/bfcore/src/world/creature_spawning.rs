@@ -329,11 +329,6 @@ impl<'c> World<'c> {
 
     pub(super) fn spawn_settlement_assault(&mut self, ax: i32, az: i32, tier: u8) -> i32 {
         let anchor = (Self::wrap_block(ax), Self::wrap_block(az));
-        let ward_lit = self
-            .villages
-            .get(&anchor)
-            .map(|v| v.lights >= 8)
-            .unwrap_or(false);
         let wanted = self.settlement_assault_size(ax, az, tier);
         let siege_wave = tier >= 3 && self.assault_wave_serial % 3 == 0;
         self.assault_wave_serial = self.assault_wave_serial.wrapping_add(1);
@@ -416,25 +411,13 @@ impl<'c> World<'c> {
             spawned += 1;
         }
         if spawned > 0 {
-            let place = match tier {
-                3 => "city",
-                2 => "town",
-                _ => "village",
-            };
-            let ward = if ward_lit {
-                " The light ward flares."
+            self.toast(if siege_wave {
+                "Look out! A Dim Ramlord is coming!"
+            } else if tier >= 3 {
+                "Look out! A Crooked Herald and its helpers are coming!"
             } else {
-                ""
-            };
-            self.toast(&format!(
-                "Night assault! {spawned} attackers approach the {place}.{ward}"
-            ));
-            if tier >= 3 {
-                self.toast("A Crooked Herald conducts the Grey beyond the lights.");
-            }
-            if siege_wave {
-                self.toast("Siege horns answer — a Dim Ramlord advances on the ward!");
-            }
+                "Look out! Smudgelings want to take the lights!"
+            });
         }
         spawned
     }

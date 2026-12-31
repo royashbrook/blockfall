@@ -296,6 +296,21 @@ fn there_is_always_one_next_thing_to_do() {
 }
 
 #[test]
+fn a_reward_says_what_it_is() {
+    let (mut kid, village) = begin("reward", 24);
+    wake(&mut kid, village);
+    let mut said = Vec::new();
+    for _ in 0..300 {
+        if said.last() != Some(&kid.message()) {
+            said.push(kid.message());
+        }
+        kid.step(&idle());
+    }
+    assert!(said.iter().any(|m| m == "You got 8 torches and 4 berry clusters!"), "{said:?}");
+    kid.close();
+}
+
+#[test]
 fn no_night_comes_before_the_village_is_awake() {
     let (mut kid, village) = begin("night", 24);
     let w = kid.game.w();

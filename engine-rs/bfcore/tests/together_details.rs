@@ -388,7 +388,7 @@ fn too_much_new_land_is_said_plainly() {
     }
     let said: Vec<String> = out.borrow().iter().filter(|m| m.2[0] == 12 && m.2.len() > 10).map(|m| String::from_utf8_lossy(&m.2[10..]).into_owned()).collect();
     assert_eq!(said.len(), 20, "{said:?}");
-    assert!(said.iter().all(|t| t.contains("a lot of new land")), "{said:?}");
+    assert!(said.iter().all(|t| t.contains("a lot at once")), "{said:?}");
 }
 
 /// The host's game crashes a few seconds after a guest put something in a barrel: it is in

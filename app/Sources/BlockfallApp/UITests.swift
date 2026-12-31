@@ -38,6 +38,8 @@ final class UITests: NSObject {
             heldKeys(device)
             onePress(device)
             readingStopsTheClock(device)
+            wholeMessages()
+            whatVillagersSay()
             pauseMenu(device)
             characterEditor(device)
             anotherApp(device)
@@ -519,6 +521,64 @@ final class UITests: NSObject {
             close()
         }
         check(!renderer.worldWaits, "and run again after the last one")
+    }
+
+    /// #364: the longest message there may be is on the screen whole, at every text size.
+    private func wholeMessages() {
+        begin("whole messages")
+        for (w, h, scale) in [(1280, 800, 1.0), (900, 600, 1.0), (1280, 800, 2.0)] as [(CGFloat, CGFloat, CGFloat)] {
+            /// How much of the picture a message of so many letters fills.
+            func ink(_ letters: Int) -> Int {
+                let hud = HUDView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+                hud.hudScale = scale
+                var state = bf_hud_state()
+                state.health = 20
+                withUnsafeMutableBytes(of: &state.achievement_toast) { raw in
+                    check(raw.count == Int(BF_MESSAGE_BYTES), "control: the room in the engine")
+                    for i in 0..<letters { raw[i] = i % 6 == 5 ? 32 : 77 }   // MMMMM MMMMM
+                }
+                hud.update(from: state)
+                if letters > 100 { shot(hud, NSSize(width: w, height: h), "message-\(Int(w))-\(Int(scale))") }
+                guard let rep = hud.bitmapImageRepForCachingDisplay(in: hud.bounds) else { return 0 }
+                hud.cacheDisplay(in: hud.bounds, to: rep)
+                var gold = 0
+                let step = 2
+                for y in stride(from: 0, to: rep.pixelsHigh / 2, by: step) {
+                    for x in stride(from: 0, to: rep.pixelsWide, by: step) {
+                        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if c.alphaComponent > 0.9, c.redComponent > 0.9, c.greenComponent > 0.7, c.blueComponent < 0.5 { gold += 1 }
+                    }
+                }
+                return gold
+            }
+            let short = ink(30), long = ink(Int(BF_MESSAGE_BYTES) - 1)
+            // Four times the letters. The frame around them is gold too, so a little less.
+            check(short > 100 && Double(long) > Double(short) * 2.8, "\(Int(w)), text \(scale): \(long) dots for 127 letters, \(short) for 30")
+        }
+    }
+
+    /// #364: nobody asks for what is done, and each stage of a quest has its own words.
+    private func whatVillagersSay() {
+        begin("what villagers say")
+        var words = Dialogue()
+        words.load()
+        check(words.npcs.count == 6, "six villagers, not \(words.npcs.count)")
+        guard let lena = words.npc(3), let finn = words.npc(4), let root = words.node(words.start(lena), of: lena),
+              let soup = lena.nodes.first(where: { $0.gives_quest == 102 }) else { check(false, "nobody there"); return }
+        func asks() -> Bool { words.choices(root, of: lena).contains { $0.target == soup.id } }
+        var said: [String] = []
+        for state in 0...2 {
+            words.questState = { $0 == 102 ? state : 0 }
+            check(asks(), "the soup must be there to talk about in state \(state)")
+            said.append(words.text(soup))
+        }
+        check(Set(said).count == 3, "asking, waiting and thanking must be different: \(said)")
+        words.questState = { $0 == 102 ? 3 : 0 }
+        check(!asks(), "nobody may ask for soup again once it is done")
+        words.villageTier = { 0 }
+        let before = words.start(finn)
+        words.villageTier = { 1 }
+        check(words.start(finn) != before, "the woodcutter may not ask for logs when the wall is built")
     }
 
     // ---- the pause menu ----------------------------------------------------

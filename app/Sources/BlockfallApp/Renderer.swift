@@ -373,6 +373,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let e = engine else { return }
         _ = bf_side_quest_talk(e, questId)
     }
+    func questState(_ id: Int) -> Int { engine.map { Int(bf_side_quest_state($0, UInt32(id))) } ?? 0 }
+    /// 0 to 3, and 4 when it is a fortress. 0 when there is no village.
+    var villageTier: Int {
+        var v = bf_village_view()
+        guard let e = engine, bf_village_query(e, &v) == BF_OK, v.present != 0 else { return 0 }
+        return v.tier == 3 && v.want.0 == 0 ? 4 : Int(v.tier)   // nothing left to want
+    }
     func inventoryCount(item: UInt16) -> Int {
         guard let h = lastHudState else { return 0 }
         var n = 0

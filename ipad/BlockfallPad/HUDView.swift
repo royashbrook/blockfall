@@ -74,6 +74,8 @@ final class HUDView: UIView {
     private var minimapWanted = true
     private var fitted: (CGRect, TouchControlSize, CGSize)?
     private var smallTexts = false
+    /// So narrow that a long message needs the room of the texts under it.
+    private var narrowTexts = false
     /// Sizes that follow the window; fitWindow() sets them.
     private lazy var joystickSide = joystick.widthAnchor.constraint(equalToConstant: 160)
     private lazy var jumpWidth = jumpButton.widthAnchor.constraint(equalToConstant: 104)
@@ -162,12 +164,13 @@ final class HUDView: UIView {
                 + "\(Int(self.playerZ.rounded())) \(compass)"
             let news = [message, self.togetherNote].filter { !$0.isEmpty }.joined(separator: "\n")
             Self.say(news, in: self.messageLabel)
+            self.villageLabel.alpha = self.narrowTexts && !news.isEmpty ? 0 : 1
             // While a village is to be woken, how to do that matters more than what it is called.
             let hint = self.hint(hotbar.map(\.item), Int(state.selected_slot))
             let quest = !hint.isEmpty ? "\(questObjective)\n\(hint)"
                 : self.smallTexts ? questObjective : "\(questTitle)\n\(questObjective)"
             // In the smallest windows there is room for one of them.
-            Self.say(questTitle.isEmpty || (self.smallTexts && !news.isEmpty) ? "" : quest, in: self.questLabel)
+            Self.say(questTitle.isEmpty || ((self.smallTexts || self.narrowTexts) && !news.isEmpty) ? "" : quest, in: self.questLabel)
             Self.say(lookName, in: self.targetLabel)
             self.inventoryVisible = state.inventory_open != 0
             self.inventoryPanel.isHidden = !self.inventoryVisible
@@ -222,12 +225,13 @@ final class HUDView: UIView {
         }
         let wanted = cString(from: &village.want)
         let text: String
+        let name = ["Village", "Village with a wall", "Town", "City"][min(3, Int(village.tier))]
+        let help = ["wood": "Bring the woodcutter logs", "stone": "Bring the stone mason stone", "iron": "Bring the blacksmith iron",
+                    "garrison": "Bring the blacksmith 32 iron"][wanted] ?? "Your castle!"
         if village.ward_active != 0 {
-            text = "Town ward restored · tier \(village.tier)"
-        } else if village.tier >= 3 {
-            text = "Town built · light \(village.lights)/8 torches"
+            text = "\(name) · \(help)"
         } else {
-            text = "Town tier \(village.tier) · needs \(wanted.isEmpty ? "help" : wanted)"
+            text = "\(name) · \(village.lights) of 8 torches"
         }
         onMain { [weak self] in self.map { Self.say(text, in: $0.villageLabel) } }
     }
@@ -323,6 +327,7 @@ final class HUDView: UIView {
         // what you look at make way for the controls.
         let small = height < 560 && !wide
         smallTexts = small
+        narrowTexts = !wide && width < 500
         notes.spacing = small ? 3 : 6
         notesUnderButtons.constant = small ? 4 : 8
         for (label, room) in [(statusLabel, notesWidth.constant), (villageLabel, notesWidth.constant),

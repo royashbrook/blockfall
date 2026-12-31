@@ -1053,7 +1053,7 @@ impl<'c> World<'c> {
                             c.carrying_light = true;
                             c.assault_goal.y = NO_FLOOR;
                             self.fx(8, stolen_at, 0);
-                            self.toast("A Smudgeling stole a village ward-light — catch it!");
+                            self.toast("A Smudgeling took a light! Catch it!");
                         }
                     }
                 }
@@ -1094,7 +1094,7 @@ impl<'c> World<'c> {
                         });
                         self.fx(8, c.assault_goal, 0);
                         if drained.unwrap_or(0) > 0 {
-                            self.toast("The Dim Ramlord cracks two charges from the village ward!");
+                            self.toast("The Dim Ramlord broke two lights!");
                         }
                     }
                 } else {
@@ -1728,7 +1728,7 @@ impl<'c> World<'c> {
             recovered |= self.return_stolen_village_light(ax, az);
         }
         if recovered {
-            self.toast("The guards recovered a stolen village ward-light.");
+            self.toast("The guards got the light back!");
         }
         for p in guard_fx {
             self.fx(8, p, 0);

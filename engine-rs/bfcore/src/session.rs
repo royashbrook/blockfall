@@ -731,7 +731,7 @@ impl NetSession {
     fn on_answer(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
         let (number, what, block) = (r.get_u32()?, r.get_u8()?, r.get_u16()?);
         let stacks = (0..r.get_u8()?.min(CHEST_SLOTS as u8)).map(|_| r.get_stack()).collect::<Option<Vec<_>>>()?;
-        let text = String::from_utf8_lossy(&r.p[..r.p.len().min(200)]).into_owned();
+        let text = String::from_utf8_lossy(&r.p[..r.p.len().min(crate::abi::BF_MESSAGE_BYTES - 1)]).into_owned();
         if self.deeds.front()?.0 != number {
             return None;
         }

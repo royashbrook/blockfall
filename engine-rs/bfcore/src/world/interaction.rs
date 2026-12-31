@@ -148,7 +148,7 @@ impl<'c> World<'c> {
         // #182 warp totems are capped so the map marker array stays fixed-size.
         // Refuse the placement BEFORE consuming the item (kid-friendly toast).
         if pb == crate::world::WARP_TOTEM && !self.totem_cap_free() {
-            self.toast("You already have 16 totems! Break one to place another.");
+            self.toast("You have 16 totems. Break one to put down a new one.");
             return;
         }
         // Grass and flowers make way: what is put down goes where the player points (#364).
