@@ -53,7 +53,8 @@ way to start device testing; it is not a public App Store/TestFlight build.
 
 ## Controls
 
-- Left thumb joystick: move; push it far to sprint.
+- Left thumb joystick: move; the further you push it, the faster, up to the chosen speed.
+- **WALK** / **RUN** above JUMP says which speed is on, also for flying. Tap it to switch.
 - Drag an empty part of the world: look.
 - Tap the world: place, open, use, or talk at the crosshair.
 - Press and hold the world: mine or attack until you release.
@@ -63,7 +64,8 @@ way to start device testing; it is not a public App Store/TestFlight build.
 - **Ⅱ** pauses. The pause card can change touch-control size, switch modes,
   or host/join a LAN game.
 - An Xbox/PlayStation-style controller is also supported: sticks move/look,
-  A/B jump/descend, triggers mine/use, Y opens the pack, D-pad changes slots,
+  a press on the left stick switches between walking and running, A/B
+  jump/descend, triggers mine/use, Y opens the pack, D-pad changes slots,
   and Menu pauses.
 
 ## Device acceptance pass
@@ -74,7 +76,7 @@ Use a fresh iPad World and check each item:
    black frame, missing content, or clipped controls appears in any
    orientation, or in a window of half or a third of the screen. Resize the
    window while you play.
-2. **Touch:** walk, turn, sprint, jump, mine a block, place/use a block, and
+2. **Touch:** walk, turn, run, jump, mine a block, place/use a block, and
    change hotbar slots. Verify that a quick world tap uses but does not mine,
    a hold mines continuously and stops immediately on release, and a look drag
    performs neither action. Repeat while holding the movement joystick with
@@ -93,7 +95,7 @@ Use a fresh iPad World and check each item:
    and Bluetooth headphones. Gameplay must continue even if audio is
    unavailable.
 7. **Controller:** connect a controller before launch and repeat move/look,
-   mine/use, hotbar, pack, and pause.
+   walk/run, mine/use, hotbar, pack, and pause.
 8. **LAN:** put a Mac and iPad on the same non-guest Wi-Fi. Host on one, join
    nearby on the other, then confirm both players can move and see the same
    block edit.

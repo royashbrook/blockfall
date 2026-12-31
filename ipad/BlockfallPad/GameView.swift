@@ -13,10 +13,14 @@ final class GameView: MTKView {
     private var descendHeld = false
     private var mineHeld = false
     private var actions: [bf_action] = []
+    /// Walking or running, until it is switched again (#371). Not a held button, so nothing that
+    /// lets go of those touches it, and a new game starts walking.
+    private var running = false
     private var gamePaused = false
     private var interfaceBlocked = false
 
     var onPause: (() -> Void)?
+    var onRunning: ((Bool) -> Void)?
     private(set) var chestOpen = false
 
     var worldIsPaused: Bool {
@@ -29,21 +33,33 @@ final class GameView: MTKView {
                 lookDelta = .zero
                 return bf_frame_input()
             }
-            let move = controllerMove.lengthSquared > touchMove.lengthSquared
+            var move = controllerMove.lengthSquared > touchMove.lengthSquared
                 ? controllerMove : touchMove
+            // How far the stick is pushed goes up to the chosen speed, also in its corners.
+            if move.lengthSquared > 1 { move /= move.lengthSquared.squareRoot() }
             var input = bf_frame_input()
-            input.move_strafe = max(-1, min(1, move.x))
-            input.move_forward = max(-1, min(1, move.y))
+            input.move_strafe = move.x
+            input.move_forward = move.y
             input.look_yaw_delta = lookDelta.x - controllerLook.x * 0.052
             input.look_pitch_delta = lookDelta.y + controllerLook.y * 0.040
             input.jump = jumpHeld ? 1 : 0
             input.fly_ascend = jumpHeld ? 1 : 0
             input.sneak = descendHeld ? 1 : 0
             input.fly_descend = descendHeld ? 1 : 0
-            input.sprint = move.lengthSquared > 0.72 ? 1 : 0
+            input.sprint = running ? 1 : 0
             lookDelta = .zero
             return input
         }
+    }
+
+    /// From the button on the screen or the left stick of a controller.
+    func switchSpeed() {
+        let now: Bool? = inputLock.performLocked {
+            guard !gamePaused else { return nil }
+            running.toggle()
+            return running
+        }
+        if let now { onRunning?(now) }
     }
 
     func drainActions() -> [bf_action] {

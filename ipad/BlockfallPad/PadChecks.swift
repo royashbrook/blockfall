@@ -1,4 +1,5 @@
 #if DEBUG
+import GameController
 import UIKit
 import CBlockcore
 
@@ -28,6 +29,7 @@ enum PadChecks {
             await damagedWorld(in: window)
             await leavingWithoutASave(in: window)
             await inTheBackground(in: window)
+            await walkingAndRunning(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
         }
@@ -176,6 +178,88 @@ enum PadChecks {
         root.showWorldMenu()
     }
 
+    // ---- walking and running -----------------------------------------------
+
+    private static func speedButton(in view: UIView) -> UIButton? {
+        view.subviews.lazy.compactMap { $0.accessibilityIdentifier == "speed" ? $0 as? UIButton : speedButton(in: $0) }.first
+    }
+
+    /// The button is a switch that stays as it is, and the stick only says how fast up to there (#371).
+    private static func walkingAndRunning(in window: UIWindow) async {
+        begin("walking and running")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        root.showGame(saveDir: worlds.appendingPathComponent("Speed"), fresh: true, seed: 24)
+        await pause(0.2)
+        guard let game = root.currentGame, let view = game.gameView else { check(false, "no game"); return }
+        func tap() { speedButton(in: game.hud)?.sendActions(for: [.touchDown, .touchUpInside]) }
+        func must(_ run: Bool, _ when: String) {
+            let word = speedButton(in: game.hud)?.configuration?.title ?? "nothing"
+            check(word == (run ? "RUN" : "WALK"), "\(when) the button must say \(run ? "RUN" : "WALK"), it says \(word)")
+            for push in [0.2, 0.5, 0.86, 1] as [Float] {
+                view.setTouchMovement(strafe: 0, forward: push)
+                let touch = view.makeFrameInput()
+                view.setTouchMovement(strafe: 0, forward: 0)
+                view.setControllerMovement(strafe: push, forward: 0)
+                let pad = view.makeFrameInput()
+                view.setControllerMovement(strafe: 0, forward: 0)
+                check(touch.move_forward == push && pad.move_strafe == push, "\(when) a stick pushed \(push) must count as \(push)")
+                check((touch.sprint != 0) == run && (pad.sprint != 0) == run,
+                      "\(when) a stick pushed \(push) must \(run ? "run" : "walk")")
+            }
+        }
+        must(false, "in a new game")
+        view.setControllerMovement(strafe: 1, forward: 1)
+        let corner = view.makeFrameInput()
+        check(hypot(corner.move_strafe, corner.move_forward) < 1.001, "a stick in its corner must not go faster than the chosen speed")
+        view.setControllerMovement(strafe: 0, forward: 0)
+
+        tap()
+        must(true, "after a tap")
+        let there: [(String, () -> Void, () -> Void)] = [
+            ("the backpack", game.hud.toggleInventoryFromExternalControl, game.hud.toggleInventoryFromExternalControl),
+            ("a barrel", { view.setChestPanel(open: true) }, { view.setChestPanel(open: false) }),
+            ("a pause", { game.setPaused(true) }, { game.setPaused(false) }),
+            ("the background", { game.handleSceneWillResignActive(); game.handleSceneDidEnterBackground() },
+             { game.handleSceneDidBecomeActive() }),
+        ]
+        for on in [true, false] {
+            for (name, open, close) in there {
+                open()
+                check(view.makeFrameInput().sprint == 0, "nobody may run during \(name)")
+                await pause(0.3)
+                close()
+                await pause(0.3)
+                must(on, "after \(name)")
+            }
+            tap()
+            must(!on, "after another tap")
+        }
+
+        // The left stick of a game controller is a button too.
+        tap()   // walking again
+        let pad = GCController.withExtendedGamepad()
+        game.configure(pad)
+        let press = pad.extendedGamepad?.leftThumbstickButton
+        func stick(_ down: Bool) { press.map { $0.pressedChangedHandler?($0, down ? 1 : 0, down) } }
+        stick(true); must(true, "after a press on the left stick")
+        stick(false); must(true, "after letting it go")
+        stick(true); stick(false); must(false, "after another press")
+        game.setPaused(true)
+        stick(true); stick(false)
+        game.setPaused(false)
+        must(false, "after a press during a pause")
+
+        tap()
+        root.showWorldMenu()
+        root.showGame(saveDir: worlds.appendingPathComponent("Speed 2"), fresh: true, seed: 24)
+        await pause(0.2)
+        check(speedButton(in: root.currentGame?.hud ?? UIView())?.configuration?.title == "WALK"
+              && root.currentGame?.gameView.makeFrameInput().sprint == 0, "the next game must start walking")
+        root.showWorldMenu()
+    }
+
     // ---- layouts -----------------------------------------------------------
 
     /// Whole, half and a third of the smallest and the largest iPad we support, an 11 inch and
@@ -194,7 +278,8 @@ enum PadChecks {
 
     private static func layouts(in window: UIWindow) async {
         let runs = screens.map { (TouchControlSize.large, $0, CGSize?.none) }
-            + [(.extraLarge, "play", nil), (.compact, "play", nil)]
+            + [(.extraLarge, "play", nil), (.compact, "play", nil),
+               (.extraLarge, "play", realWindowButtons), (.compact, "play", realWindowButtons)]
             + screens.map { (.large, $0, realWindowButtons) }
         for (touch, screen, buttons) in runs {
             do {
@@ -211,12 +296,29 @@ enum PadChecks {
                     for problem in problems(in: views(), window: window) {
                         check(false, "\(Int(size.width))x\(Int(size.height)): \(problem)")
                     }
+                    if screen == "play" { speedPlace(at: size, touch, in: window) }
                     picture(of: window, "\(screen)-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
                 }
                 (window.rootViewController as? BlockfallRootViewController)?.presentedViewController?.dismiss(animated: false)
                 await pause(0.1)
             }
         }
+    }
+
+    /// The switch is there with both words whole, near Jump, and clear of the middle where the player aims.
+    private static func speedPlace(at size: CGSize, _ touch: TouchControlSize, in window: UIWindow) {
+        guard let hud = (window.rootViewController as? BlockfallRootViewController)?.currentGame?.hud,
+              let button = speedButton(in: hud) else { check(false, "\(Int(size.width))x\(Int(size.height)): no switch"); return }
+        let frame = button.convert(button.bounds, to: window)
+        let aim = CGRect(x: window.bounds.midX - 18, y: window.bounds.midY - 18, width: 36, height: 36)
+        check(!frame.intersects(aim), "\(Int(size.width))x\(Int(size.height)): the switch covers the cross, \(frame)")
+        button.sendActions(for: .touchUpInside)
+        window.layoutIfNeeded()
+        for problem in problems(in: [hud], window: window) where problem.contains("RUN") {
+            check(false, "\(Int(size.width))x\(Int(size.height)): \(problem)")
+        }
+        picture(of: window, "running-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
+        button.sendActions(for: .touchUpInside)
     }
 
     /// Hold one screen at one size, for a picture from outside: --padshow play 590x820

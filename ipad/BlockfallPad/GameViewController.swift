@@ -362,11 +362,14 @@ final class GameViewController: UIViewController {
         GCController.startWirelessControllerDiscovery()
     }
 
-    private func configure(_ controller: GCController) {
+    func configure(_ controller: GCController) {
         guard let pad = controller.extendedGamepad else { return }
         controller.playerIndex = .index1
         pad.leftThumbstick.valueChangedHandler = { [weak gameView] _, x, y in
             gameView?.setControllerMovement(strafe: x, forward: y)
+        }
+        pad.leftThumbstickButton?.pressedChangedHandler = { [weak gameView] _, _, pressed in
+            if pressed { gameView?.switchSpeed() }
         }
         pad.rightThumbstick.valueChangedHandler = { [weak gameView] _, x, y in
             gameView?.setControllerLook(x: x, y: y)

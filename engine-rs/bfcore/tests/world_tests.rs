@@ -1784,6 +1784,43 @@ fn creative_sprint_is_five_x_survival_sprint() {
     );
 }
 
+// #371: a stick pushed halfway goes half as fast, up to the speed that is switched on, on the
+// ground, in the air and straight up.
+#[test]
+fn walking_and_running_speeds() {
+    let mut w = World::new(Some(TerrainGen::new()));
+    w.debug_set_sync_streaming(true);
+    w.set_allocator(allocator());
+    w.init_world(11);
+    let mut speed = |mode, push: f32, run: bool, up: bool| -> f32 {
+        w.set_mode(mode);
+        // High up, so nothing is in the way. Survival falls, which does not count here.
+        w.debug_set_camera(1000.5, 200.0, 1000.5, std::f32::consts::FRAC_PI_2, 0.0);
+        let mut input: bf_frame_input = unsafe { std::mem::zeroed() };
+        input.move_forward = push;
+        input.sprint = run as bf_bool;
+        input.fly_ascend = up as bf_bool;
+        for _ in 0..10 {
+            w.update(&input, 0.02);
+        }
+        let (x, y, _, _) = w.get_player();
+        (if up { y - 200.0 } else { x - 1000.5 }) / 0.2
+    };
+    use bf_game_mode::{BF_MODE_CREATIVE as CREATIVE, BF_MODE_SURVIVAL as SURVIVAL};
+    for (mode, walk, run) in [(SURVIVAL, 5.0, 8.5), (CREATIVE, 8.0, 42.5)] {
+        for (on, full) in [(false, walk), (true, run)] {
+            for push in [0.0, 0.25, 0.5, 1.0] {
+                let got = speed(mode, push, on, false);
+                assert!((got - full * push).abs() < 0.05, "pushed {push}, run {on}: {got} blocks a second, not {}", full * push);
+            }
+        }
+    }
+    for (on, full) in [(false, 8.0), (true, 42.5)] {
+        let got = speed(CREATIVE, 0.0, on, true);
+        assert!((got - full).abs() < 0.05, "flying up, run {on}: {got} blocks a second, not {full}");
+    }
+}
+
 // ============================================================================
 // Fix 2 (#108 follow-up): ruin "danger sites" are CLEARABLE. A ruin spawns a small
 // fixed band of defenders once; once the player kills them they do not immediately

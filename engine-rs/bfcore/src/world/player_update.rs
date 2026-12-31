@@ -1,6 +1,23 @@
 use super::*;
 
+/// How fast the player goes, in blocks a second: walking and running, in Survival and in
+/// Creative, where it is also how fast you fly. Nothing else says how fast (#371).
+const SURVIVAL_WALK: f32 = 5.0;
+const SURVIVAL_RUN: f32 = 8.5;
+const CREATIVE_WALK: f32 = 8.0;
+const CREATIVE_RUN: f32 = 42.5;
+
 impl<'c> World<'c> {
+    pub(super) fn player_speed(&self, run: bool) -> f32 {
+        let creative = self.mode == bf_game_mode::BF_MODE_CREATIVE;
+        match (creative, run) {
+            (false, false) => SURVIVAL_WALK,
+            (false, true) => SURVIVAL_RUN,
+            (true, false) => CREATIVE_WALK,
+            (true, true) => CREATIVE_RUN,
+        }
+    }
+
     pub(super) fn hurt_player(&mut self, dmg: f32) {
         if self.hurt_cd > 0.0 {
             return;
@@ -120,18 +137,6 @@ impl<'c> World<'c> {
         let fwd = self.forward_dir();
         let flat = normalize(V3::new(fwd.x, 0.0, fwd.z));
         let right = normalize(cross(flat, V3::new(0.0, 1.0, 0.0)));
-        let base_spd = if self.mode == bf_game_mode::BF_MODE_CREATIVE {
-            8.0
-        } else {
-            5.0
-        };
-        // Creative sprint is a fast fly/run for building and exploring: roughly 5x the
-        // survival sprint speed (survival sprint stays at 8.5; 8.5 * 5 = 42.5).
-        let sprint_spd = if self.mode == bf_game_mode::BF_MODE_CREATIVE {
-            42.5
-        } else {
-            8.5
-        };
         // #184 hyperspeed: creative-only 100x sprint for circumnavigating the torus
         // (and stress-testing streaming). Applies whether or not sprint is held so
         // the toggle alone is enough.
@@ -140,12 +145,7 @@ impl<'c> World<'c> {
         } else {
             1.0
         };
-        let speed = (if input.sprint != 0 {
-            sprint_spd
-        } else {
-            base_spd
-        }) * hyper
-            * dtf;
+        let speed = self.player_speed(input.sprint != 0) * hyper * dtf;
         let hmove = flat * (input.move_forward * speed) + right * (input.move_strafe * speed);
         if self.mode == bf_game_mode::BF_MODE_CREATIVE {
             self.pos = self.pos + hmove;
