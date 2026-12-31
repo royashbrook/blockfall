@@ -1487,6 +1487,7 @@ if CommandLine.arguments.contains("--dialogueprobe") {
     exit(0)
 }
 if CommandLine.arguments.contains("--insideouttest") { exit(runInsideOutTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--flashtest") { exit(runFlashTest() ? 0 : 1) }     // #362
 if CommandLine.arguments.contains("--washouttest") {
     let ok = runWashoutTest()
     exit(ok ? 0 : 1)

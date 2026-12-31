@@ -29,6 +29,21 @@ import MetalFX
 
 // MARK: - Renderer
 
+/// Something that changes the whole picture in one step: the look, the water over the eyes, the
+/// Grey. It changes at most every 0.4 seconds, so that however fast it goes back and forth the
+/// picture never flashes three times in a second (docs/VISUAL_STYLE_GUIDE.md, "Nothing flashes").
+struct Calm<Value> {
+    private(set) var shown: Value
+    private var since = -Double.infinity
+    init(_ first: Value) { shown = first }
+
+    @discardableResult
+    mutating func follow(_ wanted: Value, now: Double, atOnce: Bool, same: (Value, Value) -> Bool) -> Value {
+        if !same(wanted, shown), atOnce || abs(now - since) >= 0.4 { shown = wanted; since = now }
+        return shown
+    }
+}
+
 final class Renderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -38,9 +53,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var perfLogFrames = 0
     // Scene pipelines (chunk terrain + sky + underwater)
     private var classicPasses, lookPasses: ScenePipelines!
-    private var scene: ScenePipelines { look == nil ? classicPasses : lookPasses }
-    /// How the world is painted (#362). Can change between any two frames.
+    private var scene: ScenePipelines { painted == nil ? classicPasses : lookPasses }
+    /// How the world is painted (#362). The picture follows at once, but never flashes.
     var look = Look.saved()
+    private var painted: Look? { calmLook.shown }
+    private var calmLook = Calm(Look.saved()), calmWater = Calm(Float(0)), calmGrey = Calm(Float(1))
+    /// Off only where nobody can see the picture: for timings and headless pictures.
+    var changesCalmly = true
     private lazy var lampLight = LampLight(device)
     private lazy var plantCorners = PlantCorners(device)
     private var depthState: MTLDepthStencilState!
@@ -223,7 +242,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let kPrecipBox: Float = 48.0           // edge length of the spawn cube around the camera
     // Water translucency pass — re-draws chunks with alpha blend, water-only
     private var waterDepthState: MTLDepthStencilState!
-    // For the headless pictures (LookStudy.swift) and the iPad's timing: change what the engine
+    // For the headless pictures (LookStudy.swift) and the iPad's timing (PadChecks.swift): change what the engine
     // handed over, and get at the finished frame. Nothing sets them during play.
     var adjustFrame: ((inout bf_render_frame) -> Void)?
     var frameDrawn: ((MTLCommandBuffer, MTLTexture) -> Void)?
@@ -1142,7 +1161,8 @@ final class Renderer: NSObject, MTKViewDelegate {
               let drawable = view.currentDrawable else { return }
 
         let now = stoppedAt ?? CACurrentMediaTime()
-        let dt = stoppedAt == nil ? now - lastTime : 0; lastTime = now
+        let dt = stoppedAt == nil ? now - lastTime : max(0, now - lastTime); lastTime = now
+        calmLook.follow(look, now: now, atOnce: !changesCalmly) { $0?.id == $1?.id }
         frameCounter += 1
         perfLogFrames += 1
         registry.currentFrame = frameCounter
@@ -1202,6 +1222,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         var frame = bf_render_frame()
         _ = bf_frame_acquire_render(e, &frame)
         adjustFrame?(&frame)
+        frame.camera.underwater = calmWater.follow(frame.camera.underwater, now: now, atOnce: !changesCalmly, same: ==)
+        frame.camera.local_sat = calmGrey.follow(frame.camera.local_sat, now: now, atOnce: !changesCalmly, same: ==)
         var entityRoles = bf_entity_role_action_view()
         _ = bf_entity_role_actions(e, &entityRoles)
         var entityAppearances = bf_entity_appearance_view()
@@ -1411,10 +1433,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         hdrRP.depthAttachment.storeAction     = .store
         hdrRP.depthAttachment.clearDepth      = 1.0
 
-        if look != nil { lampLight.update(e, around: SIMD3(camPosW.x, camPosW.y, camPosW.z), now: CACurrentMediaTime()) }
+        if painted != nil { lampLight.update(e, around: SIMD3(camPosW.x, camPosW.y, camPosW.z), now: CACurrentMediaTime()) }
         if let enc = cmd.makeRenderCommandEncoder(descriptor: hdrRP) {
-            look?.bind(enc)
-            if look != nil { lampLight.bind(enc) }
+            painted?.bind(enc)
+            if painted != nil { lampLight.bind(enc) }
 
             // --- Sky pass ---
             func drawSky(_ depth: MTLDepthStencilState) {
@@ -1437,7 +1459,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&wuSky, length: MemoryLayout<WaterUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
-            if look == nil { drawSky(skyDepthState) }
+            if painted == nil { drawSky(skyDepthState) }
 
             // --- Terrain pass ---
             enc.setRenderPipelineState(scene.terrain)
@@ -1500,7 +1522,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         var slot = row
                         let way = cone.way(to: inst.position)
                         guard cone.mayShow(way) else { continue }
-                        if look != nil, inst.type == 5 || inst.type == 27, simd_length_squared(way) < 28 * 28 {
+                        if painted != nil, inst.type == 5 || inst.type == 27, simd_length_squared(way) < 28 * 28 {
                             slot = Renderer.propRowCount + (inst.type == 5 ? 0 : 1)
                         }
                         propDrawBuckets[slot].append(inst)
@@ -1537,7 +1559,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         enc.setVertexBuffer(ib, offset: offsetBytes, index: 0)
                         var rowPu = pu2
                         rowPu.params.w = Float(Renderer.propRowVertsPerShape[row])
-                        if look != nil { enc.setCullMode(Renderer.propCullMode(row)) }
+                        if painted != nil { enc.setCullMode(Renderer.propCullMode(row)) }
                         enc.setVertexBytes(&rowPu, length: MemoryLayout<PropUniforms>.stride, index: 1)
                         plantCorners.draw(enc, row: row, count: bucket.count)
                         offsetBytes += bucket.count * stride
@@ -1557,7 +1579,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 voxOrigin:  voxOriginU,
                 voxDims:    voxDimsU,
                 params:     SIMD4<Float>((gfxCharShadows && shadowOn > 0.5) ? 1 : 0, 0, 0, 0))
-            entityRenderer.look = look
+            entityRenderer.look = painted
             entityRenderer.encode(enc, viewProj: viewProj, entities: frame.entities,
                                   count: Int(frame.entity_count), shadow: es,
                                   occ: shadowVolTex, occCoarse: shadowVolCoarseTex,
@@ -1571,7 +1593,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             particles.encode(enc, viewProj: viewProj)
 
             // A look (#362) paints its sky only where nothing solid is in front of it.
-            if look != nil { drawSky(waterDepthState) }
+            if painted != nil { drawSky(waterDepthState) }
 
             // --- Ambient life: birds (day) + fireflies (night) ---
             let spriteCount = updateAmbientSprites(
@@ -1845,7 +1867,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             lowResRP.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: lowResRP) {
                 enc.setRenderPipelineState(scene.composite)
-                look?.bind(enc)
+                painted?.bind(enc)
                 enc.setDepthStencilState(noDepthState)
                 enc.setCullMode(.none)
                 enc.setFragmentTexture(hdrColor,    index: 0)
@@ -1891,7 +1913,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 passDesc.colorAttachments[0].clearColor  = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) {
                     enc.setRenderPipelineState(scene.composite)
-                look?.bind(enc)
+                painted?.bind(enc)
                     enc.setDepthStencilState(noDepthState)
                     enc.setCullMode(.none)
                     enc.setFragmentTexture(hdrColor,    index: 0)
@@ -1924,7 +1946,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 srp.colorAttachments[0].storeAction = .store
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: srp) {
                     enc.setRenderPipelineState(scene.composite)
-                look?.bind(enc)
+                painted?.bind(enc)
                     enc.setDepthStencilState(noDepthState)
                     enc.setCullMode(.none)
                     enc.setFragmentTexture(hdrColor,    index: 0)

@@ -83,6 +83,7 @@ private final class Stage {
         if Stage.screen == "ipad" { renderer.setRenderDistance(16) }     // what the iPad starts with
         bf_set_difficulty(renderer.engine, 0)
         renderer.showsHand = false
+        renderer.changesCalmly = false      // one picture after the other, not a film
         renderer.adjustFrame = { [unowned self] in adjust(&$0) }
         renderer.frameDrawn = { [unowned self] cmd, texture in keep(cmd, texture) }
     }
@@ -457,6 +458,106 @@ func runInsideOutTest() -> Bool {
                      fine ? "ok  " : "FAIL", look.name, wrong * 100, body, closeLeaves, still ? "the same picture" : "NOT the same picture"))
         ok = ok && fine
     }
+    return ok
+}
+
+/// How often a picture flashes, after the rule for television and the web: a flash is a jump in
+/// brightness of a tenth and back again. Counted for 40 by 25 places of the picture.
+struct FlashMeter {
+    static let across = 40, down = 25
+    private var turn = [Float](repeating: -1, count: across * down), up = [Int8](repeating: 0, count: across * down)
+    private var jumps = [[Double]](repeating: [], count: across * down)
+    private(set) var worst: Float = 0       // the largest part of the picture that flashed more than 3 times in one second
+    private(set) var most = 0               // jumps in one second at the busiest place
+
+    /// `light` is how bright each place is, 0 to 1, as light and not as the numbers in the picture.
+    mutating func add(_ light: [Float], at time: Double) {
+        var flashing = 0
+        for i in light.indices {
+            let l = light[i]
+            if turn[i] < 0 { turn[i] = l }
+            // `turn` follows the way the light is going. A jump is a step of a tenth the other way.
+            if up[i] >= 0, l > turn[i] { if up[i] == 0, l - turn[i] >= 0.1 { up[i] = 1; jumps[i].append(time); turn[i] = l } else if up[i] == 1 { turn[i] = l } }
+            else if up[i] <= 0, l < turn[i] { if up[i] == 0, turn[i] - l >= 0.1 { up[i] = -1; jumps[i].append(time); turn[i] = l } else if up[i] == -1 { turn[i] = l } }
+            else if up[i] == 1, turn[i] - l >= 0.1, l < 0.8 { up[i] = -1; jumps[i].append(time); turn[i] = l }
+            else if up[i] == -1, l - turn[i] >= 0.1, turn[i] < 0.8 { up[i] = 1; jumps[i].append(time); turn[i] = l }
+            jumps[i].removeAll { time - $0 >= 1 }
+            most = max(most, jumps[i].count)
+            if jumps[i].count > 6 { flashing += 1 }        // there and back is one flash
+        }
+        worst = max(worst, Float(flashing) / Float(light.count))
+    }
+
+    static func light(_ t: MTLTexture) -> [Float] {
+        var raw = [UInt8](repeating: 0, count: t.width * t.height * 4)
+        t.getBytes(&raw, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+        return (0..<across * down).map { i in
+            let x0 = i % across * t.width / across, y0 = i / across * t.height / down
+            var sum: Float = 0
+            for k in 0..<16 {
+                let p = ((y0 + (k / 4 * 2 + 1) * t.height / down / 8) * t.width + x0 + (k % 4 * 2 + 1) * t.width / across / 8) * 4
+                let c = SIMD3(Float(raw[p + 2]), Float(raw[p + 1]), Float(raw[p])) / 255
+                sum += simd_dot(c * c * (c * 0.3 + 0.7), SIMD3(0.2126, 0.7152, 0.0722))        // about the screen's curve
+            }
+            return sum / 16
+        }
+    }
+}
+
+/// Nothing may flash (#362, docs/VISUAL_STYLE_GUIDE.md). The clock moves in steps, so a slow Mac
+/// sees the same film. Everything that changes the whole picture goes back and forth in every
+/// frame, far faster than any player can.
+func runFlashTest() -> Bool {
+    guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
+    setvbuf(stdout, nil, _IOLBF, 0)
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    // First the meter itself: it has to see 15 flashes a second, and be fine with one.
+    var fast = FlashMeter(), slow = FlashMeter()
+    for i in 0..<90 {
+        fast.add([Float](repeating: i % 4 < 2 ? 0.2 : 0.5, count: FlashMeter.across * FlashMeter.down), at: Double(i) / 30)
+        slow.add([Float](repeating: i % 30 < 15 ? 0.2 : 0.5, count: FlashMeter.across * FlashMeter.down), at: Double(i) / 30)
+    }
+    guard fast.worst > 0.99, slow.worst == 0 else { print("FAIL: the meter does not see a flash"); return false }
+
+    var view = lookViews.first { $0.name == "village" }!
+    view.awake = false
+    let stage = Stage(device, view)
+    defer { stage.close() }
+    stage.renderer.setRenderDistance(8)
+    stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0 }
+    guard stage.settle(5) else { print("FAIL: the village never finished loading"); return false }
+    stage.renderer.changesCalmly = ProcessInfo.processInfo.environment["BF_FLASH_UNGUARDED"] == nil      // to see it fail
+    var clock = 100.0, ok = true
+    stage.renderer.stoppedAt = clock
+    @discardableResult
+    func film(_ name: String, seconds: Double, _ step: @escaping (Int, inout bf_render_frame) -> Void, _ each: (Int) -> Void = { _ in }) -> Int {
+        var meter = FlashMeter()
+        for i in 0..<Int(seconds * 30) {
+            clock += 1.0 / 30; stage.renderer.stoppedAt = clock
+            each(i)
+            stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0; f.camera.local_sat = 1; step(i, &f) }
+            guard let t = stage.frame(picture: true)?.picture else { print("FAIL: no picture"); ok = false; return 0 }
+            meter.add(FlashMeter.light(t), at: clock)
+        }
+        let fine = meter.worst < 0.1
+        print(String(format: "%@ %@: %.0f%% of the picture flashes more than 3 times in a second (at most %d jumps at one place)", fine ? "ok  " : "FAIL", name, meter.worst * 100, meter.most))
+        ok = ok && fine
+        return meter.most
+    }
+    let looks = Look.choices.map(\.look)
+    film("the look changes in every frame", seconds: 4, { _, _ in }) { stage.renderer.look = looks[$0 % looks.count] }
+    for look in Look.choices {
+        stage.renderer.look = look.look
+        film("\(look.name), in and out of the water in every frame", seconds: 2.5) { i, f in f.camera.underwater = i % 2 == 0 ? 1 : 0 }
+        film("\(look.name), in and out of the Grey in every frame", seconds: 2.5) { i, f in f.camera.local_sat = i % 2 == 0 ? 1 : 0 }
+    }
+    // Lightning comes every 45 seconds, and only in Classic. The sky fills this picture.
+    stage.renderer.look = nil; stage.view.weather = 1.98; stage.view.pitch = 0.6
+    stage.game.setPaused(false)
+    clock += 45 - clock.truncatingRemainder(dividingBy: 45) + 42; stage.renderer.stoppedAt = clock
+    stage.frame()
+    let lit = film("lightning", seconds: 4.5) { _, _ in }
+    if lit == 0 { print("FAIL: there was no lightning to look at"); ok = false }
     return ok
 }
 

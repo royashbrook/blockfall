@@ -81,6 +81,9 @@ fi
 # future shader change can't silently reintroduce the turn-toward-sun washout.
 gpu_check "sun washout" \
   "WASHOUT regression — sun shading washes out the frame" "$BIN" --washouttest
+# #362: nothing in the game may flash, see "Nothing flashes" in docs/VISUAL_STYLE_GUIDE.md.
+gpu_check "nothing flashes" \
+  "FLASH regression: a large part of the picture flashes, which can hurt people with epilepsy" "$BIN" --flashtest
 # #362: in the new looks, leaves close by left the next things drawn showing their far side.
 gpu_check "nobody is drawn inside out" \
   "INSIDE-OUT regression: people look different when leaves are drawn before them" "$BIN" --insideouttest

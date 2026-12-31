@@ -193,14 +193,12 @@ final class PauseOverlay: UIView {
 final class GraphicsSettingsViewController: UIViewController {
     private weak var renderer: Renderer?
     private let onMinimapChanged: (Bool) -> Void
-    private let onTimeLooks: () -> Void
     /// Switches that only Classic listens to. The other looks hide them.
     private var classicOnly: [UIView] = []
     private var headerTop = NSLayoutConstraint()
 
-    init(renderer: Renderer, onMinimapChanged: @escaping (Bool) -> Void, onTimeLooks: @escaping () -> Void) {
+    init(renderer: Renderer, onMinimapChanged: @escaping (Bool) -> Void) {
         self.renderer = renderer
-        self.onTimeLooks = onTimeLooks
         self.onMinimapChanged = onMinimapChanged
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
@@ -257,15 +255,12 @@ final class GraphicsSettingsViewController: UIViewController {
 
         guard let renderer else { return }
         let now = Look.id(of: renderer.look)
-        let lookRow = addChoice(to: content, title: "Look", detail: "How the world is painted", options: Look.choices.map(\.name),
+        addChoice(to: content, title: "Look", detail: "How the world is painted", options: Look.choices.map(\.name),
                                 chosen: Look.choices.firstIndex { $0.id == now } ?? 0) { [weak self] in
             UserDefaults.standard.set(Look.choices[$0].id, forKey: Look.key)
             renderer.look = Look.choices[$0].look
             self?.hideWhatDoesNothing()
         }
-        let hold = UILongPressGestureRecognizer(target: self, action: #selector(lookHeld))
-        hold.minimumPressDuration = 1.5
-        lookRow.addGestureRecognizer(hold)
         addToggle(to: content, title: "Waving foliage", detail: "Animated leaves and grass", key: "gfxFoliage", initial: renderer.gfxFoliage) {
             renderer.gfxFoliage = $0
         }
@@ -358,11 +353,6 @@ final class GraphicsSettingsViewController: UIViewController {
         classicOnly.forEach { $0.isHidden = renderer?.look != nil }
     }
 
-    /// For grown-ups: holding a finger on the word Look times the looks on this iPad.
-    @objc private func lookHeld(_ hold: UILongPressGestureRecognizer) {
-        if hold.state == .began { dismiss(animated: true, completion: onTimeLooks) }
-    }
-
     @discardableResult
     private func addToggle(
         to stack: UIStackView,
@@ -385,6 +375,7 @@ final class GraphicsSettingsViewController: UIViewController {
         return row
     }
 
+    @discardableResult
     private func addChoice(
         to stack: UIStackView,
         title: String,
