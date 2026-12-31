@@ -133,7 +133,7 @@ most 10,000 chests. What the land and the villages do by themselves (trees grow 
 creatures leave prints and steal lights, villages grow) happens in the host's game alone.
 
 Whoever is not heard for 10 seconds has left too. A guest who loses the host that way, or is
-told with flag 4 that the host does not know them, asks every 2 seconds on a new link. The
+told with flag 4 that the host does not know them, asks every 2 seconds, on a new link unless the host answers on this one. The
 host keeps every answer until the guest has told that it arrived, so after the next welcome
 it sends those again, and the guest sends the deeds the host has not done. A host whose game
 was started again remembers nothing (another `visit`): then all deeds without an answer are

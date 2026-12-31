@@ -479,3 +479,19 @@ fn a_block_on_a_road_the_guest_has_not_heard_of() {
     assert_eq!(seen[0], seen[1]);
     assert!(seen[0].contains(&world::BRICK));
 }
+
+/// The wifi is so slow that an answer takes longer than the guest waits before they ask again.
+/// A link on which the host answers must be given the time.
+#[test]
+fn a_very_slow_wifi_still_leads_back() {
+    let mut p = Party::new("slowback", 1, 4242);
+    p.wifi[0].cut_to_guest = true;
+    p.wifi[0].cut_to_host = true;
+    p.until(15.0, "lost", |p| p.games[1].status().state == bf_net_state::BF_NET_LOST);
+    p.wifi[0].cut_to_guest = false;
+    p.wifi[0].cut_to_host = false;
+    p.wifi[0].delay_ms = 700;
+    let after = p.until(30.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
+    println!("back after {after:.1} s");
+    p.end();
+}

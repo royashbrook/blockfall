@@ -158,6 +158,8 @@ pub struct ReliableEndpoint {
     them: u32, // 0 until something from them arrives
     both_ways: bool, // they know our end, so they are where they say they are
     said_at: f64, // when we last told them that we hear them
+    heard_at: f64,
+    given_up: bool, // they told us that they don't know this link any more
 
     // Going out. The reliable channels share one count; the unreliable one has its own, or
     // its lost packets would leave gaps that ordered delivery waits for.
@@ -187,6 +189,8 @@ impl ReliableEndpoint {
             them: 0,
             both_ways: false,
             said_at: 0.0,
+            heard_at: 0.0,
+            given_up: false,
             next_seq: 1,
             next_unreliable: 1,
             waiting: VecDeque::new(),
@@ -273,6 +277,7 @@ impl ReliableEndpoint {
         if h.from == 0 || (self.them != 0 && h.from != self.them) || (h.to != 0 && h.to != self.me) {
             return;
         }
+        self.heard_at = self.now;
         if self.them == 0 {
             self.them = h.from;
             self.ack_due = true; // so they learn that we hear them
@@ -474,6 +479,16 @@ impl UdpTransport {
         }
     }
 
+    /// As a guest: the host has answered on this link, a moment ago. On a slow wifi what they
+    /// have to say may still be on its way.
+    pub fn is_answering(&self) -> bool {
+        let now = self.started.elapsed().as_secs_f64();
+        self.peers.first().is_some_and(|p| {
+            let e = &p.endpoint;
+            !self.is_host && e.them != 0 && !e.given_up && now - e.heard_at < KNOCKING
+        })
+    }
+
     /// iPadOS may take the socket of an app in the background, and never says so. So it is
     /// closed on the way there.
     pub fn close(&mut self) {
@@ -587,7 +602,10 @@ impl UdpTransport {
         }
         let Some(h) = Header::read(d) else { return };
         if h.flags & FLAG_NO_LINK != 0 {
-            self.link_lost |= known.is_some_and(|i| !self.is_host && self.peers[i].endpoint.me == h.to);
+            if let Some(i) = known.filter(|&i| !self.is_host && self.peers[i].endpoint.me == h.to) {
+                self.peers[i].endpoint.given_up = true;
+                self.link_lost = true;
+            }
             return;
         }
         if known.is_none() {

@@ -598,7 +598,8 @@ fn pump_net(e: &mut Engine) {
         session.on_link_lost(&mut e.world);
     }
     session.update(dt, &mut e.world);
-    if session.take_relink() {
+    // Whoever asks again does so on a new link, but not while this one leads somewhere.
+    if session.take_relink() && !transport.is_answering() {
         transport.reconnect();
     }
     for (peer, ch, payload) in std::mem::take(&mut *e.net_outbox.borrow_mut()) {
