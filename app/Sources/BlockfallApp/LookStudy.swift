@@ -5,7 +5,7 @@
 //   Blockfall --looks <folder>          every view: one picture per look, one sheet per view
 //   BF_LOOK_VIEW=village,forest,grey    only these views
 //   BF_LOOK_LIST=0,1,2,3                only these looks (0 is today)
-//   BF_LOOK_BENCH=<rounds>              also time each look on the very same frame
+//   BF_LOOK_BENCH=<rounds>              also time each look on the very same frame, once the load is below 20
 //
 // One world, one engine frame, one camera and one time of day are drawn once per look, so
 // nothing but the look can differ between the pictures. The passes, their order, the 1280
@@ -376,6 +376,7 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
                 let asked = CACurrentMediaTime()
                 while loadAverage() >= 20 && CACurrentMediaTime() - asked < 1200 { sleep(5) }
                 let before = loadAverage()
+                guard before < 20 else { print("FAIL: too busy to time, load \(before)"); ok = false; return }
                 // Ten frames queued one behind the other keep the GPU awake and at full speed. One
                 // frame at a time would mostly measure how it dozes off in between.
                 for r in 0..<(rounds + 2) {
