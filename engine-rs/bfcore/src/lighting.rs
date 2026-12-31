@@ -59,10 +59,6 @@ pub fn light_emit(b: BlockId) -> u8 {
     }
 }
 
-fn on_boundary(x: usize, y: usize, z: usize) -> bool {
-    x == 0 || y == 0 || z == 0 || x == N - 1 || y == N - 1 || z == N - 1
-}
-
 // Is the world column above (x,z) of chunk cc clear of opaque blocks (open to sky)?
 fn column_open(store: &ChunkStore, cc: ChunkCoord, x: usize, z: usize) -> bool {
     // saturating add: chunk-y is bounded by streaming in practice, but guard against a
@@ -135,6 +131,11 @@ fn bfs(blocks: &[BlockId], lvl: &mut [u8], q: &mut Vec<usize>) {
 
 /// Recompute light for resident chunk `cc`. Returns a 6-bit mask of which boundary faces
 /// changed (bit order {+x,-x,+y,-y,+z,-z}) so the caller can re-dirty those neighbours.
+///
+/// A neighbour that has never been lit gives no light. It reads as open sky in every cell, solid
+/// rock too, and taking that in put false light into caves that then had to fade a step at a
+/// time, back and forth between chunks, with a remesh for every step (#361). When it is lit
+/// later, the faces where it has light to give are reported as changed.
 pub fn light_chunk(store: &mut ChunkStore, cc: ChunkCoord) -> u8 {
     if store.get(cc).is_none() {
         return 0;
@@ -144,16 +145,22 @@ pub fn light_chunk(store: &mut ChunkStore, cc: ChunkCoord) -> u8 {
     let mut blocks = vec![0u16; CHUNK_VOL];
     let mut old_sky = vec![0u8; CHUNK_VOL];
     let mut old_blk = vec![0u8; CHUNK_VOL];
+    let mut first = false;
     {
         let ch = store.get(cc).unwrap();
-        for z in 0..N {
-            for y in 0..N {
-                for x in 0..N {
-                    let i = idx(x, y, z);
-                    blocks[i] = ch.get(x, y, z);
-                    old_sky[i] = ch.sky_light(x, y, z);
-                    old_blk[i] = ch.block_light(x, y, z);
+        for (r, row) in blocks.chunks_exact_mut(N).enumerate() {
+            ch.read_row(r % N, r / N, row.try_into().unwrap());
+        }
+        match ch.light() {
+            Some(light) => {
+                for (i, &l) in light.iter().enumerate() {
+                    old_sky[i] = l >> 4;
+                    old_blk[i] = l & 15;
                 }
+            }
+            None => {
+                old_sky.fill(15);
+                first = true;
             }
         }
     }
@@ -181,8 +188,8 @@ pub fn light_chunk(store: &mut ChunkStore, cc: ChunkCoord) -> u8 {
             y: cc.y + dy,
             z: cc.z + dz,
         }) {
-            Some(nb) => nb,
-            None => continue,
+            Some(nb) if nb.light().is_some() => nb,
+            _ => continue,
         };
         for a in 0..N {
             for b in 0..N {
@@ -272,35 +279,37 @@ pub fn light_chunk(store: &mut ChunkStore, cc: ChunkCoord) -> u8 {
 
     // ---- Phase 3: write back, detect boundary change. -----------------------
     let mut changed_faces: u8 = 0;
-    let ch = store.get_mut(cc).unwrap();
-    for x in 0..N {
-        for y in 0..N {
-            for z in 0..N {
-                let i = idx(x, y, z);
-                if on_boundary(x, y, z) && (old_sky[i] != sky[i] || old_blk[i] != blk[i]) {
-                    if x == N - 1 {
-                        changed_faces |= 1 << 0;
-                    }
-                    if x == 0 {
-                        changed_faces |= 1 << 1;
-                    }
-                    if y == N - 1 {
-                        changed_faces |= 1 << 2;
-                    }
-                    if y == 0 {
-                        changed_faces |= 1 << 3;
-                    }
-                    if z == N - 1 {
-                        changed_faces |= 1 << 4;
-                    }
-                    if z == 0 {
-                        changed_faces |= 1 << 5;
-                    }
-                }
-                ch.set_light(x, y, z, sky[i], blk[i]);
+    for (f, (dx, dy, dz)) in dirs.into_iter().enumerate() {
+        let nb = store.get(ChunkCoord {
+            x: cc.x + dx,
+            y: cc.y + dy,
+            z: cc.z + dz,
+        });
+        let nb_light = nb.and_then(|nb| nb.light());
+        let changed = (0..N * N).any(|k| {
+            let (a, b) = (k / N, k % N);
+            // our boundary cell and the neighbour's cell beside it
+            let (ours, theirs) = match f {
+                0 => (idx(N - 1, a, b), idx(0, a, b)),
+                1 => (idx(0, a, b), idx(N - 1, a, b)),
+                2 => (idx(a, N - 1, b), idx(a, 0, b)),
+                3 => (idx(a, 0, b), idx(a, N - 1, b)),
+                4 => (idx(a, b, N - 1), idx(a, b, 0)),
+                _ => (idx(a, b, 0), idx(a, b, N - 1)),
+            };
+            if old_sky[ours] != sky[ours] || old_blk[ours] != blk[ours] {
+                return true;
             }
-        }
+            // The neighbour took nothing from us while we were unlit. Does it miss anything?
+            first
+                && nb_light.is_some_and(|l| {
+                    sky[ours] > (l[theirs] >> 4) + 1 || blk[ours] > (l[theirs] & 15) + 1
+                })
+        });
+        changed_faces |= (changed as u8) << f;
     }
+    let packed = sky.iter().zip(&blk).map(|(s, b)| s << 4 | b).collect();
+    store.get_mut(cc).unwrap().set_all_light(packed);
     changed_faces
 }
 
@@ -481,5 +490,147 @@ mod tests {
             15,
             "broken profile must not cast a full-cube light shadow"
         );
+    }
+
+    /// Open air looks the same lit or not, so a neighbour that was lit first and got nothing
+    /// from it has to be told.
+    #[test]
+    fn a_chunk_lit_late_tells_a_dark_neighbour() {
+        let mut store = ChunkStore::new();
+        let dark = ChunkCoord { x: 5, y: 0, z: 5 };
+        let open = ChunkCoord { x: 6, y: 0, z: 5 };
+        let mut ch = PaletteChunk::new(dark, 0);
+        for i in 0..N * N {
+            ch.set(i % N, 10, i / N, 1);
+        }
+        store.insert(ch);
+        store.insert(PaletteChunk::new(open, 0));
+
+        light_chunk(&mut store, dark);
+        assert_eq!(store.get(dark).unwrap().sky_light(N - 1, 5, 5), 0, "no light from an unlit chunk");
+        assert_eq!(light_chunk(&mut store, open), 1 << 1, "only the dark chunk at -x needs to know");
+        light_chunk(&mut store, dark);
+        let dark = store.get(dark).unwrap();
+        assert_eq!(dark.sky_light(N - 1, 5, 5), 14);
+        assert_eq!(dark.sky_light(0, 5, 5), 0, "it fades to nothing under the roof");
+    }
+
+    /// What the light should be: one flood over all the chunks at once, not chunk by
+    /// chunk. Slow and simple on purpose.
+    fn flood(store: &ChunkStore, chunks: &[ChunkCoord]) -> std::collections::HashMap<(i32, i32, i32), (u8, u8)> {
+        let n = N as i32;
+        let at = |x: i32, y: i32, z: i32| {
+            let c = ChunkCoord { x: x.div_euclid(n), y: y.div_euclid(n), z: z.div_euclid(n) };
+            chunks.contains(&c).then(|| {
+                store.get(c).unwrap().get(
+                    x.rem_euclid(n) as usize,
+                    y.rem_euclid(n) as usize,
+                    z.rem_euclid(n) as usize,
+                )
+            })
+        };
+        let mut light = std::collections::HashMap::new();
+        let mut queue = std::collections::VecDeque::new();
+        for c in chunks {
+            for i in 0..CHUNK_VOL as i32 {
+                let p = (c.x * n + i % n, c.y * n + i / n % n, c.z * n + i / (n * n));
+                let b = at(p.0, p.1, p.2).unwrap();
+                let open = !light_opaque(b)
+                    && (1..).map_while(|up| at(p.0, p.1 + up, p.2)).all(|b| !light_opaque(b));
+                light.insert(p, (if open { 15 } else { 0 }, light_emit(b)));
+                queue.push_back(p);
+            }
+        }
+        while let Some(p) = queue.pop_front() {
+            let (sky, blk): (u8, u8) = light[&p];
+            for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let q = (p.0 + dx, p.1 + dy, p.2 + dz);
+                // Across a chunk border light also enters a solid block, and goes on from there.
+                // That is how light_chunk has always seeded its borders.
+                let border = (p.0.div_euclid(n), p.1.div_euclid(n), p.2.div_euclid(n))
+                    != (q.0.div_euclid(n), q.1.div_euclid(n), q.2.div_euclid(n));
+                if at(q.0, q.1, q.2).is_none_or(|b| light_opaque(b) && !border) {
+                    continue;
+                }
+                let old = light[&q];
+                let new = (old.0.max(sky.saturating_sub(1)), old.1.max(blk.saturating_sub(1)));
+                if new != old {
+                    light.insert(q, new);
+                    queue.push_back(q);
+                }
+            }
+        }
+        light
+    }
+
+    /// Light the chunks in random order, again wherever a neighbour changed, the way the engine
+    /// does. Whatever the order, the light must settle to the flood, after edits too.
+    #[test]
+    fn light_settles_to_one_flood_whatever_the_order() {
+        let mut passes = 0;
+        for seed in 1..=12u64 {
+            let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut below = |n: u64| {
+                r ^= r << 13;
+                r ^= r >> 7;
+                r ^= r << 17;
+                (r >> 16) % n
+            };
+            let mut store = ChunkStore::new();
+            let mut chunks = Vec::new();
+            for i in 0..27 {
+                let c = ChunkCoord { x: 5 + i % 3, y: i / 3 % 3 - 1, z: 5 + i / 9 };
+                let mut ch = PaletteChunk::new(c, 0);
+                for i in 0..CHUNK_VOL {
+                    let (x, y, z) = (i % N, i / N % N, i / (N * N));
+                    let wy = c.y * N as i32 + y as i32;
+                    // Ground with caves under an uneven surface, a few lamps, some leaves.
+                    let solid = wy < 14 + (x as i32 * 3 + z as i32 * 5 + c.x * 7) % 9;
+                    let cave = (x + 3 * c.x as usize) % 7 < 4 && wy.rem_euclid(9) < 4 && z % 6 < 5;
+                    let id = match below(400) {
+                        0 => 35,
+                        1..=3 => 5,
+                        _ if solid && !cave => 3,
+                        _ => 0,
+                    };
+                    ch.set(x, y, z, id);
+                }
+                store.insert(ch);
+                chunks.push(c);
+            }
+            let mut dirty = chunks.clone();
+            for edits in 0..3 {
+                while !dirty.is_empty() {
+                    let c = dirty.swap_remove(below(dirty.len() as u64) as usize);
+                    let faces = light_chunk(&mut store, c);
+                    passes += 1;
+                    for (f, (dx, dy, dz)) in
+                        [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].into_iter().enumerate()
+                    {
+                        let n = ChunkCoord { x: c.x + dx, y: c.y + dy, z: c.z + dz };
+                        if faces & 1 << f != 0 && store.get(n).is_some() && !dirty.contains(&n) {
+                            dirty.push(n);
+                        }
+                    }
+                }
+                let want = flood(&store, &chunks);
+                for (&(x, y, z), &want) in &want {
+                    let n = N as i32;
+                    let c = ChunkCoord { x: x.div_euclid(n), y: y.div_euclid(n), z: z.div_euclid(n) };
+                    let ch = store.get(c).unwrap();
+                    let (x, y, z) = (x.rem_euclid(n) as usize, y.rem_euclid(n) as usize, z.rem_euclid(n) as usize);
+                    let got = (ch.sky_light(x, y, z), ch.block_light(x, y, z));
+                    assert_eq!(got, want, "seed {seed}, after {edits} edits, {c:?} {x} {y} {z}");
+                }
+                // Dig a shaft, put a lamp down, take blocks away.
+                for _ in 0..200 {
+                    let c = chunks[below(27) as usize];
+                    let (x, y, z) = (below(16) as usize, below(16) as usize, below(16) as usize);
+                    store.get_mut(c).unwrap().set(x, y, z, [0, 0, 0, 3, 35][below(5) as usize]);
+                }
+                dirty = chunks.clone();
+            }
+        }
+        println!("LIGHT {passes} passes over {} chunks", 12 * 27);
     }
 }

@@ -9,7 +9,8 @@
 //!     sends its result down a channel the caller owns. The pool never touches
 //!     World, the chunk store, or the GPU allocator (those stay on the frame
 //!     thread). Everything a job captures must be Send (PaletteChunk, TerrainGen,
-//!     the stateless mesher, plain coords) which it is.
+//!     plain coords) which it is. The mesher is not captured: it holds buffers, so
+//!     each worker thread keeps its own.
 //!   - On Drop the pool drops the job sender (closing the queue), which makes
 //!     every worker's recv() return Err; the workers exit and we join them.
 //!

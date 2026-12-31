@@ -176,6 +176,7 @@ impl<'c> World<'c> {
             mesh_inflight: HashSet::new(),
             pending_gen_results: Vec::new(),
             pending_mesh_results: Vec::new(),
+            stream_spent: std::time::Duration::ZERO,
             unlit_far_meshes: HashSet::new(),
             mesh_versions: HashMap::new(),
             mesh_next_version: 0,
