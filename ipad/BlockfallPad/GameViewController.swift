@@ -191,6 +191,12 @@ final class GameViewController: UIViewController {
     func handleSceneDidBecomeActive() {
         sceneIsActive = true
         gameView?.isPaused = false
+        if let renderer, !renderer.takeWorldBack() {
+            presentedViewController?.dismiss(animated: false)
+            gameView?.setPaused(true)
+            tell(Renderer.loadFailureTitle, Renderer.takenNote) { [weak self] in self?.leave() }
+            return
+        }
         let modalPause = presentedViewController is IPadWorldMapViewController
         gameView?.setPaused(!pauseOverlay.isHidden || modalPause || askingPlayer)
         activateAudioSession()
@@ -205,6 +211,8 @@ final class GameViewController: UIViewController {
         // Resigning active normally checkpointed already. Save again here so
         // unusual scene transitions still have a durable boundary.
         _ = renderer?.saveWorld()
+        // iPadOS may end an app that is suspended while it holds a file lock.
+        renderer?.letGoOfWorld()
     }
 
     func handleSceneDidDisconnect() {

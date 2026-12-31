@@ -1174,6 +1174,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         return bf_world_save(e) == BF_OK
     }
 
+    /// For the iPad in the background, see bf_world_let_go. False when the world was opened or
+    /// changed by another copy of the game meanwhile: this one can only be left.
+    func letGoOfWorld() { bf_world_let_go(engine) }
+    func takeWorldBack() -> Bool { engine == nil || bf_world_take_back(engine) == BF_OK }
+    static let takenNote = "Another Blockfall opened or changed it while you were away. "
+        + "So nothing gets mixed up, this game stops here. You can open the world again from the list."
+
     static let saveFailureTitle = "Your world was not saved"
     /// After saveWorld fails on the way out: why, and what leaving now would mean.
     var saveFailureNote: String {

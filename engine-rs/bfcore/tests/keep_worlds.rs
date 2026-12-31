@@ -636,6 +636,78 @@ fn a_world_that_is_open_in_another_copy_of_the_game_does_not_open_twice() {
     assert_eq!(after_kill, (bf_result::BF_OK, bf_result::BF_OK), "after the first was killed");
 }
 
+/// iPadOS may end an app that is suspended while it holds a lock, so the iPad lets go of the
+/// folder in the background. Whoever saves the world meanwhile is never saved over.
+#[test]
+fn a_world_let_go_in_the_background_is_only_taken_back_unchanged() {
+    use bf_result::*;
+    let d = dir("let-go");
+    let minute = |e| unsafe { (0..610).for_each(|_| drop(bf_frame_begin(e, &idle(), 0.1))) };
+    // Another copy of the game opens the world, and saves it or not.
+    let visit = |save: bool| unsafe {
+        let (e, _k) = engine(&d);
+        let r = bf_world_load(e);
+        if r == BF_OK && save {
+            assert_eq!(bf_world_save(e), BF_OK);
+        }
+        bf_engine_destroy(e);
+        r
+    };
+    let start = || unsafe {
+        let _ = std::fs::remove_dir_all(&d);
+        let (e, k) = engine(&d);
+        assert_eq!((bf_world_new(e, 777), bf_world_save(e)), (BF_OK, BF_OK));
+        (e, k)
+    };
+    unsafe {
+        let (e, _k) = start();
+        assert_eq!(visit(false), BF_ERR_BUSY, "control: held during play");
+        bf_world_let_go(e);
+        assert_eq!(visit(false), BF_OK, "let go");
+        let before = folder(&d);
+        minute(e);
+        bf_world_let_go(e); // this waits for a save that is being written
+        assert!(before == folder(&d), "an autosave in the background");
+        // iPadOS can ask for memory back at any time, and the app saves then.
+        assert_eq!(bf_world_save(e), BF_OK);
+        assert_eq!(visit(false), BF_OK, "let go again after a save in the background");
+        assert_eq!(bf_world_take_back(e), BF_OK, "nobody changed it");
+        assert_eq!(visit(false), BF_ERR_BUSY, "held again");
+        assert_eq!((bf_world_take_back(e), bf_world_save(e)), (BF_OK, BF_OK), "no harm in asking twice");
+        bf_engine_destroy(e);
+
+        // Someone saved it and left, or only has it open. Letting go twice hides nothing.
+        for still_open in [false, true] {
+            let (e, _k) = start();
+            bf_world_let_go(e);
+            let (other, _k) = engine(&d);
+            assert_eq!(bf_world_load(other), BF_OK);
+            if !still_open {
+                assert_eq!(bf_world_save(other), BF_OK);
+                bf_engine_destroy(other);
+            }
+            let theirs = folder(&d);
+            minute(e);
+            bf_world_let_go(e);
+            let in_background = bf_world_save(e);
+            let back = bf_world_take_back(e);
+            let after = bf_world_save(e);
+            minute(e);
+            bf_world_let_go(e);
+            minute(e);
+            let untouched = theirs == folder(&d);
+            if still_open {
+                bf_engine_destroy(other);
+                assert_eq!(bf_world_take_back(e), BF_ERR_BUSY, "not later either");
+            }
+            bf_engine_destroy(e);
+            assert_eq!((in_background, back, after), (BF_ERR_BUSY, BF_ERR_BUSY, BF_ERR_NOT_READY), "still open: {still_open}");
+            assert!(untouched, "saved over, still open: {still_open}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Nobody quits, nobody saves: after a minute of play the world is on the disk.
 #[test]
 fn a_minute_of_play_is_saved_without_quitting() {

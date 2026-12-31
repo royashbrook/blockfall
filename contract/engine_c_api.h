@@ -134,6 +134,14 @@ BF_API const char* bf_world_lost(bf_engine e);
  * own world was saved when they joined.                                      */
 BF_API bf_result   bf_world_save(bf_engine e);
 
+/* iPadOS may end an app that holds a file lock while it is suspended, so the iPad app lets
+ * go of the save folder in the background. Until bf_world_take_back returns BF_OK the world
+ * stands still. A bf_world_save in between holds the folder only while it writes. When
+ * another copy has the world open or changed anything in the folder meanwhile, taking it
+ * back gives BF_ERR_BUSY, and this engine never saves that world again. [MAIN] */
+BF_API void        bf_world_let_go(bf_engine e);
+BF_API bf_result   bf_world_take_back(bf_engine e);
+
 /* ==========================================================================
  * 2. FRAME TICK
  * --------------------------------------------------------------------------

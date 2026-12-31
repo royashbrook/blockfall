@@ -93,6 +93,7 @@ struct Engine {
     world: ManuallyDrop<World<'static>>,
     world_ready: bool,
     folder: Option<std::fs::File>, // our lock on the save folder, see open_elsewhere
+    left: Option<FolderState>,     // how the folder was when bf_world_let_go gave it up
     lost: std::ffi::CString, // see bf_world_lost
     clock: f64,
 
@@ -219,6 +220,7 @@ pub unsafe extern "C" fn bf_engine_create(
         world: ManuallyDrop::new(world),
         world_ready: false,
         folder: None,
+        left: None,
         lost: Default::default(),
         clock: 0.0,
         evt_fn: None,
@@ -343,19 +345,67 @@ fn open_elsewhere(e: &mut Engine) -> bool {
     if e.folder.is_some() {
         return false;
     }
-    let Ok(folder) = std::fs::File::open(cstr_or(e.cfg.save_dir, "")) else {
-        return false; // not there yet
-    };
-    match folder.try_lock() {
-        Ok(()) => e.folder = Some(folder),
-        Err(std::fs::TryLockError::WouldBlock) => {
+    let dir = cstr_or(e.cfg.save_dir, "");
+    let mut folder = std::fs::File::open(&dir).ok(); // None: not there yet
+    match folder.as_ref().map(|f| f.try_lock()) {
+        Some(Err(std::fs::TryLockError::WouldBlock)) => {
             set_err("another copy of the game has this world open");
             return true;
         }
         // Some network disks know no locks. Playing there without one beats not playing.
-        Err(std::fs::TryLockError::Error(_)) => {}
+        Some(Err(std::fs::TryLockError::Error(_))) => folder = None,
+        _ => {}
     }
+    if e.left.as_ref().is_some_and(|left| *left != folder_state(&dir)) {
+        set_err("another copy of the game changed this world");
+        return true;
+    }
+    e.left = None;
+    e.folder = folder;
     false
+}
+
+/// Every file in a save folder, with what changes when it is written: which file it is on
+/// the disk, when it changed, and its size.
+type FolderState = Vec<(std::ffi::OsString, u64, i64, i64, u64)>;
+
+fn folder_state(dir: &str) -> FolderState {
+    use std::os::unix::fs::MetadataExt;
+    let mut files: FolderState = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let m = f.metadata().ok()?;
+            Some((f.file_name(), m.ino(), m.mtime(), m.mtime_nsec(), m.size()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_world_let_go(e: bf_engine) {
+    let Some(e) = engine_mut(e) else { return };
+    let _ = e.world.finish_saving(); // if it fails, its chunks go in the next save
+    if e.left.is_none() {
+        e.left = Some(folder_state(&cstr_or(e.cfg.save_dir, "")));
+    }
+    e.folder = None;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_world_take_back(e: bf_engine) -> bf_result {
+    let Some(e) = engine_mut(e) else {
+        set_err("null engine");
+        return bf_result::BF_ERR_BAD_ARG;
+    };
+    // Once it was not ours to take back, it stays that way, also when the other one is gone.
+    if e.left.is_some() && (!e.world_ready || open_elsewhere(e)) {
+        e.world_ready = false;
+        return bf_result::BF_ERR_BUSY;
+    }
+    bf_result::BF_OK
 }
 
 #[no_mangle]
@@ -372,6 +422,7 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
         .set_render_distance(e.cfg.render_distance_chunks as i32);
     // Until this works there is no world, so nothing can be saved over the files.
     e.world_ready = false;
+    e.left = None; // what is there now is what gets loaded
     if open_elsewhere(e) {
         return bf_result::BF_ERR_BUSY;
     }
@@ -417,11 +468,15 @@ pub unsafe extern "C" fn bf_world_save(e: bf_engine) -> bf_result {
         set_err("no world is loaded");
         return bf_result::BF_ERR_NOT_READY;
     }
+    let in_background = e.left.is_some();
     if open_elsewhere(e) {
         tell_save_done(e, false);
         return bf_result::BF_ERR_BUSY;
     }
     let saved = e.world.try_save(&cstr_or(e.cfg.save_dir, ""));
+    if in_background {
+        bf_world_let_go(e as *mut Engine as bf_engine);
+    }
     let ok = saved.is_ok();
     if let Err(err) = saved {
         set_err(&err.to_string());
@@ -470,6 +525,10 @@ pub unsafe extern "C" fn bf_frame_begin(
     if input.is_null() {
         set_err("null arg");
         return bf_result::BF_ERR_BAD_ARG;
+    }
+    if e.left.is_some() {
+        set_err("the save folder is let go");
+        return bf_result::BF_ERR_NOT_READY;
     }
     let input = unsafe { *input };
     e.clock += real_dt;

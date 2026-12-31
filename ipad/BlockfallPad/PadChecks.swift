@@ -25,6 +25,7 @@ enum PadChecks {
             await layouts(in: window)
             await damagedWorld(in: window)
             await leavingWithoutASave(in: window)
+            await inTheBackground(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
         }
@@ -133,6 +134,44 @@ enum PadChecks {
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: world.path)
         root.currentGame?.pauseOverlay.onWorlds?()
         check(root.currentGame == nil, "after a good save it must go back to the worlds")
+    }
+
+    /// The save folder is locked during play only, and a world that changed meanwhile is left alone.
+    private static func inTheBackground(in window: UIWindow) async {
+        begin("a world in the background")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        let world = worlds.appendingPathComponent("Away"), meta = world.appendingPathComponent("world.meta")
+        func locked() -> Bool {
+            let folder = Darwin.open(world.path, O_RDONLY)
+            defer { close(folder) }
+            return flock(folder, LOCK_EX | LOCK_NB) != 0
+        }
+        root.showGame(saveDir: world, fresh: true, seed: 24)
+        await pause(0.2)
+        guard let game = root.currentGame else { check(false, "no game"); return }
+        func away() { game.handleSceneWillResignActive(); game.handleSceneDidEnterBackground() }
+        check(locked(), "the folder must be locked during play")
+        away()
+        check(!locked(), "no lock may be held in the background")
+        game.didReceiveMemoryWarning()
+        check(!locked(), "also not after a save there")
+        game.handleSceneDidBecomeActive()
+        check(locked() && game.presentedViewController == nil, "back in the game it must be locked again")
+        away()
+        let theirs = Data("another copy wrote this".utf8)
+        try? theirs.write(to: meta)
+        game.handleSceneDidBecomeActive()
+        await pause(1)
+        let alert = game.presentedViewController as? UIAlertController
+        check(alert?.message == Renderer.takenNote, "it must say that the world changed")
+        check(game.gameView.worldIsPaused, "the game must stand still")
+        picture(of: window, "changed-meanwhile")
+        away()
+        check((try? Data(contentsOf: meta)) == theirs, "it must never save over the change")
+        alert?.dismiss(animated: false)
+        await pause(0.2)
+        root.showWorldMenu()
     }
 
     // ---- layouts -----------------------------------------------------------
