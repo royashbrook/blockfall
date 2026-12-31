@@ -37,17 +37,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var perfLogLastTime: CFTimeInterval = 0
     private var perfLogFrames = 0
     // Scene pipelines (chunk terrain + sky + underwater)
-    private var pipeline: MTLRenderPipelineState!
+    private var classicPasses, lookPasses: ScenePipelines!
+    private var scene: ScenePipelines { look == nil ? classicPasses : lookPasses }
+    /// How the world is painted (#362). Can change between any two frames.
+    var look = Look.saved()
     private var depthState: MTLDepthStencilState!
-    private var skyPipeline: MTLRenderPipelineState!
     private var skyDepthState: MTLDepthStencilState!
     private var underwaterPipeline: MTLRenderPipelineState!
     // World-space voxel sun shadows: no shadow-map render pass (see uploadShadowVolume).
     // Post-processing pipelines
-    private var bloomBrightPipeline: MTLRenderPipelineState!  // bright-pass (HDR → half-res)
     private var bloomBlurHPipeline: MTLRenderPipelineState!  // horizontal Gaussian
     private var bloomBlurVPipeline: MTLRenderPipelineState!  // vertical Gaussian
-    private var compositePipeline: MTLRenderPipelineState!   // ACES + grade + vignette → drawable
     private var godrayPipeline: MTLRenderPipelineState!      // #167 half-res god-ray march pre-pass
     // Ambient life (birds + fireflies) — renderer-owned visual state
     private var ambientLifePipeline: MTLRenderPipelineState!
@@ -57,9 +57,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let ambientBirdSystem = AmbientBirdSystem()
 
     // ---- Sub-voxel props (#51/#52: GPU-instanced) ---------------------------
-    private var propPipeline: MTLRenderPipelineState!
     private var propModelTable: MTLBuffer!       // static: 4 types × 4 cuboids (PropCuboidGPU)
-    private var viewModelPipeline: MTLRenderPipelineState!   // #70 first-person arm
     private var viewModelDepthState: MTLDepthStencilState!   // always-on-top
     private var viewModelArmBuf: MTLBuffer!
     private var viewModelArmCount = 0
@@ -224,8 +222,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let kPrecipCount = 6000                // #32: doubled (was 3000) — denser rain/snow; recycled in-shader
     private let kPrecipBox: Float = 48.0           // edge length of the spawn cube around the camera
     // Water translucency pass — re-draws chunks with alpha blend, water-only
-    private var waterPipeline: MTLRenderPipelineState!
     private var waterDepthState: MTLDepthStencilState!
+    // For the headless pictures (LookStudy.swift): change what the engine handed over, and
+    // get at the finished frame. Nothing in the game sets them.
+    var adjustFrame: ((inout bf_render_frame) -> Void)?
+    var frameDrawn: ((MTLCommandBuffer, MTLTexture) -> Void)?
+    var showsHand = true
     // Sub-systems
     private var entityRenderer: EntityRenderer!
     private var particles: ParticleSystem!
@@ -557,31 +559,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func buildPipeline(colorFormat: MTLPixelFormat) {
         let src = Renderer.shaderSource
         let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: src, options: Renderer.lookOptions(Renderer.look)) }
+        do { lib = try device.makeLibrary(source: src, options: nil) }
         catch { fatalError("shader compile failed: \(error)") }
 
-        // ---- Terrain pipeline (renders into rgba16Float HDR target) ----------
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction   = lib.makeFunction(name: "vmain")
-        desc.fragmentFunction = lib.makeFunction(name: "fmain")
-        desc.colorAttachments[0].pixelFormat = .rgba16Float
-        desc.depthAttachmentPixelFormat = .depth32Float
-        do { pipeline = try device.makeRenderPipelineState(descriptor: desc) }
-        catch { fatalError("terrain pipeline failed: \(error)") }
+        classicPasses = ScenePipelines(device, lib, colorFormat: colorFormat)
+        do {
+            let painted = try device.makeLibrary(source: src, options: Look.options(for: Look.all[0]))
+            lookPasses = ScenePipelines(device, painted, colorFormat: colorFormat)
+        } catch { fatalError("look shader compile failed: \(error)") }
 
         let dd = MTLDepthStencilDescriptor()
         dd.depthCompareFunction = .less
         dd.isDepthWriteEnabled = true
         depthState = device.makeDepthStencilState(descriptor: dd)
-
-        // ---- Sky pipeline (HDR target, no depth write) -----------------------
-        let sdesc = MTLRenderPipelineDescriptor()
-        sdesc.vertexFunction   = lib.makeFunction(name: "skyVmain")
-        sdesc.fragmentFunction = lib.makeFunction(name: "skyFmain")
-        sdesc.colorAttachments[0].pixelFormat = .rgba16Float
-        sdesc.depthAttachmentPixelFormat = .depth32Float
-        do { skyPipeline = try device.makeRenderPipelineState(descriptor: sdesc) }
-        catch { fatalError("sky pipeline failed: \(error)") }
 
         let sdd = MTLDepthStencilDescriptor()
         sdd.depthCompareFunction = .always
@@ -608,22 +598,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         do { underwaterPipeline = try device.makeRenderPipelineState(descriptor: udesc) }
         catch { fatalError("underwater pipeline failed: \(error)") }
 
-        // ---- Water translucency pipeline (alpha blend, depth test, NO depth write) ----
-        // Re-draws chunk meshes; fragment discards any fragment whose material != 9 (water).
-        // Depth test lessEqual so water surfaces at the right depth blend over the lake bottom.
-        let wdesc = MTLRenderPipelineDescriptor()
-        wdesc.vertexFunction   = lib.makeFunction(name: "vmain")
-        wdesc.fragmentFunction = lib.makeFunction(name: "waterFmain")
-        wdesc.colorAttachments[0].pixelFormat = .rgba16Float
-        wdesc.colorAttachments[0].isBlendingEnabled = true
-        wdesc.colorAttachments[0].sourceRGBBlendFactor        = .sourceAlpha
-        wdesc.colorAttachments[0].destinationRGBBlendFactor   = .oneMinusSourceAlpha
-        wdesc.colorAttachments[0].sourceAlphaBlendFactor      = .one
-        wdesc.colorAttachments[0].destinationAlphaBlendFactor = .zero
-        wdesc.depthAttachmentPixelFormat = .depth32Float
-        do { waterPipeline = try device.makeRenderPipelineState(descriptor: wdesc) }
-        catch { fatalError("water pipeline failed: \(error)") }
-
         let wdd = MTLDepthStencilDescriptor()
         wdd.depthCompareFunction = .lessEqual
         wdd.isDepthWriteEnabled  = false   // don't write depth — lake bottom must stay visible
@@ -632,14 +606,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         // World-space voxel sun shadows: no shadow-map render pass, so there is no
         // depth-only shadow pipeline. Shadows are marched per-fragment against the
         // engine occupancy 3D texture (see uploadShadowVolume / fmain).
-
-        // ---- Bloom bright-pass (HDR → half-res rgba16Float) ------------------
-        let bpd = MTLRenderPipelineDescriptor()
-        bpd.vertexFunction   = lib.makeFunction(name: "fullscreenVert")
-        bpd.fragmentFunction = lib.makeFunction(name: "bloomBrightFrag")
-        bpd.colorAttachments[0].pixelFormat = .rgba16Float
-        do { bloomBrightPipeline = try device.makeRenderPipelineState(descriptor: bpd) }
-        catch { fatalError("bloom bright pipeline failed: \(error)") }
 
         // ---- Bloom blur H -------------------------------------------------------
         let bhd = MTLRenderPipelineDescriptor()
@@ -665,14 +631,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         do { godrayPipeline = try device.makeRenderPipelineState(descriptor: grd) }
         catch { fatalError("godray pipeline failed: \(error)") }
 
-        // ---- Composite / tonemap (rgba16Float HDR + bloom → drawable bgra8) ---
-        let cpd = MTLRenderPipelineDescriptor()
-        cpd.vertexFunction   = lib.makeFunction(name: "fullscreenVert")
-        cpd.fragmentFunction = lib.makeFunction(name: "compositeFrag")
-        cpd.colorAttachments[0].pixelFormat = colorFormat   // drawable bgra8
-        do { compositePipeline = try device.makeRenderPipelineState(descriptor: cpd) }
-        catch { fatalError("composite pipeline failed: \(error)") }
-
         // ---- Ambient life (birds / fireflies): alpha-blended billboards --------
         let ald = MTLRenderPipelineDescriptor()
         ald.vertexFunction   = lib.makeFunction(name: "ambientLifeVert")
@@ -687,15 +645,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         do { ambientLifePipeline = try device.makeRenderPipelineState(descriptor: ald) }
         catch { fatalError("ambient life pipeline failed: \(error)") }
 
-        // ---- Sub-voxel props (#51/#52): GPU-instanced toy models ----------------
-        let propd = MTLRenderPipelineDescriptor()
-        propd.vertexFunction   = lib.makeFunction(name: "propInstVmain")
-        propd.fragmentFunction = lib.makeFunction(name: "propFmain")
-        propd.colorAttachments[0].pixelFormat = .rgba16Float
-        propd.depthAttachmentPixelFormat = .depth32Float
-        do { propPipeline = try device.makeRenderPipelineState(descriptor: propd) }
-        catch { fatalError("prop pipeline failed: \(error)") }
-
         // Props no longer need a depth-only shadow pipeline: prop blocks live in the
         // engine occupancy grid (the engine stamps their casting voxels), so they cast
         // world-space shadows without any extra render pass here.
@@ -703,13 +652,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         propModelTable = Renderer.makePropModelTable(device: device)
 
         // ---- First-person viewmodel (#70): view-space arm, always on top ---------
-        let vmd = MTLRenderPipelineDescriptor()
-        vmd.vertexFunction   = lib.makeFunction(name: "viewModelVmain")
-        vmd.fragmentFunction = lib.makeFunction(name: "viewModelFmain")
-        vmd.colorAttachments[0].pixelFormat = .rgba16Float
-        vmd.depthAttachmentPixelFormat = .depth32Float
-        do { viewModelPipeline = try device.makeRenderPipelineState(descriptor: vmd) }
-        catch { fatalError("viewmodel pipeline failed: \(error)") }
         let vmdd = MTLDepthStencilDescriptor()
         vmdd.depthCompareFunction = .always   // draw over the scene; parts ordered back-to-front
         vmdd.isDepthWriteEnabled  = false
@@ -1284,6 +1226,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // 2) acquire render
         var frame = bf_render_frame()
         _ = bf_frame_acquire_render(e, &frame)
+        adjustFrame?(&frame)
         var entityRoles = bf_entity_role_action_view()
         _ = bf_entity_role_actions(e, &entityRoles)
         var entityAppearances = bf_entity_appearance_view()
@@ -1494,10 +1437,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         hdrRP.depthAttachment.clearDepth      = 1.0
 
         if let enc = cmd.makeRenderCommandEncoder(descriptor: hdrRP) {
+            look?.bind(enc)
 
             // --- Sky pass ---
             func drawSky(_ depth: MTLDepthStencilState) {
-                enc.setRenderPipelineState(skyPipeline)
+                enc.setRenderPipelineState(scene.sky)
                 enc.setDepthStencilState(depth)
                 enc.setCullMode(.none)
                 var su = SkyUniforms(
@@ -1516,10 +1460,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&wuSky, length: MemoryLayout<WaterUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
-            if Renderer.look == 0 { drawSky(skyDepthState) }
+            if look == nil { drawSky(skyDepthState) }
 
             // --- Terrain pass ---
-            enc.setRenderPipelineState(pipeline)
+            enc.setRenderPipelineState(scene.terrain)
             enc.setDepthStencilState(depthState)
             enc.setCullMode(.back)
             enc.setFrontFacing(.counterClockwise)
@@ -1535,6 +1479,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             wu.voxOrigin = voxOriginU           // world-space voxel sun-shadow grid
             wu.voxDims   = voxDimsU
             wu.weatherPack = weatherPack        // #162 water reflection mirrors the weather sky
+            wu.cloudsOn = gfxClouds ? 1 : 0     // and its clouds, in a look (#362)
             enc.setFragmentBytes(&wu, length: MemoryLayout<WaterUniforms>.stride, index: 2)
             if let occ = shadowVolTex { enc.setFragmentTexture(occ, index: 0) }  // world occupancy grid (fine)
             if let occc = shadowVolCoarseTex { enc.setFragmentTexture(occc, index: 1) }  // coarse mip (empty-space skip)
@@ -1590,7 +1535,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     let pu2 = PropUniforms(viewProj: viewProjRel,
                                            params: SIMD4<Float>(dayBright, wallClock, gfxFoliage ? 1 : 0, 0),
                                            camPosH: horizonCamH)   // #180 horizon curvature
-                    enc.setRenderPipelineState(propPipeline)
+                    enc.setRenderPipelineState(scene.prop)
                     enc.setDepthStencilState(depthState)
                     enc.setCullMode(.none)   // small opaque cuboids; skip winding concerns
                     enc.setVertexBuffer(propModelTable, offset: 0, index: 2)
@@ -1604,7 +1549,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         enc.setVertexBuffer(ib, offset: offsetBytes, index: 0)
                         var rowPu = pu2
                         rowPu.params.w = Float(Renderer.propRowVertsPerShape[row])
-                        if Renderer.look > 0 { enc.setCullMode(Renderer.propCullMode(row)) }
+                        if look != nil { enc.setCullMode(Renderer.propCullMode(row)) }
                         enc.setVertexBytes(&rowPu, length: MemoryLayout<PropUniforms>.stride, index: 1)
                         enc.drawPrimitives(type: .triangle, vertexStart: 0,
                                            vertexCount: Renderer.propRowVertexCounts[row],
@@ -1615,7 +1560,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
 
             // Entities + particles
-            enc.setRenderPipelineState(pipeline)
+            enc.setRenderPipelineState(scene.terrain)
             enc.setDepthStencilState(depthState)
             // #116 character shadows: entities both RECEIVE the world voxel sun shadow and CAST a
             // cheap stylized ground blob. Gate on gfxCharShadows AND the shared world-shadow toggle
@@ -1626,6 +1571,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 voxOrigin:  voxOriginU,
                 voxDims:    voxDimsU,
                 params:     SIMD4<Float>((gfxCharShadows && shadowOn > 0.5) ? 1 : 0, 0, 0, 0))
+            entityRenderer.look = look
             entityRenderer.encode(enc, viewProj: viewProj, entities: frame.entities,
                                   count: Int(frame.entity_count), shadow: es,
                                   occ: shadowVolTex, occCoarse: shadowVolCoarseTex,
@@ -1638,7 +1584,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             particles.encode(enc, viewProj: viewProj)
 
             // A look (#362) paints its sky only where nothing solid is in front of it.
-            if Renderer.look > 0 { drawSky(waterDepthState) }
+            if look != nil { drawSky(waterDepthState) }
 
             // --- Ambient life: birds (day) + fireflies (night) ---
             let spriteCount = updateAmbientSprites(
@@ -1672,7 +1618,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             // bottom (already in the colour buffer from the opaque terrain pass) shows
             // through. Depth write is OFF; depth test is lessEqual so only actual water
             // surface fragments are drawn (terrain below is already at lesser depth).
-            enc.setRenderPipelineState(waterPipeline)
+            enc.setRenderPipelineState(scene.water)
             enc.setDepthStencilState(waterDepthState)
             enc.setCullMode(.none)   // water seen from below should also be translucent
             enc.setFrontFacing(.counterClockwise)
@@ -1702,8 +1648,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
 
             // --- First-person viewmodel (#70): the arm + equipped item, over the scene ---
-            if viewModelArmCount > 0 {
-                enc.setRenderPipelineState(viewModelPipeline)
+            if viewModelArmCount > 0 && showsHand {
+                enc.setRenderPipelineState(scene.hand)
                 enc.setDepthStencilState(viewModelDepthState)
                 enc.setCullMode(.none)
                 let dayB = 0.30 + 0.70 * Renderer.dayLight(frame.camera.time_of_day)
@@ -1784,7 +1730,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // =====================================================================
         // PASS 3: Bloom — bright-pass (HDR → half-res bloomBright)
         // =====================================================================
-        encodeFullscreenPass(cmd: cmd, pipeline: bloomBrightPipeline,
+        encodeFullscreenPass(cmd: cmd, pipeline: scene.bright,
                              inTexture: hdrColor, outTexture: bloomBright,
                              uniforms: nil, uniformsSize: 0)
 
@@ -1910,7 +1856,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             lowResRP.colorAttachments[0].loadAction  = .dontCare
             lowResRP.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: lowResRP) {
-                enc.setRenderPipelineState(compositePipeline)
+                enc.setRenderPipelineState(scene.composite)
+                look?.bind(enc)
                 enc.setDepthStencilState(noDepthState)
                 enc.setCullMode(.none)
                 enc.setFragmentTexture(hdrColor,    index: 0)
@@ -1955,7 +1902,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 passDesc.colorAttachments[0].loadAction  = .clear
                 passDesc.colorAttachments[0].clearColor  = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) {
-                    enc.setRenderPipelineState(compositePipeline)
+                    enc.setRenderPipelineState(scene.composite)
+                look?.bind(enc)
                     enc.setDepthStencilState(noDepthState)
                     enc.setCullMode(.none)
                     enc.setFragmentTexture(hdrColor,    index: 0)
@@ -1972,7 +1920,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // In-game screenshot (backslash): if requested, composite the final scene
         // into a CPU-readable texture in THIS command buffer (the drawable itself is
-        // framebufferOnly and cannot be read back). The same compositePipeline + post
+        // framebufferOnly and cannot be read back). The same composite + post
         // uniforms as the on-screen frame are reused, so the captured image is the
         // real frame, not an approximation. The HUD overlay is added on the CPU after
         // the GPU finishes (see captureScreenshot). Needs no Screen Recording
@@ -1987,7 +1935,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 srp.colorAttachments[0].loadAction  = .dontCare
                 srp.colorAttachments[0].storeAction = .store
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: srp) {
-                    enc.setRenderPipelineState(compositePipeline)
+                    enc.setRenderPipelineState(scene.composite)
+                look?.bind(enc)
                     enc.setDepthStencilState(noDepthState)
                     enc.setCullMode(.none)
                     enc.setFragmentTexture(hdrColor,    index: 0)
@@ -2010,6 +1959,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // the default async present the metal content draws over the overlay and
         // the HUD is invisible. Requires view.presentsWithTransaction = true.
         // This path is unchanged regardless of whether MetalFX is active.
+        frameDrawn?(cmd, drawable.texture)
         let encodedFrame = frameCounter
         cmd.addCompletedHandler { [registry, inFlightSemaphore] _ in
             registry.markFrameCompleted(encodedFrame)
@@ -2104,7 +2054,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // reliable notion of the source repo root, and the save-game dir is per-world.
     // Created on first use. Documented and .gitignore'd.
     private static let screenshotDir: String =
-        (NSHomeDirectory() as NSString).appendingPathComponent("blockfall-shots")
+        (NSHomeDirectory() as NSString).appendingPathComponent(MenuController.dataFolder.lowercased() + "-shots")
 
     // Lazily create / resize the CPU-readable bgra8 texture the screenshot composite
     // renders into. Shared storage so getBytes works; .renderTarget so the composite

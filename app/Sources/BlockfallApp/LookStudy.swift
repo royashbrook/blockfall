@@ -1,20 +1,19 @@
 // ============================================================================
 // Blockfall - LookStudy (#362)
-// Headless pictures of the same places in today's look and in each look under study.
+// Headless pictures of the same places in every look, made by the game's own renderer in a
+// window that is never shown. The world stands still while the looks take turns, so nothing
+// but the look can differ between the pictures.
 //
 //   Blockfall --looks <folder>          every view: one picture per look, one sheet per view
 //   BF_LOOK_VIEW=village,forest,grey    only these views
-//   BF_LOOK_LIST=0,1,2,3                only these looks (0 is today)
-//   BF_LOOK_BENCH=<rounds>              also time each look on the very same frame, once the load is below 20
-//
-// One world, one engine frame, one camera and one time of day are drawn once per look, so
-// nothing but the look can differ between the pictures. The passes, their order, the 1280
-// wide scene and the MetalFX step up to 2560x1600 are the ones Renderer.draw uses. Not
-// drawn: the hand, the HUD, and the birds and pollen (they are the renderer's own state).
+//   BF_LOOK_LIST=fresh-morning,classic  only these looks
+//   BF_LOOK_BENCH=<frames>              also time each look, once the load is below 20
+//   BF_LOOK_MOVE=1                      also turn, walk, wait and let a day pass, and compare
+//                                       each frame with the ones beside it
+// Only the hand is left out, and there is no HUD.
 // ============================================================================
 import AppKit
 import CBlockcore
-import MetalFX
 import MetalKit
 import simd
 
@@ -22,67 +21,131 @@ private struct LookView {
     var name: String
     var title: String
     var seed: UInt64
-    var pose: [Float]        // x, y, z, yaw, pitch
-    var timeOfDay: Float     // engine phase: 0.25 is noon, about 0.53 is sunset
-    var awake: Bool          // draw the region in full colour, as after waking the village
-    var cover: Float         // cloud cover
+    var pose: SIMD4<Float>   // x, y, z, yaw
+    var pitch: Float
+    var time: Float          // engine phase: 0.25 is noon, about 0.53 is sunset
+    var awake = true         // in full colour, as after waking the village
+    var weather: Float = 0.45   // cloud cover, plus 1 for rain or 2 for snow
 }
 
 private let lookViews: [LookView] = [
     LookView(name: "village", title: "A village by day", seed: 16,
-             pose: [-1096.8, 13.5, 1115.8, 5.498, -0.08], timeOfDay: 0.36, awake: true, cover: 0.45),
+             pose: [-1096.8, 13.5, 1115.8, 5.498], pitch: -0.08, time: 0.36),
     LookView(name: "forest", title: "A forest at sunset", seed: 24,
-             pose: [934.5, 10.0, -383.5, 2.450, -0.06], timeOfDay: 0.525, awake: true, cover: 0.45),
+             pose: [934.5, 10.0, -383.5, 2.450], pitch: -0.06, time: 0.525),
     LookView(name: "grey", title: "The grey village", seed: 10,
-             pose: [92.9, 12.5, -111.9, 5.498, -0.08], timeOfDay: 0.36, awake: false, cover: 0.45),
+             pose: [92.9, 12.5, -111.9, 5.498], pitch: -0.08, time: 0.36, awake: false),
     LookView(name: "horizon", title: "Extra: far away, from high up", seed: 24,
-             pose: [980, 38, -330, 2.0, -0.10], timeOfDay: 0.36, awake: true, cover: 0.45),
+             pose: [980, 38, -330, 2.0], pitch: -0.10, time: 0.36),
     LookView(name: "night", title: "Extra: the village at night", seed: 16,
-             pose: [-1096.8, 13.5, 1115.8, 5.498, 0.02], timeOfDay: 0.68, awake: true, cover: 0.45),
+             pose: [-1096.8, 13.5, 1115.8, 5.498], pitch: 0.02, time: 0.68),
+    LookView(name: "rain", title: "Extra: rain", seed: 16,
+             pose: [-1096.8, 13.5, 1115.8, 5.498], pitch: -0.02, time: 0.36, weather: 1.9),
+    LookView(name: "snow", title: "Extra: snow", seed: 16,
+             pose: [-1096.8, 13.5, 1115.8, 5.498], pitch: -0.02, time: 0.36, weather: 2.9),
+    LookView(name: "underwater", title: "Extra: under water", seed: 24,
+             pose: [926.5, 4.0, -389.5, 2.450], pitch: 0.05, time: 0.36),
 ]
 
-/// Everything of the live renderer that a look can change.
-private struct LookPipes {
-    let sky, terrain, water, prop, bright, blurH, blurV, composite: MTLRenderPipelineState
-    let entities: EntityRenderer
+/// One world and the real renderer, playing to nobody.
+private final class Stage {
+    let game: GameView
+    let renderer: Renderer
+    var view: LookView
+    private let device: MTLDevice
+    private let save: String
+    private var last: (MTLCommandBuffer, MTLTexture)?
+    static let size = CGSize(width: 2560, height: 1600)   // the scene itself is 1280 wide, as on any Retina screen
 
-    init?(_ device: MTLDevice, look: Int) {
-        let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(look)) }
-        catch { print("FAIL: look \(look) does not compile: \(error)"); return nil }
-        func pipe(_ v: String, _ f: String, _ format: MTLPixelFormat = .rgba16Float,
-                  depth: Bool, blend: Bool = false) -> MTLRenderPipelineState? {
-            let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = lib.makeFunction(name: v)
-            d.fragmentFunction = lib.makeFunction(name: f)
-            d.colorAttachments[0].pixelFormat = format
-            if depth { d.depthAttachmentPixelFormat = .depth32Float }
-            if blend {
-                d.colorAttachments[0].isBlendingEnabled = true
-                d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-                d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-                d.colorAttachments[0].sourceAlphaBlendFactor = .one
-                d.colorAttachments[0].destinationAlphaBlendFactor = .zero
-            }
-            do { return try device.makeRenderPipelineState(descriptor: d) }
-            catch { print("FAIL: look \(look) \(f): \(error)"); return nil }
+    init(_ device: MTLDevice, _ view: LookView) {
+        self.device = device
+        self.view = view
+        let saves = ProcessInfo.processInfo.environment["BF_LOOK_SAVES"] ?? NSTemporaryDirectory()
+        save = (saves as NSString).appendingPathComponent("bf_looks_\(UUID().uuidString)")
+        GameView.movesCursor = false
+        game = GameView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), device: device)
+        game.colorPixelFormat = .bgra8Unorm
+        game.isPaused = true
+        game.enableSetNeedsDisplay = false
+        game.autoResizeDrawable = false
+        game.drawableSize = Stage.size
+        renderer = Renderer(view: game, device: device, saveDir: save, audio: nil, fresh: true, seed: view.seed)
+        bf_set_difficulty(renderer.engine, 0)
+        renderer.showsHand = false
+        renderer.adjustFrame = { [unowned self] in adjust(&$0) }
+        renderer.frameDrawn = { [unowned self] cmd, texture in keep(cmd, texture) }
+    }
+
+    func close() {
+        renderer.shutdown()
+        try? FileManager.default.removeItem(atPath: save)
+    }
+
+    private func adjust(_ f: inout bf_render_frame) {
+        let a = view.time * 2 * .pi
+        f.camera.time_of_day = view.time
+        f.camera.sun_dir = bf_vec3(x: cos(a) * 0.6, y: -sin(a) - 0.25, z: 0.90)
+        let kind = view.weather.rounded(.down)
+        f.camera.weather = kind + (view.weather - kind) * 0.98
+        guard view.awake else { return }
+        f.camera.local_sat = 1
+        let draws = UnsafeMutablePointer(mutating: f.draws)
+        for i in 0..<Int(f.draw_count) {
+            draws?[i].dim_saturation = 1; draws?[i].dim_sat_px = 1; draws?[i].dim_sat_pz = 1; draws?[i].dim_sat_pxz = 1
         }
-        guard let sky = pipe("skyVmain", "skyFmain", depth: true),
-              let terrain = pipe("vmain", "fmain", depth: true),
-              let water = pipe("vmain", "waterFmain", depth: true, blend: true),
-              let prop = pipe("propInstVmain", "propFmain", depth: true),
-              let bright = pipe("fullscreenVert", "bloomBrightFrag", depth: false),
-              let blurH = pipe("fullscreenVert", "bloomBlurHFrag", depth: false),
-              let blurV = pipe("fullscreenVert", "bloomBlurVFrag", depth: false),
-              let composite = pipe("fullscreenVert", "compositeFrag", .bgra8Unorm, depth: false)
-        else { return nil }
-        self.sky = sky; self.terrain = terrain; self.water = water; self.prop = prop
-        self.bright = bright; self.blurH = blurH; self.blurV = blurV; self.composite = composite
-        entities = EntityRenderer(device: device, colorFormat: .rgba16Float, look: look)
+        let props = UnsafeMutablePointer(mutating: f.prop_instances)
+        for i in 0..<Int(f.prop_instance_count) { props?[i].sat = 1 }
+        let people = UnsafeMutablePointer(mutating: f.entities)
+        for i in 0..<Int(f.entity_count) { people?[i].sat = 1 }
+    }
+
+    private func keep(_ cmd: MTLCommandBuffer, _ shown: MTLTexture) {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: shown.width,
+                                                         height: shown.height, mipmapped: false)
+        d.storageMode = .shared
+        guard wantsPicture, let copy = device.makeTexture(descriptor: d), let blit = cmd.makeBlitCommandEncoder()
+        else { last = (cmd, shown); return }
+        blit.copy(from: shown, to: copy); blit.endEncoding()
+        last = (cmd, copy)
+    }
+    private var wantsPicture = false
+
+    /// One frame of the game with the camera where the view wants it.
+    @discardableResult
+    func frame(picture: Bool = false) -> (cmd: MTLCommandBuffer, picture: MTLTexture)? {
+        autoreleasepool {
+            // The world is a ring of 32768 blocks, and the shadow grid only knows places counted from 0.
+            func wrapped(_ v: Float) -> Float { v < 0 ? v + 32768 : v }
+            bf_debug_set_camera(renderer.engine, wrapped(view.pose.x), view.pose.y, wrapped(view.pose.z),
+                                view.pose.w, view.pitch)
+            wantsPicture = picture
+            last = nil
+            renderer.draw(in: game)
+            if picture { last?.0.waitUntilCompleted() }
+            RunLoop.main.run(until: Date())
+            return last.map { ($0.0, $0.1) }
+        }
+    }
+
+    func picture() -> CGImage? { frame(picture: true).flatMap { cgImageFromTexture($0.picture) } }
+
+    /// Let the land, its light and its people arrive, then stop the world.
+    func settle(_ least: Double) -> Bool {
+        game.setPaused(false)
+        let start = CACurrentMediaTime()
+        var active: Int32 = 0, target: Int32 = 0, backlog: UInt32 = .max
+        repeat {
+            frame()
+            _ = bf_debug_stream_status(renderer.engine, &active, &target, &backlog)
+        } while CACurrentMediaTime() - start < least
+            || ((active != target || backlog > 16) && CACurrentMediaTime() - start < 300)
+        game.setPaused(true)
+        frame()
+        return active == target && backlog <= 16
     }
 }
 
-private func loadAverage() -> Double {
+func loadAverage() -> Double {
     var l = [Double](repeating: 0, count: 1)
     return getloadavg(&l, 1) == 1 ? l[0] : -1
 }
@@ -90,377 +153,153 @@ private func loadAverage() -> Double {
 func runLookStudy(folder: String) -> Bool {
     let env = ProcessInfo.processInfo.environment
     guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
-    let looks = (env["BF_LOOK_LIST"] ?? "0,1,2,3").split(separator: ",").compactMap { Int($0) }
-        .filter { $0 >= 0 && $0 < Renderer.lookNames.count }
+    setvbuf(stdout, nil, _IOLBF, 0)
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let ids = env["BF_LOOK_LIST"]?.split(separator: ",").map(String.init)
+    let looks = Look.choices.filter { ids?.contains($0.id) ?? true }
     let wanted = env["BF_LOOK_VIEW"]?.split(separator: ",").map(String.init)
-    var views = lookViews.filter { wanted == nil || wanted!.contains($0.name) }
-    // Scouting: BF_LOOK_POSES="name:x,y,z,yaw,pitch;..." borrows the rest from the first view.
+    var views = lookViews.filter { wanted?.contains($0.name) ?? true }
+    // To look for a place: BF_LOOK_POSES="name:x,y,z,yaw,pitch;..." borrows the rest from the first view.
     if let spec = env["BF_LOOK_POSES"], let base = views.first {
         views = spec.split(separator: ";").compactMap { item in
-            let p = item.split(separator: ":")
-            guard p.count == 2 else { return nil }
-            let v = p[1].split(separator: ",").compactMap { Float($0) }
-            guard v.count == 5 else { return nil }
+            let p = item.split(separator: ":"), v = (p.last ?? "").split(separator: ",").compactMap { Float($0) }
+            guard p.count == 2, v.count == 5 else { return nil }
             var view = base
-            view.name = String(p[0]); view.pose = v
-            view.seed = UInt64(env["BF_SHOT_SEED"] ?? "") ?? base.seed
-            view.timeOfDay = Float(env["BF_SHOT_TOD"] ?? "") ?? base.timeOfDay
-            view.awake = env["BF_LOOK_AWAKE"].map { $0 == "1" } ?? base.awake
+            view.name = String(p[0]); view.pose = [v[0], v[1], v[2], v[3]]; view.pitch = v[4]
+            view.seed = env["BF_LOOK_SEED"].flatMap { UInt64($0) } ?? base.seed
             return view
         }
     }
     guard !views.isEmpty, !looks.isEmpty else { print("FAIL: no such view or look"); return false }
     try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
 
-    var pipes: [Int: LookPipes] = [:]
+    var ok = true
+    for (_, group) in Dictionary(grouping: views, by: \.seed).sorted(by: { $0.key < $1.key }) {
+        let stage = Stage(device, group[0])
+        defer { stage.close() }
+        for view in group {
+            stage.view = view
+            guard stage.settle(Double(env["BF_LOOK_SETTLE"] ?? "") ?? 40) else {
+                print("FAIL: \(view.name) never finished loading"); return false
+            }
+            var images: [(name: String, image: CGImage)] = []
+            for look in looks {
+                stage.renderer.look = look.look       // the very switch the settings use
+                guard let image = stage.picture() else { print("FAIL: no picture"); return false }
+                let path = "\(folder)/\(view.name)-\(look.id).png"
+                guard writeCGImagePNG(image, to: path) else { print("FAIL: \(path)"); return false }
+                images.append((look.name, image))
+            }
+            if looks.count > 1 {
+                guard let sheet = lookSheet(view.title, images),
+                      writeCGImagePNG(sheet, to: "\(folder)/sheet-\(view.name).png") else { print("FAIL: sheet"); return false }
+            }
+            print("\(view.name): \(looks.count) looks")
+            if let frames = env["BF_LOOK_BENCH"].flatMap({ Int($0) }) { ok = time(stage, looks, frames) && ok }
+            if env["BF_LOOK_MOVE"] == "1" { move(stage, looks, folder) }
+        }
+    }
+    return ok
+}
+
+/// How long the graphics chip works on a frame. The looks take turns in short runs, and the
+/// first frames of a run do not count.
+private func time(_ stage: Stage, _ looks: [(id: String, name: String, look: Look?)], _ frames: Int) -> Bool {
+    let asked = CACurrentMediaTime()
+    while loadAverage() >= 20 && CACurrentMediaTime() - asked < 1200 { sleep(5) }
+    let before = loadAverage()
+    guard before < 20 else { print("FAIL: too busy to time, load \(before)"); return false }
+    var ms: [String: [Double]] = [:]
+    for turn in 0..<8 {
+        for i in looks.indices {
+            let look = looks[(i + turn) % looks.count]
+            stage.renderer.look = look.look
+            let run = (0..<(6 + frames / 8)).compactMap { _ in stage.frame()?.cmd }
+            run.forEach { $0.waitUntilCompleted() }
+            ms[look.id, default: []] += run.dropFirst(6).map { ($0.gpuEndTime - $0.gpuStartTime) * 1000 }
+        }
+    }
     for look in looks {
-        guard let p = LookPipes(device, look: look) else { return false }
-        pipes[look] = p
-    }
-    var seeds: [UInt64] = []
-    for v in views where !seeds.contains(v.seed) { seeds.append(v.seed) }
-    for seed in seeds {
-        guard drawLooks(device, seed: seed, views: views.filter { $0.seed == seed }, looks: looks,
-                        pipes: pipes, folder: folder, env: env) else { return false }
+        let s = (ms[look.id] ?? []).sorted()
+        guard !s.isEmpty else { return false }
+        print(String(format: "LOOKTIME %@ %@: gpu median %.2f ms, slowest tenth from %.2f ms (%d frames, load %.1f to %.1f)",
+                     stage.view.name, look.id, s[s.count / 2], s[s.count * 9 / 10], s.count, before, loadAverage()))
     }
     return true
 }
 
-private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], looks: [Int],
-                       pipes: [Int: LookPipes], folder: String, env: [String: String]) -> Bool {
-    let queue = device.makeCommandQueue()!
-    let registry = BufferRegistry(device: device)
-
-    // ---- the world: a new one in a folder of its own, never a player's -------
-    let saves = env["BF_LOOK_SAVES"] ?? NSTemporaryDirectory()
-    let save = (saves as NSString).appendingPathComponent("bf_looks_\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(atPath: save) }
-    var cfg = bf_engine_config()
-    cfg.abi_version = BF_ABI_VERSION; cfg.role = BF_ROLE_SINGLEPLAYER; cfg.start_mode = BF_MODE_CREATIVE
-    cfg.render_distance_chunks = 24
-    let content = [(Bundle.main.resourcePath ?? ".") + "/content", "content"]
-        .first { FileManager.default.fileExists(atPath: $0 + "/blocks") }
-    guard let content else { print("FAIL: run this from the repository, or from the built app"); return false }
-    cfg.content_dir = persistentCString(content)
-    cfg.save_dir = persistentCString(save)
-    cfg.player_name = persistentCString("look")
-    var err = BF_OK
-    guard let e = bf_engine_create(&cfg, &err), err == BF_OK else { print("FAIL: engine"); return false }
-    defer { bf_engine_destroy(e) }
-    harnessForgetShadowVolume()
-    var alloc = bf_gpu_allocator()
-    alloc.user = Unmanaged.passUnretained(registry).toOpaque()
-    alloc.alloc = allocTrampoline; alloc.free_ = freeTrampoline
-    _ = bf_set_gpu_allocator(e, &alloc)
-    guard bf_world_new(e, seed) == BF_OK else { print("FAIL: world"); return false }
-    bf_set_difficulty(e, 0)
-
-    // ---- targets: a 1280 wide scene stepped up to 2560, as on an M1 Air -------
-    let scale = Int(env["BF_LOOK_SCALE"] ?? "") ?? 1       // 2 draws the scene itself at 2560 wide
-    let W = 1280 * scale, H = 800 * scale, outW = 2560, outH = 1600
-    func tex(_ f: MTLPixelFormat, _ w: Int, _ h: Int, _ usage: MTLTextureUsage,
-             shared: Bool = false) -> MTLTexture {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: h, mipmapped: false)
-        d.usage = usage; d.storageMode = shared ? .shared : .private
-        return device.makeTexture(descriptor: d)!
+/// Brightness of a picture in small tiles and in single pixels, for comparing frames.
+private struct Light {
+    let w: Int, h: Int
+    var pixels: [Float]
+    init(_ t: MTLTexture) {
+        w = t.width / 2; h = t.height / 2          // the scene has half the pixels each way
+        var raw = [UInt8](repeating: 0, count: t.width * t.height * 4)
+        t.getBytes(&raw, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+        pixels = [Float](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w {
+            let i = (y * 2 * t.width + x * 2) * 4
+            pixels[y * w + x] = (0.114 * Float(raw[i]) + 0.587 * Float(raw[i + 1]) + 0.299 * Float(raw[i + 2])) / 255
+        } }
     }
-    let hdr = tex(.rgba16Float, W, H, [.renderTarget, .shaderRead])
-    let depth = tex(.depth32Float, W, H, [.renderTarget, .shaderRead])
-    let bloomA = tex(.rgba16Float, W / 2, H / 2, [.renderTarget, .shaderRead])
-    let bloomB = tex(.rgba16Float, W / 2, H / 2, [.renderTarget, .shaderRead])
-    let noRays = tex(.rgba16Float, 1, 1, [.renderTarget, .shaderRead])
-    let sd = MTLFXSpatialScalerDescriptor()
-    sd.inputWidth = W; sd.inputHeight = H; sd.outputWidth = outW; sd.outputHeight = outH
-    sd.colorTextureFormat = .bgra8Unorm; sd.outputTextureFormat = .bgra8Unorm
-    sd.colorProcessingMode = .perceptual
-    guard let scaler = sd.makeSpatialScaler(device: device) else { print("FAIL: no MetalFX here"); return false }
-    let low = tex(.bgra8Unorm, W, H, scaler.colorTextureUsage.union(.renderTarget))
-    let up = tex(.bgra8Unorm, outW, outH, scaler.outputTextureUsage)
-    var results: [Int: MTLTexture] = [:]
-    for look in looks { results[look] = tex(.bgra8Unorm, outW, outH, [.shaderRead], shared: true) }
-
-    func depthState(_ f: MTLCompareFunction, write: Bool) -> MTLDepthStencilState {
-        let d = MTLDepthStencilDescriptor(); d.depthCompareFunction = f; d.isDepthWriteEnabled = write
-        return device.makeDepthStencilState(descriptor: d)!
+    /// The mean of every 16 by 16 tile.
+    var tiles: [Float] {
+        var out = [Float](repeating: 0, count: (w / 16) * (h / 16))
+        for y in 0..<(h / 16 * 16) { for x in 0..<(w / 16 * 16) { out[y / 16 * (w / 16) + x / 16] += pixels[y * w + x] / 256 } }
+        return out
     }
-    let solid = depthState(.less, write: true), none = depthState(.always, write: false)
-    let blended = depthState(.lessEqual, write: false)
-    let propModels = Renderer.makePropModelTable(device: device)
+}
 
-    var tick = 0
-    var last = CACurrentMediaTime()
-    /// One engine step with the camera held where the view wants it.
-    func step(_ view: LookView, _ use: (inout bf_render_frame) -> Void) {
-        tick += 1; registry.currentFrame = tick; registry.collect()
-        let now = CACurrentMediaTime(); let dt = min(0.05, now - last); last = now
-        var input = bf_frame_input()
-        bf_debug_set_camera(e, view.pose[0], view.pose[1], view.pose[2], view.pose[3], view.pose[4])
-        _ = bf_frame_begin(e, &input, dt)
-        bf_debug_set_camera(e, view.pose[0], view.pose[1], view.pose[2], view.pose[3], view.pose[4])
-        var f = bf_render_frame()
-        _ = bf_frame_acquire_render(e, &f)
-        use(&f)
-        bf_frame_end(e)
-        registry.markFrameCompleted(tick); registry.collect()
-    }
-
-    for view in views {
-        // Let the land, its light and its people arrive.
-        let start = CACurrentMediaTime()
-        let least = Double(env["BF_LOOK_SETTLE"] ?? "") ?? 40
-        var active: Int32 = 0, target: Int32 = 0, backlog: UInt32 = .max
-        repeat {
-            step(view) { _ in }
-            _ = bf_debug_stream_status(e, &active, &target, &backlog)
-            usleep(3000)
-        } while CACurrentMediaTime() - start < least
-            || ((active != target || backlog > 16) && CACurrentMediaTime() - start < 300)
-        guard active == target, backlog <= 16 else {
-            print("FAIL: \(view.name) never finished loading (\(active) of \(target), \(backlog) left)")
-            return false
-        }
-
-        var ok = true
-        step(view) { f in
-            f.camera.time_of_day = view.timeOfDay
-            let a = view.timeOfDay * 6.2831853
-            f.camera.sun_dir = bf_vec3(x: cos(a) * 0.6, y: -sin(a) - 0.25, z: 0.90)
-            var roles = bf_entity_role_action_view()
-            _ = bf_entity_role_actions(e, &roles)
-            var faces = bf_entity_appearance_view()
-            _ = bf_entity_appearances(e, &faces)
-            guard let shadow = harnessUploadShadowVolume(device, e) else {
-                print("FAIL: no shadow grid"); ok = false; return
-            }
-            let awake = view.awake
-            var people = Array(UnsafeBufferPointer(start: f.entities, count: Int(f.entity_count)))
-            if awake { for i in people.indices { people[i].sat = 1 } }
-            let props = PropBatch(device, f, awake: awake)
-            let bufs = registry.snapshot()
-            print("\(view.name): \(f.draw_count) chunks, \(f.prop_instance_count) props, "
-                + "\(people.count) people and animals, region colour \(f.camera.local_sat)")
-
-            // ---- the live frame (Renderer.draw), once with these pipelines -------
-            let sun = f.camera.sun_dir, tod = f.camera.time_of_day
-            let fovy: Float = 1.20, aspect = Float(outW) / Float(outH)
-            let proj = Renderer.perspective(fovy: fovy, aspect: aspect, near: 0.05, far: 512)
-            let viewM = Renderer.mat(f.camera.view), viewProj = proj * viewM
-            let rel = Renderer.cameraRelativeViewProj(projection: proj, view: viewM)
-            let cam = SIMD4<Float>(f.camera.position.x, f.camera.position.y, f.camera.position.z, 1)
-            let right = SIMD3(viewM.columns.0.x, viewM.columns.1.x, viewM.columns.2.x)
-            let upV = SIMD3(viewM.columns.0.y, viewM.columns.1.y, viewM.columns.2.y)
-            let fwd = SIMD3(-viewM.columns.0.z, -viewM.columns.1.z, -viewM.columns.2.z)
-            let clock: Float = 20
-            let sunTime = SIMD4<Float>(sun.x, sun.y, sun.z, tod)
-            let weather = Renderer.packWeather(precip: 0, cover: Renderer.cloudCoverOverride ?? view.cover)
-            let dayT = Renderer.dayLight(tod)
-            let flare = Renderer.sunFlareGate(viewProj: viewProj, camPos: SIMD3(cam.x, cam.y, cam.z),
-                                              sunDir: SIMD3(sun.x, sun.y, sun.z), dayT: dayT)
-
-            func encode(_ p: LookPipes, look: Int, into out: MTLTexture?, wait: Bool = true) -> MTLCommandBuffer {
-                let cmd = queue.makeCommandBuffer()!
-                let rp = MTLRenderPassDescriptor()
-                rp.colorAttachments[0].texture = hdr
-                rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .store
-                rp.depthAttachment.texture = depth
-                rp.depthAttachment.loadAction = .clear; rp.depthAttachment.storeAction = .store
-                rp.depthAttachment.clearDepth = 1
-                let enc = cmd.makeRenderCommandEncoder(descriptor: rp)!
-                func sky(_ depth: MTLDepthStencilState) {
-                enc.setRenderPipelineState(p.sky); enc.setDepthStencilState(depth); enc.setCullMode(.none)
-                var su = SkyUniforms(sunDirTime: sunTime,
-                                     camRight: SIMD4(right, tan(fovy * 0.5)), camUp: SIMD4(upV, aspect),
-                                     camFwd: SIMD4(fwd, 0))
-                enc.setVertexBytes(&su, length: MemoryLayout<SkyUniforms>.stride, index: 0)
-                enc.setFragmentBytes(&su, length: MemoryLayout<SkyUniforms>.stride, index: 0)
-                var wuSky = WaterUniforms(wallClockSecs: clock, underwater: 0, cameraPosW: cam)
-                wuSky.weatherPack = weather
-                enc.setFragmentBytes(&wuSky, length: MemoryLayout<WaterUniforms>.stride, index: 1)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                }
-                if look == 0 { sky(none) }
-
-                var wu = WaterUniforms(wallClockSecs: clock, underwater: 0, cameraPosW: cam, sunDirTime: sunTime)
-                wu.voxOrigin = shadow.voxOrigin; wu.voxDims = shadow.voxDims; wu.weatherPack = weather
-                var wind = WindUniforms(wallClockSecs: clock, rainStrength: 0)
-                wind.camPosH = cam
-                func land(waterOnly: Bool) {
-                    enc.setFragmentBytes(&wu, length: MemoryLayout<WaterUniforms>.stride, index: 2)
-                    enc.setFragmentTexture(shadow.tex, index: 0); enc.setFragmentTexture(shadow.coarse, index: 1)
-                    enc.setFragmentBytes(&wind, length: MemoryLayout<WindUniforms>.stride, index: 3)
-                    enc.setVertexBytes(&wind, length: MemoryLayout<WindUniforms>.stride, index: 3)
-                    for i in 0..<Int(f.draw_count) {
-                        let d = f.draws[i]
-                        if waterOnly && d.material_id & 2 == 0 { continue }
-                        guard d.index_count > 0, let vb = bufs[d.vertex_buffer], let ib = bufs[d.index_buffer]
-                        else { continue }
-                        var u = Uniforms(
-                            viewProj: rel,
-                            chunkOrigin: SIMD4(Float(d.chunk_origin.x), Float(d.chunk_origin.y),
-                                               Float(d.chunk_origin.z), awake ? 1 : d.dim_saturation),
-                            sunDirTime: sunTime, lightViewProj: matrix_identity_float4x4,
-                            dimSatN: SIMD4(awake ? 1 : d.dim_sat_px, awake ? 1 : d.dim_sat_pz,
-                                           awake ? 1 : d.dim_sat_pxz, Float(d.material_id & 1)))
-                        enc.setVertexBuffer(vb, offset: Int(d.vertex_offset), index: 0)
-                        enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-                        enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(d.index_count),
-                                                  indexType: .uint32, indexBuffer: ib,
-                                                  indexBufferOffset: Int(d.index_offset))
-                    }
-                }
-                enc.setRenderPipelineState(p.terrain); enc.setDepthStencilState(solid)
-                enc.setCullMode(.back); enc.setFrontFacing(.counterClockwise)
-                land(waterOnly: false)
-
-                enc.setRenderPipelineState(p.prop); enc.setCullMode(.none)
-                enc.setVertexBuffer(propModels, offset: 0, index: 2)
-                props.draw(enc, look: look, PropUniforms(viewProj: rel, params: SIMD4(0.30 + 0.70 * dayT, clock, 0, 0),
-                                             camPosH: cam))
-
-                enc.setRenderPipelineState(p.terrain)
-                let es = EntityShadowUniforms(sunDirTime: sunTime, voxOrigin: shadow.voxOrigin,
-                                              voxDims: shadow.voxDims, params: SIMD4(1, 0, 0, 0))
-                people.withUnsafeBufferPointer {
-                    p.entities.encode(enc, viewProj: viewProj, entities: $0.baseAddress, count: people.count,
-                                      shadow: es, occ: shadow.tex, occCoarse: shadow.coarse, camPosH: cam,
-                                      animationTime: clock,
-                                      roleActions: roles.entries, roleActionCount: Int(roles.count),
-                                      appearances: faces.entries, appearanceCount: Int(faces.count))
-                }
-                if look > 0 { sky(blended) }
-                enc.setRenderPipelineState(p.water); enc.setDepthStencilState(blended); enc.setCullMode(.none)
-                land(waterOnly: true)
-                enc.endEncoding()
-
-                func full(_ pipe: MTLRenderPipelineState, _ from: MTLTexture, _ to: MTLTexture,
-                          _ extra: (MTLRenderCommandEncoder) -> Void = { _ in }) {
-                    let rp = MTLRenderPassDescriptor()
-                    rp.colorAttachments[0].texture = to
-                    rp.colorAttachments[0].loadAction = .dontCare; rp.colorAttachments[0].storeAction = .store
-                    let enc = cmd.makeRenderCommandEncoder(descriptor: rp)!
-                    enc.setRenderPipelineState(pipe); enc.setFragmentTexture(from, index: 0); extra(enc)
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); enc.endEncoding()
-                }
-                full(p.bright, hdr, bloomA); full(p.blurH, bloomA, bloomB); full(p.blurV, bloomB, bloomA)
-                full(p.composite, hdr, low) { enc in
-                    var pu = PostUniforms(bloomStrength: 0.08, vignetteStr: 0.22, satBoost: 1.18, rainStrength: 0,
-                                          wallClockSecs: clock, sunScreenX: flare.uv.x, sunScreenY: flare.uv.y,
-                                          sunColorR: 1, sunColorG: 0.6 + 0.35 * dayT, sunColorB: 0.3 + 0.5 * dayT,
-                                          greyHaze: awake ? 0 : max(0, 1 - f.camera.local_sat))
-                    pu.lensFlareStr = flare.strength
-                    var vu = VolUniforms(invViewProj: viewProj.inverse)
-                    enc.setFragmentTexture(bloomA, index: 1); enc.setFragmentTexture(depth, index: 2)
-                    enc.setFragmentTexture(noRays, index: 5)
-                    enc.setFragmentBytes(&pu, length: MemoryLayout<PostUniforms>.stride, index: 0)
-                    enc.setFragmentBytes(&vu, length: MemoryLayout<VolUniforms>.stride, index: 1)
-                }
-                scaler.colorTexture = low; scaler.outputTexture = up
-                scaler.inputContentWidth = W; scaler.inputContentHeight = H
-                scaler.encode(commandBuffer: cmd)
-                if let out, let blit = cmd.makeBlitCommandEncoder() {
-                    blit.copy(from: up, to: out); blit.endEncoding()
-                }
-                cmd.commit()
-                guard wait else { return cmd }
-                cmd.waitUntilCompleted()
-                if let error = cmd.error { print("FAIL: GPU: \(error)"); ok = false }
-                return cmd
-            }
-
-            for look in looks { _ = encode(pipes[look]!, look: look, into: results[look]) }
-
-            // ---- timing: the same frame again and again, the looks taking turns -----
-            if let rounds = Int(env["BF_LOOK_BENCH"] ?? ""), rounds > 0 {
-                var ms: [Int: [Double]] = [:]
-                // A busy Mac times the other work too, so wait for a quiet one.
-                let asked = CACurrentMediaTime()
-                while loadAverage() >= 20 && CACurrentMediaTime() - asked < 1200 { sleep(5) }
-                let before = loadAverage()
-                guard before < 20 else { print("FAIL: too busy to time, load \(before)"); ok = false; return }
-                // Ten frames queued one behind the other keep the GPU awake and at full speed. One
-                // frame at a time would mostly measure how it dozes off in between.
-                for r in 0..<(rounds + 2) {
-                    for i in looks.indices {
-                        let look = looks[(i + r) % looks.count]
-                        let run = (0..<10).map { _ in encode(pipes[look]!, look: look, into: nil, wait: false) }
-                        run.forEach { $0.waitUntilCompleted() }
-                        if r >= 2 {
-                            ms[look, default: []].append((run[9].gpuEndTime - run[1].gpuEndTime) * 1000 / 8)
-                        }
-                    }
-                }
-                let base = (ms[looks[0]] ?? [1]).sorted()[rounds / 2]
-                for look in looks {
-                    let s = ms[look]!.sorted()
-                    print(String(format: "LOOKTIME %@ look %d scene %dx%d: gpu median %.2f ms, slowest tenth from %.2f ms, x%.2f of look %d (%d runs of ten frames, load %.1f to %.1f)",
-                                 view.name, look, W, H, s[s.count / 2], s[s.count * 9 / 10], s[s.count / 2] / base,
-                                 looks[0], s.count, before, loadAverage()))
-                }
-            }
-        }
-        guard ok else { return false }
-
-        var images: [(Int, CGImage)] = []
+/// Flicker is what goes there and back again: a pixel that differs from the mean of the frame
+/// before and the frame after. A pop is a whole tile that changes between two frames.
+private func move(_ stage: Stage, _ looks: [(id: String, name: String, look: Look?)], _ folder: String) {
+    let home = stage.view
+    func run(_ name: String, _ steps: Int, running: Bool = false, _ step: (inout LookView, Int) -> Void) {
         for look in looks {
-            guard let img = cgImageFromTexture(results[look]!) else { print("FAIL: picture"); return false }
-            let path = "\(folder)/\(view.name)-\(look)-\(Renderer.lookSlug(look)).png"
-            guard writeCGImagePNG(img, to: path) else { print("FAIL: \(path)"); return false }
-            print("wrote \(path)")
-            images.append((look, img))
-        }
-        if looks.count > 1 {
-            let path = "\(folder)/sheet-\(view.name).png"
-            guard let sheet = lookSheet(view.title, images), writeCGImagePNG(sheet, to: path) else {
-                print("FAIL: \(path)"); return false
+            stage.view = home
+            stage.renderer.look = look.look
+            stage.game.setPaused(!running)
+            for _ in 0..<4 { stage.frame() }
+            var lights: [Light] = [], pictures: [CGImage] = []
+            for i in 0..<steps {
+                step(&stage.view, i)
+                guard let t = stage.frame(picture: true)?.picture else { return }
+                lights.append(Light(t))
+                if name == "day" ? i % (steps / 8) == 0 : (i >= steps / 2 && i < steps / 2 + 3), let c = cgImageFromTexture(t) {
+                    pictures.append(c)
+                }
             }
-            print("wrote \(path)")
+            var flicker = 0.0, worst: [Float] = [], pop: Float = 0, popAt = 0
+            for i in 1..<(lights.count - 1) {
+                let a = lights[i - 1].pixels, b = lights[i].pixels, c = lights[i + 1].pixels
+                var sum = 0.0, big = 0
+                for p in b.indices {
+                    let d = abs(b[p] - (a[p] + c[p]) / 2)
+                    sum += Double(d); if d > 0.08 { big += 1 }
+                }
+                flicker += sum / Double(b.count) / Double(lights.count - 2)
+                worst.append(Float(big) / Float(b.count) * 100)
+                let ta = lights[i - 1].tiles, tb = lights[i].tiles
+                let jump = zip(ta, tb).map { abs($0 - $1) }.max() ?? 0
+                if jump > pop { pop = jump; popAt = i }
+            }
+            print(String(format: "LOOKMOVE %@ %@ %@: flicker %.3f%%, strong in %.2f%% of pixels, biggest tile jump %.1f%% at step %d",
+                         home.name, name, look.id, flicker * 100, worst.max() ?? 0, pop * 100, popAt))
+            for (i, c) in pictures.enumerated() { _ = writeCGImagePNG(c, to: "\(folder)/\(home.name)-\(name)-\(look.id)-\(i).png") }
         }
+        stage.view = home
+        stage.game.setPaused(true)
     }
-    return true
+    run("turn", 30) { v, _ in v.pose.w += 0.0026 }
+    run("walk", 30) { v, _ in v.pose.x += sin(v.pose.w) * 0.07; v.pose.z += cos(v.pose.w) * 0.07 }
+    run("wait", 30, running: true) { _, _ in }
+    run("day", 240) { v, i in v.time = (0.40 + Float(i) / 240 * 0.70).truncatingRemainder(dividingBy: 1) }
 }
 
-/// The props of one frame, sorted by kind once and drawn as Renderer.draw does.
-private struct PropBatch {
-    var buffer: MTLBuffer?
-    var rows: [(row: Int, offset: Int, count: Int)] = []
-
-    init(_ device: MTLDevice, _ f: bf_render_frame, awake: Bool) {
-        var buckets = Array(repeating: [bf_prop_instance](), count: Renderer.propRowCount)
-        for i in 0..<Int(f.prop_instance_count) {
-            var p = f.prop_instances[i]
-            if awake { p.sat = 1 }
-            let row = Renderer.propRow(for: p.type)
-            if row >= 0 { buckets[row].append(p) }
-        }
-        let all = buckets.flatMap { $0 }
-        guard !all.isEmpty else { return }
-        let stride = MemoryLayout<bf_prop_instance>.stride
-        buffer = device.makeBuffer(bytes: all, length: all.count * stride, options: .storageModeShared)
-        var at = 0
-        for (row, b) in buckets.enumerated() where !b.isEmpty {
-            rows.append((row, at * stride, b.count)); at += b.count
-        }
-    }
-
-    func draw(_ enc: MTLRenderCommandEncoder, look: Int, _ base: PropUniforms) {
-        guard let buffer else { return }
-        for r in rows {
-            var u = base
-            u.params.w = Float(Renderer.propRowVertsPerShape[r.row])
-            if look > 0 { enc.setCullMode(Renderer.propCullMode(r.row)) }
-            enc.setVertexBuffer(buffer, offset: r.offset, index: 0)
-            enc.setVertexBytes(&u, length: MemoryLayout<PropUniforms>.stride, index: 1)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Renderer.propRowVertexCounts[r.row],
-                               instanceCount: r.count)
-        }
-    }
-}
-
-/// The looks side by side with their names, today last.
-private func lookSheet(_ title: String, _ images: [(Int, CGImage)]) -> CGImage? {
-    let cols = images.filter { $0.0 != 0 } + images.filter { $0.0 == 0 }
-    let w = 1280, h = 800, gap = 16, top = 110
-    let W = cols.count * w + (cols.count + 1) * gap, H = top + h + gap
+/// The looks side by side with their names.
+private func lookSheet(_ title: String, _ images: [(name: String, image: CGImage)]) -> CGImage? {
+    let w = 1280, h = 800, gap = 16, top = 84
+    let W = images.count * w + (images.count + 1) * gap, H = top + h + gap
     guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0,
                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -470,17 +309,12 @@ private func lookSheet(_ title: String, _ images: [(Int, CGImage)]) -> CGImage? 
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-    for (i, item) in cols.enumerated() {
+    for (i, item) in images.enumerated() {
         let x = gap + i * (w + gap)
-        ctx.draw(item.1, in: CGRect(x: x, y: gap, width: w, height: h))
-        func text(_ s: String, _ size: CGFloat, _ weight: NSFont.Weight, _ grey: CGFloat, _ y: CGFloat) {
-            (s as NSString).draw(at: NSPoint(x: CGFloat(x) + 4, y: CGFloat(gap + h) + y),
-                                 withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight),
-                                                  .foregroundColor: NSColor(white: grey, alpha: 1)])
-        }
-        text(Renderer.lookNames[item.0].name, 42, .bold, 1, 46)
-        text(i == 0 ? "\(Renderer.lookNames[item.0].line)  (\(title.lowercased()))" : Renderer.lookNames[item.0].line,
-             24, .regular, 0.75, 12)
+        ctx.draw(item.image, in: CGRect(x: x, y: gap, width: w, height: h))
+        ("\(item.name)" + (i == 0 ? "   (\(title.lowercased()))" : "") as NSString).draw(
+            at: NSPoint(x: x + 4, y: gap + h + 18),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 40, weight: .bold), .foregroundColor: NSColor.white])
     }
     return ctx.makeImage()
 }

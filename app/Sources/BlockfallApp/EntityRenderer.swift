@@ -138,7 +138,7 @@ enum EntityPartShape: String {
 }
 
 final class EntityRenderer {
-    private let pipeline:   MTLRenderPipelineState
+    private let classicPipeline, lookPipeline: MTLRenderPipelineState
     private let cubeVB:     MTLBuffer
     let cubeIB:     MTLBuffer
     let indexCount: Int
@@ -396,16 +396,24 @@ final class EntityRenderer {
     }
 
     // -----------------------------------------------------------------------
-    init(device: MTLDevice, colorFormat: MTLPixelFormat, look: Int = Renderer.look) {
-        let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: EntityRenderer.shaderSource, options: Renderer.lookOptions(look)) }
-        catch { fatalError("entity shader compile failed: \(error)") }
-        let pd = MTLRenderPipelineDescriptor()
-        pd.vertexFunction   = lib.makeFunction(name: "evmain")
-        pd.fragmentFunction = lib.makeFunction(name: "efmain")
-        pd.colorAttachments[0].pixelFormat = colorFormat
-        pd.depthAttachmentPixelFormat      = .depth32Float
-        pipeline = try! device.makeRenderPipelineState(descriptor: pd)
+    /// Whose colours and light to use (#362). The encoder must have its table.
+    var look = Look.saved()
+
+    init(device: MTLDevice, colorFormat: MTLPixelFormat) {
+        func body(_ look: Look?) -> (MTLLibrary, MTLRenderPipelineState) {
+            let lib: MTLLibrary
+            do { lib = try device.makeLibrary(source: EntityRenderer.shaderSource, options: Look.options(for: look)) }
+            catch { fatalError("entity shader compile failed: \(error)") }
+            let pd = MTLRenderPipelineDescriptor()
+            pd.vertexFunction   = lib.makeFunction(name: "evmain")
+            pd.fragmentFunction = lib.makeFunction(name: "efmain")
+            pd.colorAttachments[0].pixelFormat = colorFormat
+            pd.depthAttachmentPixelFormat      = .depth32Float
+            return (lib, try! device.makeRenderPipelineState(descriptor: pd))
+        }
+        let (lib, classic) = body(nil)
+        classicPipeline = classic
+        lookPipeline = body(Look.all[0]).1
 
         // Unit cube centered at origin: 24 verts (pos.xyz + normal.xyz), 36 indices.
         var verts: [Float] = []
@@ -531,7 +539,7 @@ final class EntityRenderer {
         let camRel = SIMD3<Float>(camPosH.x, camPosH.y, camPosH.z)
         let vpRel = viewProj * EntityRenderer.trans(camRel)
 
-        enc.setRenderPipelineState(pipeline)
+        enc.setRenderPipelineState(look == nil ? classicPipeline : lookPipeline)
         // Restore opaque write-enabled depth: the ground-shadow pass above leaves a no-write state
         // bound, which would let face parts show through the head from behind (#116 regression).
         enc.setDepthStencilState(bodyDepth)

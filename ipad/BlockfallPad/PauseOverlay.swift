@@ -252,6 +252,12 @@ final class GraphicsSettingsViewController: UIViewController {
         scroll.addSubview(content)
 
         guard let renderer else { return }
+        let now = Look.id(of: renderer.look)
+        addChoice(to: content, title: "Look", detail: "How the world is painted", options: Look.choices.map(\.name),
+                  chosen: Look.choices.firstIndex { $0.id == now } ?? 0) {
+            UserDefaults.standard.set(Look.choices[$0].id, forKey: Look.key)
+            renderer.look = Look.choices[$0].look
+        }
         addToggle(to: content, title: "Waving foliage", detail: "Animated leaves and grass", key: "gfxFoliage", initial: renderer.gfxFoliage) {
             renderer.gfxFoliage = $0
         }
@@ -357,6 +363,27 @@ final class GraphicsSettingsViewController: UIViewController {
         }, for: .valueChanged)
         let row = settingsRow([label, control])
         stack.addArrangedSubview(row)
+    }
+
+    private func addChoice(
+        to stack: UIStackView,
+        title: String,
+        detail: String,
+        options: [String],
+        chosen: Int,
+        apply: @escaping (Int) -> Void
+    ) {
+        let control = UISegmentedControl(items: options)
+        control.selectedSegmentIndex = chosen
+        control.apportionsSegmentWidthsByContent = true
+        control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
+        control.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
+        control.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        control.addAction(UIAction { [weak control] _ in
+            guard let control else { return }
+            apply(control.selectedSegmentIndex)
+        }, for: .valueChanged)
+        stack.addArrangedSubview(settingsRow([settingsLabel(title: title, detail: detail), control], widthForOneLine: 600))
     }
 
     private func addSlider(

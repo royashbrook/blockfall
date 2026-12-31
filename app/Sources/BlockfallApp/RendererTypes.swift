@@ -362,3 +362,36 @@ struct AmbientLifeUniforms {
     var horizonOn:     Float         = 0   // #180 horizon curvature enable (0 = flat)
     var aspect:        Float         = 1                       // drawable width / height
 }
+
+/// The passes a look draws its own way (#362). Everything else is shared by all looks.
+struct ScenePipelines {
+    let terrain, sky, water, prop, hand, bright, composite: MTLRenderPipelineState
+
+    init(_ device: MTLDevice, _ lib: MTLLibrary, colorFormat: MTLPixelFormat) {
+        func make(_ vertex: String, _ fragment: String, _ format: MTLPixelFormat = .rgba16Float,
+                  depth: Bool = true, blend: Bool = false) -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: vertex)
+            d.fragmentFunction = lib.makeFunction(name: fragment)
+            d.colorAttachments[0].pixelFormat = format
+            if depth { d.depthAttachmentPixelFormat = .depth32Float }
+            if blend {
+                d.colorAttachments[0].isBlendingEnabled = true
+                d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+                d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                d.colorAttachments[0].sourceAlphaBlendFactor = .one
+                d.colorAttachments[0].destinationAlphaBlendFactor = .zero
+            }
+            do { return try device.makeRenderPipelineState(descriptor: d) }
+            catch { fatalError("\(fragment) pipeline failed: \(error)") }
+        }
+        terrain = make("vmain", "fmain")
+        sky = make("skyVmain", "skyFmain")
+        // The chunk meshes again: only water and glass, blended over what is behind them.
+        water = make("vmain", "waterFmain", blend: true)
+        prop = make("propInstVmain", "propFmain")
+        hand = make("viewModelVmain", "viewModelFmain")
+        bright = make("fullscreenVert", "bloomBrightFrag", depth: false)
+        composite = make("fullscreenVert", "compositeFrag", colorFormat, depth: false)
+    }
+}

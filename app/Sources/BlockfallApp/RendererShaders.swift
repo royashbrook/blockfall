@@ -1112,7 +1112,7 @@ extension Renderer {
     vertex VOut vmain(uint vid [[vertex_id]],
                       device const PackedVertex* verts [[buffer(0)]],
                       constant Uniforms& u [[buffer(1)]],
-                      constant WindUniforms& wu [[buffer(3)]]) {
+                      constant WindUniforms& wu [[buffer(3)]] LK_TABLE) {
         PackedVertex p = verts[vid];
         uint xBits = (p.pos & 0x3f) | ((p.reserved & 1u) << 6);
         uint yBits = ((p.pos >> 6) & 0x3f) | (((p.reserved >> 1) & 1u) << 6);
@@ -1186,7 +1186,7 @@ extension Renderer {
         o.lod      = u.dimSatN.w;
         o.ao       = ao;
     #if BF_LOOK > 0
-        o.color = lkMaterial(uint(p.material));
+        o.color = lkMaterial(K, uint(p.material));
         o.lk = float2(float(p.sky) / 15.0, blockC);
     #endif
         // Sun shadows are now computed in the fragment shader by marching the world
@@ -2929,7 +2929,7 @@ extension Renderer {
                                   constant PostUniforms& pu [[buffer(0)]],
                                   constant VolUniforms&  vu [[buffer(1)]],
                                   depth2d<float, access::sample> sceneDepth [[texture(2)]],
-                                  texture2d<float> godrayTex                [[texture(5)]]) {
+                                  texture2d<float> godrayTex                [[texture(5)]] LK_TABLE) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         constexpr sampler sDepth(filter::nearest, address::clamp_to_edge);
 
@@ -3031,7 +3031,7 @@ extension Renderer {
         // position the flare fades (a flare from a hidden sun looks wrong). Everything is
         // additive into hdr (so it shares the exposure + ACES + final clamp wash guards) and
         // hard-clamped to FLARE_MAX_ADD on top of that.
-        if (pu.lensFlareStr > 0.001 && BF_LOOK == 0) {
+        if (pu.lensFlareStr > 0.001) {
             float2 sunUV = float2(pu.sunScreenX, pu.sunScreenY);
             // OCCLUSION: only the untouched far-plane clear value is sky. Perspective
             // depth is non-linear, so distant mountains also sit close to 1; the old
@@ -3040,6 +3040,9 @@ extension Renderer {
             float occD = sceneDepth.sample(sDepth, clamp(sunUV, 0.0, 1.0));
             float visible = step(0.999999, occD);   // 1 = clear sky, 0 = any scene geometry
             float flareStr = pu.lensFlareStr * visible * FLARE_INTENSITY;
+    #if BF_LOOK > 0
+            flareStr *= 0.4;      // a look has its own glow around the sun
+    #endif
             if (flareStr > 0.001) {
                 // Aspect correction so circles stay round and distances are isotropic.
                 float w = float(sceneDepth.get_width());
@@ -3112,7 +3115,7 @@ extension Renderer {
         float3 combined = (hdr + bloomClamped) * 0.80;
 
     #if BF_LOOK > 0
-        float3 tonemapped = lkTone(hdr + clamp(bloom * pu.bloomStrength * 5.0, 0.0, 0.45));
+        float3 tonemapped = lkTone(K, hdr + clamp(bloom * pu.bloomStrength * 5.0, 0.0, 0.45));
         float3 preContrast = tonemapped;
     #else
         // ACES filmic tone-map
@@ -3168,7 +3171,7 @@ extension Renderer {
         // being in The Grey is unmistakable (not just guessable) instead of blending
         // with other dull areas. Only darkens/desaturates, so it can't wash out.
     #if BF_LOOK > 0
-        tonemapped = lkGreyWash(tonemapped, pu.greyHaze, in.uv);
+        tonemapped = lkGreyWash(K, tonemapped, pu.greyHaze);
     #else
         if (pu.greyHaze > 0.001) {
             float gl = dot(tonemapped, float3(0.2126, 0.7152, 0.0722));
@@ -3680,7 +3683,7 @@ extension Renderer {
                                   uint iid [[instance_id]],
                                   const device PropInstanceGPU* insts  [[buffer(0)]],
                                   constant PropUniforms& u             [[buffer(1)]],
-                                  const device PropCuboid* models      [[buffer(2)]]) {
+                                  const device PropCuboid* models      [[buffer(2)]] LK_TABLE) {
         PropVOut o;
         PropInstanceGPU inst = insts[iid];
         // type -> row (36 red,37 yellow,39 mushroom,40 crystal,38 grass,41 pebble,
@@ -3866,7 +3869,7 @@ extension Renderer {
         o.wp = float3(inst.position) + lp;
         o.tip = half(lp.y);
         o.info = half2(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 : row == 4 ? 4.0 : 0.0, inst.sat);
-        o.col = half3(lkPropColor(row, cuboidIdx, base, float3(inst.position)));
+        o.col = half3(lkPropColor(K, row, cuboidIdx, base, float3(inst.position)));
     #endif
         return o;
     }
@@ -3921,7 +3924,7 @@ extension Renderer {
         float up = clamp(float(in.nrm.y), -1.0, 1.0);
         float shade = 0.74 + 0.26 * max(0.0, up) - 0.10 * max(0.0, -up);
     #if BF_LOOK > 0
-        return float4(lkLegacy(float3(in.col) * shade), 1.0);
+        return float4(lkClassic(float3(in.col) * shade), 1.0);
     #else
         return float4(clamp(in.col * shade, 0.0, 1.0), 1.0);
     #endif
