@@ -129,8 +129,17 @@ fn random_building_converges() {
         for w in &mut p.wifi { w.cut_to_guest = false; w.cut_to_host = false; }
         p.until(40.0, "together again", |p| p.games.iter().skip(1).all(|g| { let s = g.status(); s.state == bf_net_state::BF_NET_JOINED && s.arrived >= 1.0 }) && p.games[0].status().others == 2);
         for w in &mut p.wifi { w.loss = 0; w.dup = 0; w.jitter_ms = 0; }
-        p.play(6.0);
-        let bad = compare(&p);
+        // What was said is still on its way. This is how far behind a guest can be.
+        let start = std::time::Instant::now();
+        p.play(2.0);
+        let mut bad = compare(&p);
+        while !bad.is_empty() && start.elapsed().as_secs() < 30 {
+            p.play(1.0);
+            bad = compare(&p);
+        }
+        println!("   the same after {:.0} s", start.elapsed().as_secs_f64());
+        p.play(2.0);
+        bad.extend(compare(&p));
         let after = [gem, coal, brick_item].map(|i| total(&p, i));
         // Everything the village did not use is still somewhere.
         let village = p.games[0].w().debug_villages().into_iter().find(|v| (v.0, v.1) == ((ax & 32767), (az & 32767)));

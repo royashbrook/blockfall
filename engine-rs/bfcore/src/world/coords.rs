@@ -93,7 +93,7 @@ impl<'c> World<'c> {
         }
     }
 
-    pub(super) fn to_chunk(w: IVec3) -> ChunkCoord {
+    pub(crate) fn to_chunk(w: IVec3) -> ChunkCoord {
         ChunkCoord {
             x: Self::floordiv(w.x, KCHUNK_DIM),
             y: Self::floordiv(w.y, KCHUNK_DIM),

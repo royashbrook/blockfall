@@ -99,7 +99,7 @@ at most 64 KiB.
 |---|---|---|
 | 1 Hello | guest | `uint64 who`, a random number until the guest leaves, `uint64 visit` to get back into or 0, `float x,z` there, `uint32` the last deed with an answer |
 | 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow, `uint64 visit`, a random number, `uint32` the last deed of this guest that is done |
-| 3 BlockEdit | host | `int32 x,y,z, uint16 block` that is there now |
+| 3 BlockEdit | host | `int32 x,y,z, uint16 block` that is there now. When more than 16 blocks of a chunk change at once, the chunk is sent instead |
 | 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
 | 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
 | 8 Got | guest | `uint32` bytes of chunk messages taken in; the host stays within 64 KiB of it. `uint32` the last deed with an answer |

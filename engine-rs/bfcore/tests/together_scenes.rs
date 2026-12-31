@@ -540,8 +540,10 @@ fn a_fortress_far_from_the_host() {
     let up = bfcore::worldgen::worldgen_surface_height(ax, az, 4242) as f32 + 12.0;
     p.games[1].w().debug_set_camera(ax as f32, up, az as f32, 0.0, 0.0);
     p.play(4.0);
+    let mut packets = 0;
     for (name, npc, times) in [("oak_log", 4, 2), ("stone_brick", 5, 1), ("raw_iron", 6, 2)] {
         for _ in 0..times {
+            packets = p.wifi[0].carried;
             let w = p.games[1].w();
             w.debug_clear_inventory();
             w.debug_give(w.debug_item_id(name), 64);
@@ -553,7 +555,8 @@ fn a_fortress_far_from_the_host() {
     }
     let state = |p: &Party| [0, 1].map(|i| p.games[i].w().debug_villages().into_iter().find(|v| (v.0, v.1) == (ax & 32767, az & 32767)));
     let late = p.until(15.0, "a fortress for both", |p| { let s = state(p); s[0] == s[1] && s[0].is_some_and(|v| v.6) });
-    println!("the guest knew {late:.1} s later, longest frames {:?}", [0, 1].map(|i| p.games[i].worst));
+    packets = p.wifi[0].carried - packets;
+    println!("the guest knew {late:.1} s and {packets} packets later, longest frames {:?}", [0, 1].map(|i| p.games[i].worst));
     let grown = state(&p);
     assert!(grown[0] == grown[1] && grown[0].is_some_and(|v| v.2 == 3 && v.6), "{grown:?}");
     let g = p.games[1].w();
@@ -571,4 +574,5 @@ fn a_fortress_far_from_the_host() {
     p.end();
     assert_eq!(gate, [world::AIR; 2]);
     assert!(differ.is_empty(), "{differ:?}");
+    assert!(packets < 1000, "a fortress took {packets} packets, on a bad wifi that takes many seconds");
 }

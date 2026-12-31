@@ -92,6 +92,9 @@ const MOST_GUESTS: usize = 8;
 const NEW_CHUNKS: f64 = 500.0;
 const NEW_CHUNKS_PER_SECOND: f64 = 5.0;
 
+/// When a village grows, more blocks than this in one chunk at once go as the whole chunk.
+const BLOCKS_ONE_BY_ONE: usize = 16;
+
 /// Why a client is not in the host's world, or not any more.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ended {
@@ -913,16 +916,27 @@ impl NetSession {
             self.send_deeds();
             return;
         }
+        // Every block takes a packet, and so does nearly every whole chunk.
+        let mut blocks: HashMap<ChunkCoord, usize> = HashMap::new();
+        for n in &news {
+            if let News::Deed(_, Deed::Edit { at, .. }) = n {
+                *blocks.entry(World::to_chunk(*at)).or_default() += 1;
+            }
+        }
+        blocks.retain(|_, n| *n > BLOCKS_ONE_BY_ONE);
         for n in news {
             match n {
-                News::Deed(_, Deed::Edit { at, now, .. }) => self.tell_block(at, now, None),
+                News::Deed(_, Deed::Edit { at, now, .. }) if !blocks.contains_key(&World::to_chunk(at)) => {
+                    self.tell_block(at, now, None);
+                }
                 News::Deed(..) => {}
                 News::Chest(at) => self.send_to_all(NetChannel::ReliableOrdered, &Self::chests(&[at], world)),
-                News::Chunk(cc) => {
-                    for guest in self.guests.values_mut().filter(|g| !g.to_send.contains(&cc)) {
-                        guest.to_send.push(cc);
-                    }
-                }
+                News::Chunk(cc) => *blocks.entry(cc).or_default() += 1,
+            }
+        }
+        for cc in blocks.into_keys() {
+            for guest in self.guests.values_mut().filter(|g| !g.to_send.contains(&cc)) {
+                guest.to_send.push(cc);
             }
         }
     }
