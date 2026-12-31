@@ -216,7 +216,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     // World-space precipitation (rain streaks / snow flakes) — renderer-owned,
     // instanced billboards in a volume around the camera. Drives off frame.camera.weather.
-    private var precipPipeline: MTLRenderPipelineState!
     private var precipDepthState: MTLDepthStencilState!
     private var precipBuffer: MTLBuffer!           // PrecipParticlePod array (filled once at init)
     private let kPrecipCount = 6000                // #32: doubled (was 3000) — denser rain/snow; recycled in-shader
@@ -664,19 +663,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Rain = thin vertical streaks; snow = small soft flakes. Standard
         // src-alpha / one-minus-src-alpha blend over the scene; depth-tested so
         // particles behind terrain are hidden, but no depth write.
-        let ppd = MTLRenderPipelineDescriptor()
-        ppd.vertexFunction   = lib.makeFunction(name: "precipVert")
-        ppd.fragmentFunction = lib.makeFunction(name: "precipFrag")
-        ppd.colorAttachments[0].pixelFormat = .rgba16Float
-        ppd.colorAttachments[0].isBlendingEnabled             = true
-        ppd.colorAttachments[0].sourceRGBBlendFactor          = .sourceAlpha
-        ppd.colorAttachments[0].destinationRGBBlendFactor     = .oneMinusSourceAlpha
-        ppd.colorAttachments[0].sourceAlphaBlendFactor        = .one
-        ppd.colorAttachments[0].destinationAlphaBlendFactor   = .zero
-        ppd.depthAttachmentPixelFormat = .depth32Float
-        do { precipPipeline = try device.makeRenderPipelineState(descriptor: ppd) }
-        catch { fatalError("precip pipeline failed: \(error)") }
-
         let ppdd = MTLDepthStencilDescriptor()
         ppdd.depthCompareFunction = .lessEqual
         ppdd.isDepthWriteEnabled  = false   // precipitation never writes depth
@@ -1694,7 +1680,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             // particles behind solid terrain are correctly hidden. Skipped entirely
             // when clear or when underwater (no rain underwater).
             if engineWeather != 0 && isUnderwater <= 0.5 {
-                enc.setRenderPipelineState(precipPipeline)
+                enc.setRenderPipelineState(scene.weather)
                 enc.setDepthStencilState(precipDepthState)
                 enc.setCullMode(.none)
                 var prU = PrecipUniforms(
@@ -1703,7 +1689,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     wallClock: wallClock,
                     mode:      Float(engineWeather),   // 1=rain, 2=snow
                     boxSize:   kPrecipBox,
-                    pad0:      0)
+                    light:     Renderer.dayLight(frame.camera.time_of_day))   // only the looks dim the drops at night
                 enc.setVertexBuffer(precipBuffer, offset: 0, index: 0)
                 enc.setVertexBytes(&prU, length: MemoryLayout<PrecipUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: kPrecipCount * 6)

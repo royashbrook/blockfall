@@ -350,7 +350,7 @@ struct PrecipUniforms {
     var wallClock: Float         = 0                       // 4 — animation time (seconds)
     var mode:      Float         = 0                       // 4 — 0=clear, 1=rain, 2=snow
     var boxSize:   Float         = 0                       // 4 — full edge length of spawn volume (world units)
-    var pad0:      Float         = 0                       // 4
+    var light:     Float         = 0                       // 4 — how light the day is
 }
 
 /// Uniforms for the ambient-life sprite pass (birds / fireflies). 96 bytes.
@@ -365,7 +365,7 @@ struct AmbientLifeUniforms {
 
 /// The passes a look draws its own way (#362). Everything else is shared by all looks.
 struct ScenePipelines {
-    let terrain, sky, water, underwater, prop, nearLeaves, hand, bright, composite: MTLRenderPipelineState
+    let terrain, sky, water, weather, underwater, prop, nearLeaves, hand, bright, composite: MTLRenderPipelineState
 
     init(_ device: MTLDevice, _ lib: MTLLibrary, colorFormat: MTLPixelFormat, look: Bool = false) {
         func make(_ vertex: String, _ fragment: String, _ format: MTLPixelFormat = .rgba16Float,
@@ -389,6 +389,7 @@ struct ScenePipelines {
         sky = make("skyVmain", "skyFmain")
         // The chunk meshes again: only water and glass, blended over what is behind them.
         water = make("vmain", "waterFmain", blend: true)
+        weather = make("precipVert", "precipFrag", blend: true)
         underwater = make("underwaterVmain", "underwaterFmain", blend: true)
         prop = make("propInstVmain", "propFmain")
         nearLeaves = look ? make("propInstVmain", "propRaggedFmain") : prop

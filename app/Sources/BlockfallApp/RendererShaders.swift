@@ -204,7 +204,7 @@ extension Renderer {
         float    wallClock;  // animation time (seconds)
         float    mode;       // 1=rain, 2=snow
         float    boxSize;    // full edge length of spawn volume (world units)
-        float    pad0;
+        float    light;      // how light the day is (only the looks use it)
     };
 
     // =========================================================
@@ -3299,6 +3299,9 @@ extension Renderer {
         float2 uv;        // quad-local UV in [-1,1]
         float  fade;      // edge-of-box fade (0 at box boundary, 1 in centre)
         uint   isSnow [[flat]];
+    #if BF_LOOK > 0
+        float  light [[flat]];
+    #endif
     };
 
     // Wrap v into [0, range) (handles negatives), branchless.
@@ -3361,6 +3364,12 @@ extension Renderer {
         float wsafe = max(clipC.w, 0.001);
         float halfW = (isSnow ? 0.045 : 0.012) / wsafe;   // rain: thin in X
         float halfH = (isSnow ? 0.045 : 0.130) / wsafe;   // rain: long streak in Y
+    #if BF_LOOK > 0
+        // Real sizes in the world: near drops are big, far ones small, but never too thin to see.
+        halfW = isSnow ? 0.050 : max(0.011, wsafe * 0.0007);
+        halfH = isSnow ? 0.080 : 0.42;
+        fade *= (isSnow ? 1.0 : 0.62) * smoothstep(0.8, 2.5, wsafe);
+    #endif
         float4 pos = clipC + float4(corner.x * halfW, corner.y * halfH, 0.0, 0.0);
 
         PrecipVOut o;
@@ -3368,6 +3377,9 @@ extension Renderer {
         o.uv       = corner;
         o.fade     = fade;
         o.isSnow   = isSnow ? 1u : 0u;
+    #if BF_LOOK > 0
+        o.light    = 0.30 + 0.70 * pu.light;
+    #endif
         return o;
     }
 
@@ -3389,6 +3401,9 @@ extension Renderer {
         }
         alpha *= in.fade;
         if (alpha < 0.01) discard_fragment();
+    #if BF_LOOK > 0
+        col *= in.light;
+    #endif
         return float4(col, alpha);
     }
 
