@@ -2526,7 +2526,7 @@ extension Renderer {
     // Terrain distance fog in fmain (exp(-0.046*dist)) handles depth-based
     // visibility (~15-20 block range) independently of this overlay.
     fragment float4 underwaterFmain(UWVOut in [[stage_in]],
-                                    constant WaterUniforms& wu [[buffer(0)]]) {
+                                    constant WaterUniforms& wu [[buffer(0)]] LK_TABLE) {
         float uw = wu.underwater;
         if (uw < 0.01) { discard_fragment(); }
         float t = wu.wallClockSecs;
@@ -2546,6 +2546,10 @@ extension Renderer {
         // clearly readable through the tint; depth-based fade in fmain handles
         // far-distance blue-out independently.
         float totalAlpha = 0.08 * clamp(uw, 0.0, 1.0);
+    #if BF_LOOK > 0
+        col = lkUnder(K, lkLight(K, wu.sunDirTime.xyz)) + float3(caustic);
+        totalAlpha *= 1.5;
+    #endif
         return float4(col, totalAlpha);
     }
 

@@ -94,6 +94,16 @@ static float lkHaze(constant LkTable& K, float dist, float y) {
     return max(min(a, 1.0), smoothstep(225.0, 370.0, dist));
 }
 
+// Under water everything goes toward the colour of the water, soon and gently.
+static float3 lkUnder(constant LkTable& K, LkLight L) {
+    return mix(K.deepWater.rgb, K.shallowWater.rgb, 0.40) * (0.08 + 0.85 * L.day + 0.50 * L.dusk);
+}
+static float3 lkWet(constant LkTable& K, LkLight L, float3 col, float dist) {
+    return mix(lkUnder(K, L), col * float3(0.70, 0.93, 1.00), 0.34 + 0.54 * exp(-0.045 * dist));
+}
+
+constant float3 lkLamp = float3(1.50, 1.02, 0.52);
+
 // Sunlight on a surface: facing 0..1 is how squarely it meets the sun, vis how much gets there.
 static float3 lkLit(constant LkTable& K, LkLight L, float3 n, float facing, float vis,
                     float skyLight, float blockLight, float ao) {
@@ -103,8 +113,20 @@ static float3 lkLit(constant LkTable& K, LkLight L, float3 n, float facing, floa
     ao = mix(mix(0.50, 1.0, ao), mix(0.62, 1.0, smoothstep(0.25, 0.70, ao)), K.brush.x);
     float3 amb = mix(L.bounce, L.sky, n.y * 0.5 + 0.5) * (abs(n.x) > 0.7 ? 0.92 : 1.0);
     float open = skyLight * sqrt(skyLight);
-    float3 lamp = float3(1.00, 0.571, 0.179) * blockLight * blockLight * 1.15 * (1.0 - 0.75 * open * L.day);
+    float3 lamp = lkLamp * blockLight * blockLight * (1.0 - 0.75 * open * L.day);
     return (amb * (0.04 + 0.96 * open) + lamp) * ao + L.sun * s * mix(0.75, 1.0, ao);
+}
+
+// Light from the sky (x) and from lamps (y) at a place near the player. LampLight in Look.swift
+// fills the box. Beyond it the answer is what the caller already knows.
+static float2 lkPlace(texture3d<float> box, constant float4& at, float3 p, float2 beyond) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    if (at.w < 0.5) return beyond;
+    float3 q = p - at.xyz;
+    q.xz -= 32768.0 * floor((q.xz + 16384.0) / 32768.0);      // the world goes around
+    float3 size = float3(64.0, 32.0, 64.0), in = min(q, size - q);
+    float inside = smoothstep(1.0, 5.0, min(in.x, min(in.y, in.z)));
+    return inside > 0.0 ? mix(beyond, box.sample(smooth, q / size).rg, inside) : beyond;
 }
 
 // The Grey: the finished colour drained onto the look's paper.
@@ -176,8 +198,10 @@ fragment float4 fmain(VOut in [[stage_in]],
                       constant WaterUniforms& wu [[buffer(2)]],
                       constant WindUniforms& wind [[buffer(3)]],
                       constant LkTable& K [[buffer(7)]],
+                      constant float4& boxAt [[buffer(8)]],
                       texture3d<uint, access::read> occ    [[texture(0)]],
-                      texture3d<uint, access::read> occCoarse [[texture(1)]]) {
+                      texture3d<uint, access::read> occCoarse [[texture(1)]],
+                      texture3d<float> box [[texture(7)]]) {
     uint mat = in.material;
     if (mat == 9u || mat == 25u || mat == 26u) discard_fragment();   // drawn by the water pass
     bool farLod = in.lod > 0.5;
@@ -223,15 +247,14 @@ fragment float4 fmain(VOut in [[stage_in]],
         if (wu.shadowScale > 1.5) return float4(float3(facing > 0.0 ? vis : 0.0), 1.0);
         // Level ground still catches a low sun, or every evening would be dark underfoot.
         float lift = n.y > 0.5 ? max(facing, 0.0) * 0.62 + 0.38 : max(facing, 0.0);
-        col *= lkLit(K, L, n, lift, vis, in.lk.x, in.lk.y, in.ao);
+        // Lamp light flows over the ground instead of going from block to block.
+        float lamp = lkPlace(box, boxAt, in.worldPos + n * 0.5, in.lk).y;
+        col *= lkLit(K, L, n, lift, vis, in.lk.x, lamp, in.ao);
         if (wind.rainStrength > 0.01) col *= 1.0 - wind.rainStrength * (n.y > 0.5 ? 0.18 : 0.06);
     }
     col = lkGrey(K, col, in.sat, in.worldPos, n, dist);
 
-    if (wu.underwater > 0.5) {
-        float keep = max(mix(1.0, exp(-0.018 * dist), smoothstep(4.0, 14.0, dist)), 0.50);
-        return float4(mix(K.shallowWater.rgb * 0.7 * (0.15 + 0.85 * L.day), col, keep), 1.0);
-    }
+    if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
 }
 
@@ -257,6 +280,14 @@ fragment float4 waterFmain(VOut in [[stage_in]],
     bool top = in.faceNorm == 2u;
     float t = wu.wallClockSecs;
     float2 xz = in.worldPos.xz;
+    if (wu.underwater > 0.5) {
+        // The surface from below: clear straight up, closed further off, with light dancing on it.
+        float2 w = float2(lkNoise(xz * 1.3 + t * 0.35), lkNoise(xz * 1.3 + 40.0 - t * 0.28));
+        float dance = 1.0 - smoothstep(0.02, 0.16, abs(w.x - w.y));
+        float up = clamp(ray.y, 0.0, 1.0);
+        float3 c = lkUnder(K, L) * (0.95 + 0.35 * up) + L.sun * 0.22 * dance * exp(-0.05 * dist);
+        return float4(c, top ? mix(0.94, 0.48, smoothstep(0.10, 0.75, up)) : 0.35);
+    }
 
     float near = 1.0 - smoothstep(60.0, 112.0, dist);
     float depth = 1.0, foam = 0.0;
@@ -472,7 +503,9 @@ static float3 lkPropColor(constant LkTable& K, int row, uint part, float3 base, 
 fragment float4 propFmain(PropVOut in [[stage_in]],
                           constant WaterUniforms& wu [[buffer(2)]],
                           constant LkTable& K [[buffer(7)]],
-                          texture3d<uint, access::read> occ [[texture(0)]]) {
+                          texture3d<uint, access::read> occ [[texture(0)]],
+                          constant float4& boxAt [[buffer(8)]],
+                          texture3d<float> box [[texture(7)]]) {
     LkLight L = lkLight(K, wu.sunDirTime.xyz);
     float3 rel = in.wp - UW_CAM_POS(wu);
     float dist = length(rel);
@@ -481,6 +514,7 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
     float3 col = float3(in.col);
     int kind = int(in.info.x + 0.5h);          // 1 leaves, 2 needles, 3 trunk, 4 grass, 0 the rest
     bool grid = wu.shadowScale > 0.5;
+    float2 here = lkPlace(box, boxAt, in.wp + n * 0.4, float2(1.0, 0.0));
 
     if (kind == 1 || kind == 2) {
         // Leaves are not a smooth ball. Clumps catch the light one by one, the sun fades on its
@@ -489,10 +523,19 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         // Bunches of leaves. Further off they are bigger, and gone before they would be smaller
         // than a pixel and sparkle.
         float near = 1.0 - smoothstep(18.0, 48.0, dist), mid = 1.0 - smoothstep(60.0, 110.0, dist);
-        if (near > 0.0) {
+        float gap = 0.0;
+        float close = 1.0 - smoothstep(5.0, 13.0, dist);
+        if (close > 0.0) {
+            // Within reach the leaves are small, round and apart from each other.
+            float3 at = in.wp * 13.0 + tilt * 1.6;
+            gap = close * smoothstep(0.34, 0.66, length(fract(at) - 0.5));
+            uint3 c = uint3(int3(floor(at)) + 200000);
+            leaf = (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5) * close * 0.42;
+        }
+        if (near > 0.0 && close < 1.0) {
             uint3 c = uint3(int3(floor(in.wp * 6.0 + tilt * 2.4)) + 200000);
-            leaf = (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5)
-                 * near * mix(0.45, 1.0, smoothstep(5.0, 24.0, dist));
+            leaf += (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5)
+                 * near * (1.0 - close) * mix(0.45, 1.0, smoothstep(5.0, 24.0, dist));
         }
         if (near < 1.0 && mid > 0.0) {
             uint3 c = uint3(int3(floor(in.wp * 2.7 + tilt * 1.6)) + 200000);
@@ -526,9 +569,10 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         float3 amb = mix(L.sky, float3(lkLuma(L.sky)), max(0.30, K.leafSun.w)) * open * mix(0.62, 1.0, m.y * 0.5 + 0.5) * 1.08 + L.bounce * 0.28;
         // How far a leaf stays green in coloured light.
         float3 beam = mix(L.sun, float3(lkLuma(L.sun)), K.leafSun.w);
-        col *= 0.82 + 0.36 * small;
+        col *= (0.82 + 0.36 * small) * (1.05 - 0.34 * gap);
         float edge = (1.0 - rim) * (1.0 - rim) * (1.0 - rim);
-        col = col * (amb + beam * lit * 1.18)
+        float3 lamp = lkLamp * here.y * here.y * (1.0 - 0.75 * L.day) * (0.55 + 0.45 * small);
+        col = col * (amb + beam * lit * 1.18 + lamp)
             + K.leafSun.rgb * L.sun * sun * (through * open + 0.18 * lit + 0.20 * edge) * (kind == 1 ? 1.0 : 0.45);
     } else {
         float sun = 1.0, open = 1.0;
@@ -547,21 +591,18 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         if (kind == 4) {
             // Blades start in the colour of the ground and get lighter toward the tip.
             float tip = clamp(float(in.tip), 0.0, 1.0);
-            col *= mix(0.86, 1.34, min(tip * 1.6, 1.0)) * lkLit(K, L, float3(0, 1, 0), 0.38 + 0.62 * max(L.dir.y, 0.0), sun, 1.0, 0.0, 1.0);
+            col *= mix(0.86, 1.34, min(tip * 1.6, 1.0)) * lkLit(K, L, float3(0, 1, 0), 0.38 + 0.62 * max(L.dir.y, 0.0), sun, here.x, here.y, 1.0);
             float through = clamp(dot(ray, L.dir), 0.0, 1.0); through *= through;
             col += K.leafSun.rgb * L.sun * through * through * sun * tip;
         } else {
             if (kind == 3) col *= mix(1.0, 0.74 + 0.52 * lkNoise(float2(atan2(n.x, n.z + 1e-4) * 3.2, in.wp.y * 0.9)),
                                       1.0 - smoothstep(30.0, 80.0, dist));
-            col *= lkLit(K, L, n, clamp((dot(n, L.dir) + 0.20) / 1.20, 0.0, 1.0), sun, open, 0.0, 1.0);
+            col *= lkLit(K, L, n, clamp((dot(n, L.dir) + 0.20) / 1.20, 0.0, 1.0), sun, open * here.x, here.y, 1.0);
         }
     }
-    col += float3(in.col) * float3(0.34, 0.30, 0.32) * 0.16 * L.night;     // small things are not told about lamps
+    col += float3(in.col) * float3(0.34, 0.30, 0.32) * 0.10 * max(L.night, 1.0 - here.x);
     col = lkGrey(K, col, float(in.info.y), in.wp, n, dist);
-    if (wu.underwater > 0.5) {
-        float keep = max(mix(1.0, exp(-0.018 * dist), smoothstep(4.0, 14.0, dist)), 0.50);
-        return float4(mix(K.shallowWater.rgb * 0.7 * (0.15 + 0.85 * L.day), col, keep), 1.0);
-    }
+    if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.wp.y)), 1.0);
 }
 """
@@ -572,7 +613,9 @@ fragment float4 efmain(EOut in [[stage_in]],
                        constant EShadowU& es [[buffer(2)]],
                        constant LkTable& K [[buffer(7)]],
                        texture3d<uint, access::read> occ      [[texture(0)]],
-                       texture3d<uint, access::read> occCoarse [[texture(1)]]) {
+                       texture3d<uint, access::read> occCoarse [[texture(1)]],
+                       constant float4& boxAt [[buffer(8)]],
+                       texture3d<float> box [[texture(7)]]) {
     if (in.sat < 0.0) return float4(in.color, 1.0);
     LkLight L = lkLight(K, es.sunDirTime.xyz);
     float dist = length(in.rel);
@@ -581,11 +624,13 @@ fragment float4 efmain(EOut in [[stage_in]],
     float vis = 1.0;
     if (es.params.x > 0.5 && L.dir.y > -0.05 && dot(n, L.dir) > 0.0)
         vis = entMarchSun(occ, occCoarse, es.voxOrigin.xyz, es.voxDims.xyz, in.worldPos + n * 0.25, L.dir, es.voxOrigin.w);
-    float3 body = col * lkLit(K, L, n, clamp((dot(n, L.dir) + 0.25) / 1.25, 0.0, 1.0), vis, 1.0, 0.0, 1.0);
-    body += col * float3(0.48, 0.39, 0.37) * 0.20 * L.night;
+    float2 here = lkPlace(box, boxAt, in.worldPos + n * 0.4, float2(1.0, 0.0));
+    float3 body = col * lkLit(K, L, n, clamp((dot(n, L.dir) + 0.25) / 1.25, 0.0, 1.0), vis, here.x, here.y, 1.0);
+    // Nobody is ever only a black shape, at night or in a cave.
+    body += col * float3(0.48, 0.39, 0.37) * 0.14 * max(L.night, 1.0 - here.x);
     // A thin bright edge from the sky so that people and animals stand out.
     float rim = 1.0 - clamp(dot(n, -ray), 0.0, 1.0);
-    body += (L.sky + L.sun * 0.25 * vis) * rim * rim * rim * clamp(n.y * 0.5 + 0.6, 0.0, 1.0) * 0.30;
+    body += (L.sky + L.sun * 0.25 * vis) * rim * rim * rim * clamp(n.y * 0.5 + 0.6, 0.0, 1.0) * 0.30 * here.x;
     body = lkGrey(K, body, clamp(in.sat, 0.0, 1.0), in.worldPos, n, dist);
     return float4(mix(body, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
 }

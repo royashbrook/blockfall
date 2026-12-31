@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import simd
+import CBlockcore
 
 /// A look (#362): one table of colours and a few numbers that say how the same world is
 /// painted. Blocks, saves and play never change, and it belongs to the player, not the world.
@@ -87,6 +88,7 @@ struct Look {
             enc.setVertexBytes($0.baseAddress!, length: $0.count, index: Look.slot)
             enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: Look.slot)
         }
+        LampLight.bindNone(enc)
     }
 
     /// Shaders for a look, or for Classic, which compiles the same text it always did.
@@ -204,4 +206,55 @@ extension Look {
         lightSteps: 1, cutShadows: 1, strokes: 1, washes: 1,
         cloudShape: SIMD4(1.1, 0.05, 1.0, 1),
         sunSize: 5.6, sunGlow: 0.6, sparkle: 0.8, colour: 1.10, shadowReach: 14)
+}
+
+/// Light from the sky and from lamps in a box around the player. The land has its light baked
+/// in; this is how people, plants and other small things get the same light (#362).
+final class LampLight {
+    private let device: MTLDevice
+    private var boxes: [MTLTexture] = [], shown = 0
+    private var bytes = [UInt8](repeating: 0, count: Int(BF_LIGHT_BOX_BYTES))
+    private var origin = SIMD4<Float>(), readAt = -1.0
+    private static let slot = 8, textureSlot = 7
+
+    init(_ device: MTLDevice) { self.device = device }
+
+    /// Reads the box again when the player has moved on, and often enough that a new lamp
+    /// lights what stands around it.
+    func update(_ engine: bf_engine, around p: SIMD3<Float>, now: Double) {
+        let xz = Int32(BF_LIGHT_BOX_XZ), y = Int32(BF_LIGHT_BOX_Y)
+        let middle = SIMD3(origin.x + Float(xz) / 2, origin.y + Float(y) / 2, origin.z + Float(xz) / 2)
+        let moved = origin.w < 0.5 || simd_reduce_max(simd_abs(p - middle)) > 6
+        guard moved || now - readAt > 0.25 || now < readAt else { return }
+        // A frame that is still being drawn keeps the box it was given.
+        if boxes.isEmpty {
+            let d = MTLTextureDescriptor()
+            d.textureType = .type3D; d.pixelFormat = .rg8Unorm
+            d.width = Int(xz); d.height = Int(y); d.depth = Int(xz)
+            d.usage = .shaderRead; d.storageMode = .shared
+            boxes = (0..<4).compactMap { _ in device.makeTexture(descriptor: d) }
+            if boxes.count < 4 { boxes = []; return }
+        }
+        let from = bf_ivec3(x: Int32(p.x.rounded(.down)) - xz / 2, y: Int32(p.y.rounded(.down)) - y / 2,
+                            z: Int32(p.z.rounded(.down)) - xz / 2)
+        guard bf_light_box(engine, from, &bytes, UInt32(bytes.count)) == BF_OK else { return }
+        shown = (shown + 1) % boxes.count
+        let row = Int(xz) * 2
+        boxes[shown].replace(region: MTLRegionMake3D(0, 0, 0, Int(xz), Int(y), Int(xz)), mipmapLevel: 0, slice: 0,
+                             withBytes: bytes, bytesPerRow: row, bytesPerImage: row * Int(y))
+        origin = SIMD4(Float(from.x), Float(from.y), Float(from.z), 1)
+        readAt = now
+    }
+
+    func bind(_ enc: MTLRenderCommandEncoder) {
+        guard origin.w > 0.5 else { return }
+        enc.setFragmentBytes(&origin, length: 16, index: LampLight.slot)
+        enc.setFragmentTexture(boxes[shown], index: LampLight.textureSlot)
+    }
+
+    /// Open sky and no lamps, for a picture without a world.
+    static func bindNone(_ enc: MTLRenderCommandEncoder) {
+        var off = SIMD4<Float>()
+        enc.setFragmentBytes(&off, length: 16, index: slot)
+    }
 }

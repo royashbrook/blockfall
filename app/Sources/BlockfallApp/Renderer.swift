@@ -41,9 +41,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var scene: ScenePipelines { look == nil ? classicPasses : lookPasses }
     /// How the world is painted (#362). Can change between any two frames.
     var look = Look.saved()
+    private lazy var lampLight = LampLight(device)
     private var depthState: MTLDepthStencilState!
     private var skyDepthState: MTLDepthStencilState!
-    private var underwaterPipeline: MTLRenderPipelineState!
     // World-space voxel sun shadows: no shadow-map render pass (see uploadShadowVolume).
     // Post-processing pipelines
     private var bloomBlurHPipeline: MTLRenderPipelineState!  // horizontal Gaussian
@@ -583,20 +583,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         ndd.depthCompareFunction = .always
         ndd.isDepthWriteEnabled  = false
         noDepthState = device.makeDepthStencilState(descriptor: ndd)
-
-        // ---- Underwater post-pass pipeline (HDR target, alpha blend) ---------
-        let udesc = MTLRenderPipelineDescriptor()
-        udesc.vertexFunction   = lib.makeFunction(name: "underwaterVmain")
-        udesc.fragmentFunction = lib.makeFunction(name: "underwaterFmain")
-        udesc.colorAttachments[0].pixelFormat = .rgba16Float
-        udesc.colorAttachments[0].isBlendingEnabled = true
-        udesc.colorAttachments[0].sourceRGBBlendFactor        = .sourceAlpha
-        udesc.colorAttachments[0].destinationRGBBlendFactor   = .oneMinusSourceAlpha
-        udesc.colorAttachments[0].sourceAlphaBlendFactor      = .one
-        udesc.colorAttachments[0].destinationAlphaBlendFactor = .zero
-        udesc.depthAttachmentPixelFormat = .depth32Float
-        do { underwaterPipeline = try device.makeRenderPipelineState(descriptor: udesc) }
-        catch { fatalError("underwater pipeline failed: \(error)") }
 
         let wdd = MTLDepthStencilDescriptor()
         wdd.depthCompareFunction = .lessEqual
@@ -1436,8 +1422,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         hdrRP.depthAttachment.storeAction     = .store
         hdrRP.depthAttachment.clearDepth      = 1.0
 
+        if look != nil { lampLight.update(e, around: SIMD3(camPosW.x, camPosW.y, camPosW.z), now: CACurrentMediaTime()) }
         if let enc = cmd.makeRenderCommandEncoder(descriptor: hdrRP) {
             look?.bind(enc)
+            if look != nil { lampLight.bind(enc) }
 
             // --- Sky pass ---
             func drawSky(_ depth: MTLDepthStencilState) {
@@ -1714,11 +1702,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
             // --- Underwater post-pass ---
             if isUnderwater > 0.01 {
-                enc.setRenderPipelineState(underwaterPipeline)
+                enc.setRenderPipelineState(scene.underwater)
                 enc.setDepthStencilState(skyDepthState)
                 enc.setCullMode(.none)
                 var wuPost = WaterUniforms(wallClockSecs: wallClock, underwater: isUnderwater,
                                            cameraPosW: camPosW)
+                wuPost.sunDirTime = SIMD4<Float>(sun.x, sun.y, sun.z, frame.camera.time_of_day)
                 enc.setVertexBytes(&wuPost, length: MemoryLayout<WaterUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&wuPost, length: MemoryLayout<WaterUniforms>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

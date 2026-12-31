@@ -26,6 +26,7 @@ private struct LookView {
     var time: Float          // engine phase: 0.25 is noon, about 0.53 is sunset
     var awake = true         // in full colour, as after waking the village
     var weather: Float = 0.45   // cloud cover, plus 1 for rain or 2 for snow
+    var inCave = false          // the pose is only a start, stand near the closest lamp underground
 }
 
 private let lookViews: [LookView] = [
@@ -44,7 +45,11 @@ private let lookViews: [LookView] = [
     LookView(name: "snow", title: "Extra: snow", seed: 16,
              pose: [-1096.8, 13.5, 1115.8, 5.498], pitch: -0.02, time: 0.36, weather: 2.9),
     LookView(name: "underwater", title: "Extra: under water", seed: 24,
-             pose: [926.5, 4.0, -389.5, 2.450], pitch: 0.05, time: 0.36),
+             pose: [1031, 6.4, -301, 0.8], pitch: 0.02, time: 0.36),
+    LookView(name: "cave", title: "Extra: a cave with a lamp", seed: 24,
+             pose: [1031, -14, -301, 0.8], pitch: 0, time: 0.36, inCave: true),
+    LookView(name: "leaves", title: "Extra: leaves up close", seed: 24,
+             pose: [934.5, 13.0, -383.5, 2.450], pitch: 0.35, time: 0.36),
 ]
 
 /// One world and the real renderer, playing to nobody.
@@ -67,9 +72,9 @@ private final class Stage {
         game.colorPixelFormat = .bgra8Unorm
         game.isPaused = true
         game.enableSetNeedsDisplay = false
+        renderer = Renderer(view: game, device: device, saveDir: save, audio: nil, fresh: true, seed: view.seed)
         game.autoResizeDrawable = false
         game.drawableSize = Stage.size
-        renderer = Renderer(view: game, device: device, saveDir: save, audio: nil, fresh: true, seed: view.seed)
         bf_set_difficulty(renderer.engine, 0)
         renderer.showsHand = false
         renderer.adjustFrame = { [unowned self] in adjust(&$0) }
@@ -118,6 +123,8 @@ private final class Stage {
             func wrapped(_ v: Float) -> Float { v < 0 ? v + 32768 : v }
             bf_debug_set_camera(renderer.engine, wrapped(view.pose.x), view.pose.y, wrapped(view.pose.z),
                                 view.pose.w, view.pitch)
+            if game.drawableSize != Stage.size { game.drawableSize = Stage.size }
+            (game.layer as? CAMetalLayer)?.drawableSize = Stage.size
             wantsPicture = picture
             last = nil
             renderer.draw(in: game)
@@ -125,6 +132,37 @@ private final class Stage {
             RunLoop.main.run(until: Date())
             return last.map { ($0.0, $0.1) }
         }
+    }
+
+    /// Find open air below the ground with lamp light in it, a few blocks from the lamp, and face the lamp.
+    func standInCave(_ dx: Int32, _ dz: Int32) -> Bool {
+        let xz = Int(BF_LIGHT_BOX_XZ), h = Int(BF_LIGHT_BOX_Y)
+        var bytes = [UInt8](repeating: 0, count: Int(BF_LIGHT_BOX_BYTES))
+        let from = bf_ivec3(x: Int32(view.pose.x) - 32 + dx, y: Int32(view.pose.y) - 16,
+                            z: Int32(view.pose.z) - 32 + dz)
+        guard bf_light_box(renderer.engine, from, &bytes, UInt32(bytes.count)) == BF_OK else { return false }
+        func at(_ p: SIMD3<Int>) -> (sky: UInt8, lamp: UInt8) {
+            let i = ((p.z * h + p.y) * xz + p.x) * 2
+            return (bytes[i], bytes[i + 1])
+        }
+        var best = (light: 0, spot: SIMD3<Int>(), yaw: Float(0))
+        for z in 6..<(xz - 6) { for y in 2..<(h - 2) { for x in 6..<(xz - 6) {
+            let p = SIMD3(x, y, z), here = at(p)
+            guard here.sky == 0, (120...170).contains(here.lamp),
+                  at(p &+ SIMD3(0, 1, 0)).lamp > 100, at(p &- SIMD3(0, 1, 0)).lamp > 100 else { continue }
+            for turn in 0..<8 {
+                let yaw = Float(turn) * .pi / 4
+                let light = (1...5).map { d -> Int in
+                    Int(at(p &+ SIMD3(Int((sin(yaw) * Float(d)).rounded()), 0, Int((cos(yaw) * Float(d)).rounded()))).lamp)
+                }
+                guard light.allSatisfy({ $0 >= Int(here.lamp) - 20 }) else { continue }
+                if light.reduce(0, +) > best.light { best = (light.reduce(0, +), p, yaw) }
+            }
+        } } }
+        guard best.light > 0 else { return false }
+        view.pose = SIMD4(Float(Int(from.x) + best.spot.x) + 0.5, Float(Int(from.y) + best.spot.y) + 0.6,
+                          Float(Int(from.z) + best.spot.z) + 0.5, best.yaw)
+        return true
     }
 
     func picture() -> CGImage? { frame(picture: true).flatMap { cgImageFromTexture($0.picture) } }
@@ -181,6 +219,14 @@ func runLookStudy(folder: String) -> Bool {
             stage.view = view
             guard stage.settle(Double(env["BF_LOOK_SETTLE"] ?? "") ?? 40) else {
                 print("FAIL: \(view.name) never finished loading"); return false
+            }
+            if view.inCave {
+                var found = false
+                for i in 0..<25 where !found {      // the start itself first, then around it
+                    let k = (i + 12) % 25
+                    found = stage.standInCave(Int32(k % 5 - 2) * 48, Int32(k / 5 - 2) * 48)
+                }
+                guard found, stage.settle(8) else { print("FAIL: no cave with a lamp"); return false }
             }
             var images: [(name: String, image: CGImage)] = []
             for look in looks {
@@ -258,33 +304,43 @@ private func move(_ stage: Stage, _ looks: [(id: String, name: String, look: Loo
         for look in looks {
             stage.view = home
             stage.renderer.look = look.look
-            stage.game.setPaused(!running)
-            for _ in 0..<4 { stage.frame() }
-            var lights: [Light] = [], pictures: [CGImage] = []
-            for i in 0..<steps {
-                step(&stage.view, i)
-                guard let t = stage.frame(picture: true)?.picture else { return }
-                lights.append(Light(t))
-                if name == "day" ? i % (steps / 8) == 0 : (i >= steps / 2 && i < steps / 2 + 3), let c = cgImageFromTexture(t) {
-                    pictures.append(c)
-                }
-            }
-            var flicker = 0.0, worst: [Float] = [], pop: Float = 0, popAt = 0
-            for i in 1..<(lights.count - 1) {
-                let a = lights[i - 1].pixels, b = lights[i].pixels, c = lights[i + 1].pixels
+            var flicker = 0.0, worst: Float = 0
+            func compare(_ a: [Float], _ b: [Float], _ c: [Float]) {
                 var sum = 0.0, big = 0
                 for p in b.indices {
                     let d = abs(b[p] - (a[p] + c[p]) / 2)
                     sum += Double(d); if d > 0.08 { big += 1 }
                 }
-                flicker += sum / Double(b.count) / Double(lights.count - 2)
-                worst.append(Float(big) / Float(b.count) * 100)
-                let ta = lights[i - 1].tiles, tb = lights[i].tiles
-                let jump = zip(ta, tb).map { abs($0 - $1) }.max() ?? 0
-                if jump > pop { pop = jump; popAt = i }
+                flicker += sum / Double(b.count) / Double(steps - 2)
+                worst = max(worst, Float(big) / Float(b.count) * 100)
+            }
+            stage.game.setPaused(!running)
+            for _ in 0..<4 { stage.frame() }
+            var lights: [Light] = [], pictures: [CGImage] = [], before: MTLTexture?, popPair: [CGImage] = []
+            var pop: Float = 0, popAt = 0
+            for i in 0..<steps {
+                step(&stage.view, i)
+                guard let t = stage.frame(picture: true)?.picture else { return }
+                lights.append(Light(t))
+                if i > 0, let old = before {
+                    let jumps = zip(lights[i - 1].tiles, lights[i].tiles).map { abs($0 - $1) }
+                    let worst = jumps.indices.max { jumps[$0] < jumps[$1] } ?? 0, across = lights[i].w / 16
+                    if jumps[worst] > pop {
+                        (pop, popAt) = (jumps[worst], i)
+                        let spot = CGRect(x: worst % across * 32 - 144, y: worst / across * 32 - 144, width: 320, height: 320)
+                        popPair = [old, t].compactMap { cgImageFromTexture($0)?.cropping(to: spot) }
+                    }
+                }
+                before = t
+                if i >= 3 { lights[i - 3].pixels = [] }
+                if i >= 2 { compare(lights[i - 2].pixels, lights[i - 1].pixels, lights[i].pixels) }
+                if name == "day" ? i % (steps / 8) == 0 : (i >= steps / 2 && i < steps / 2 + 3), let c = cgImageFromTexture(t) {
+                    pictures.append(c)
+                }
             }
             print(String(format: "LOOKMOVE %@ %@ %@: flicker %.3f%%, strong in %.2f%% of pixels, biggest tile jump %.1f%% at step %d",
-                         home.name, name, look.id, flicker * 100, worst.max() ?? 0, pop * 100, popAt))
+                         home.name, name, look.id, flicker * 100, worst, pop * 100, popAt))
+            for (i, c) in popPair.enumerated() { _ = writeCGImagePNG(c, to: "\(folder)/pop-\(home.name)-\(name)-\(look.id)-\(i).png") }
             for (i, c) in pictures.enumerated() { _ = writeCGImagePNG(c, to: "\(folder)/\(home.name)-\(name)-\(look.id)-\(i).png") }
         }
         stage.view = home
