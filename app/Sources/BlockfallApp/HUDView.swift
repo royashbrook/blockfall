@@ -655,7 +655,8 @@ final class HUDView: NSView {
         // inventory / quest log, so the backslash key always gives feedback). Set by
         // the Renderer AFTER the captured frame, so it never appears in the saved PNG.
         drawScreenshotFlash(in: b)
-        drawTogetherNote(in: b)
+        // On top of whatever is drawn below.
+        defer { drawTogetherNote(in: b) }
 
         // #109 the chest panel replaces the in-world HUD while a chest is open. It is
         // its own screen (chest slots + player inventory + click-to-move).

@@ -296,6 +296,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.togetherView?.refresh()
             h?.togetherNote = r?.together?.short ?? ""
         }
+        r.together?.onGoHome = { [weak self] in self?.goHome() }
+        // Whatever they are doing: nothing they build from here on is saved.
+        r.together?.onFriendGone = { [weak self] in
+            guard let self else { return }
+            self.mapOverlay?.onClose?()
+            self.dialogue.close()
+            self.tradeOverlay?.onClose?()
+            self.openTogether()
+        }
         // Off into the friend's world, without a menu in the way.
         r.together?.onJoined = { [weak self] in
             guard let self else { return }
@@ -481,7 +490,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         title.alignment = .center; title.translatesAutoresizingMaskIntoConstraints = false
 
         let resume = pauseButton("Keep Playing", #selector(resumeGame))
-        let menuBtn = pauseButton("Save & Go to Menu", #selector(quitToMenu))
+        // A friend's world is not saved here, and home is one step away.
+        let menuBtn = renderer?.together?.visiting == true ? pauseButton("Go Home", #selector(goHome))
+            : pauseButton("Save & Go to Menu", #selector(quitToMenu))
 
         // ---- HUD options (#: text size + visibility) ----
         // Text Size: a slider 1.0–2.0 with a live label. Show HUD: a checkbox.
@@ -1169,6 +1180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Try Again")
         alert.addButton(withTitle: "Leave Anyway")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// From a friend's world into their own, as it was when they left it.
+    @objc func goHome() {
+        guard let own = renderer?.saveDir else { return }
+        quitToMenu()
+        startGame(saveDir: own)
     }
 
     @objc func quitToMenu() {

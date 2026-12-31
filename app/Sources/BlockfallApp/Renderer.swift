@@ -419,7 +419,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // Progress fraction (0..1) for a bar: resident chunk draws / threshold.
     private(set) var loadProgress: Float = 0
 
-    private let saveDir: String
+    let saveDir: String
     private let freshWorld: Bool       // true = start a brand-new world (ignore any save)
     private let worldSeed: UInt64
 
@@ -1160,7 +1160,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var unseenFrames: Timer?
     private var stayAwake: NSObjectProtocol?
     /// macOS and iPadOS ask for no frames while the window can't be seen. Alone, that is a
-    /// fine rest. With others, the world goes on for them, and they must keep hearing us.
+    /// fine rest: nothing may happen to a player who does not look. Only with others in it
+    /// does the world go on, for them. And whoever knocks meanwhile must be heard.
     private func playOnUnseen() {
         guard let e = engine else { return }
         let state = together?.status.state ?? BF_NET_OFF
@@ -1173,7 +1174,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         guard together, now - lastTime > 0.1 else { return }
         var input = bf_frame_input()
-        _ = bf_frame_begin(e, &input, (gameView?.worldIsPaused ?? false) && !othersConnected ? 0 : now - lastTime)
+        _ = bf_frame_begin(e, &input, othersConnected ? now - lastTime : 0)
         lastTime = now
         noticeWhoIsHere()
     }

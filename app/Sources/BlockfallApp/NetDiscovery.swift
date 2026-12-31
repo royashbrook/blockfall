@@ -71,6 +71,19 @@ final class NetDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegat
         service.resolve(withTimeout: 5)
     }
 
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        resolving.removeAll { $0 == service }
+    }
+
+    /// The wifi was busy, or their Mac just woke up. It is still there, so ask again.
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        NSLog("Blockfall: a game did not say where it is: \(errorDict)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak sender] in
+            guard let self, let sender, self.resolving.contains(where: { $0 === sender }) else { return }
+            sender.resolve(withTimeout: 5)
+        }
+    }
+
     func netServiceDidResolveAddress(_ sender: NetService) {
         // Bonjour goes on telling about a game, also when we are in one.
         guard browser != nil,
@@ -128,6 +141,10 @@ final class PlayTogether {
     /// There are other words to say now, or other things to choose.
     var onChange: (() -> Void)?
     var onJoined: (() -> Void)?
+    /// They are alone in the friend's world now, and it is not saved any more.
+    var onFriendGone: (() -> Void)?
+    /// Back into their own world, in one step.
+    var onGoHome: (() -> Void)?
 
     init(engine: bf_engine) {
         self.engine = engine
@@ -162,12 +179,13 @@ final class PlayTogether {
 
     var choices: [Choice] {
         let status = status
-        if inAFriendsWorld { return [] }
+        let goHome = visiting ? [Choice(title: "Go Home", act: { [weak self] in self?.onGoHome?() })] : []
+        if inAFriendsWorld { return goHome }
         if lookingSince != nil { return [Choice(title: "Stop Looking", act: stop)] }
         if status.state == BF_NET_ASKING { return [Choice(title: "Stop", act: stop)] }
         if status.state == BF_NET_HOSTING { return [Choice(title: "Stop Letting Friends In", act: stop)] }
         let join = Choice(title: "Join a Friend", act: joinAFriend)
-        return visiting ? [join] : [Choice(title: "Let a Friend Join", act: letAFriendJoin), join]
+        return visiting ? goHome + [join] : [Choice(title: "Let a Friend Join", act: letAFriendJoin), join]
     }
 
     func letAFriendJoin() {
@@ -178,7 +196,7 @@ final class PlayTogether {
             port = free
             discovery.publish(port: Int32(port))
         } else {
-            problem = visiting ? "This is your friend's world. To let a friend into yours, go to the menu and open it."
+            problem = visiting ? "This is your friend's world. To let a friend into yours, go home first."
                 : "That did not work. Quit Blockfall, open it again, and try once more."
         }
         tick()
@@ -233,8 +251,10 @@ final class PlayTogether {
         if status.state != BF_NET_HOSTING, before == BF_NET_HOSTING { discovery.stopPublishing() }
         if status.others > 0 { problem = nil }   // whatever it was, somebody got in
         let joined = status.state == BF_NET_JOINED && before == BF_NET_ASKING
+        let alone = [BF_NET_HOST_LEFT, BF_NET_OTHER_WORLD].contains(status.state) && status.state != before
         before = status.state
         if joined { visiting = true; onJoined?() }
+        if alone { onFriendGone?() }
         let now = words + short
         if now != said { said = now; onChange?() }
     }
@@ -261,25 +281,35 @@ final class PlayTogether {
         case BF_NET_JOINED where status.arrived < 1:
             return "You are in your friend's world. It is still arriving: \(Int(status.arrived * 100))%."
         case BF_NET_JOINED:
-            return "You are in your friend's world. Your own world is safe. To go home, go to the menu."
+            return "You are in your friend's world. What you build here is saved in their game. "
+                + "Your own world is safe at home."
         case BF_NET_LOST: return "Can't hear your friend. Trying to get back to them..."
         case BF_NET_HOST_LEFT:
-            return "Your friend stopped the game. You can still look around, but this is not saved. "
-                + "Your own world is safe: go to the menu to open it."
+            return "Your friend stopped the game. You can look around, but nothing you build here is saved now. "
+                + "Your own world is safe at home."
         case BF_NET_NO_ANSWER: return "Could not join. The other game did not answer. Try again."
         case BF_NET_STAYED_HOME:
             return "Could not join, because your own world could not be saved first. Ask a grown-up to help."
-        case BF_NET_OTHER_WORLD: return "Your friend is in another world now. Join them again to go there."
+        case BF_NET_OTHER_WORLD:
+            return "Your friend is in another world now, and nothing you build here is saved. "
+                + "Go home, or join them again."
         case BF_NET_OTHER_VERSION: return "Your friend has a different Blockfall. Update both, then try again."
         default:
-            return visiting ? "This is your friend's world. To go home, go to the menu."
+            return visiting ? "This is your friend's world, and nothing you build here is saved now. Your own world is safe at home."
                 : "Play in one world with someone on the same wi-fi."
         }
     }
 
     /// The same in a few words, to see while playing. Empty when all is well.
     var short: String {
-        if problem != nil { return "" }
+        #if os(iOS)
+        let home = "Tap Ⅱ to go home."
+        #else
+        let home = "Press Esc to go home."
+        #endif
+        // Alone in a friend's world this stays, so that nobody builds for an hour and loses it.
+        let alone = visiting ? "Nothing you build here is saved now. " + home : ""
+        if problem != nil { return alone }
         if lookingSince != nil { return "Looking for a friend's game..." }
         let status = status
         switch status.state {
@@ -287,7 +317,8 @@ final class PlayTogether {
         case BF_NET_ASKING: return "Found a game! Joining..."
         case BF_NET_JOINED where status.arrived < 1: return "Their world is arriving: \(Int(status.arrived * 100))%"
         case BF_NET_LOST: return "Trying to get back to your friend..."
-        default: return ""
+        case BF_NET_JOINED, BF_NET_HOSTING: return ""
+        default: return alone
         }
     }
 }

@@ -46,6 +46,7 @@ final class UITests: NSObject {
             minimapArrow()
             loadedInTheBackground(device)
             leftAlone(device)
+            hostLeftAlone(device)
             lookingForAHost()
             theTogetherCard(device)
             joiningAFriend(device)
@@ -806,16 +807,43 @@ final class UITests: NSObject {
         // The window is covered, and macOS asks for no more frames.
         friend.stop()
         check(play(drawing: false) { !renderer.othersConnected }, "a game that is not drawn must still hear the others")
-        check(play { game.worldIsPaused } && app.pauseOverlay != nil, "nobody is left and the player is away: it must pause")
+        check(play { game.worldIsPaused }, "nobody is left and the player is away: it must pause")
+    }
 
-        // The same with the player there.
-        send(.keyDown, esc, to: app)
-        active = true
-        join()
+    /// The host's side: with the player there, and with a window that can't be seen.
+    private func hostLeftAlone(_ device: MTLDevice) {
+        begin("hosting, then alone")
+        let friend = Friend(), app = newGame(device)
+        defer { app.quitToMenu(); friend.leave() }
+        guard let game = app.gameView, let renderer = app.renderer, let engine = renderer.engine,
+              let together = renderer.together else { check(false, "no game"); return }
+        var active = true
+        app.appIsActive = { active }
+        /// How far the day has come in this many seconds that nothing is drawn.
+        func dayPasses(_ seconds: Double) -> Bool {
+            func day() -> Float {
+                var frame = bf_render_frame()
+                _ = bf_frame_acquire_render(engine, &frame)
+                bf_frame_end(engine)
+                return frame.camera.time_of_day
+            }
+            let before = day(), end = Date(timeIntervalSinceNow: seconds)
+            while Date() < end { friend.frame(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            return day() != before
+        }
+        together.letAFriendJoin()
+        check(!dayPasses(1.5), "nobody is here and the window can't be seen: nothing may happen to the player")
+        friend.join(together.port)
+        let end = Date(timeIntervalSinceNow: 5)
+        while friend.others == 0, Date() < end { friend.frame(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        check(friend.others == 1 && renderer.othersConnected, "a friend must get in all the same")
+        check(dayPasses(1.5), "and then the world goes on for them")
         friend.stop()
-        check(play { !renderer.othersConnected }, "the friend must be gone")
-        check(!play { game.worldIsPaused }, "it must not pause under a player who is there")
-        leave()
+        check(!dayPasses(0.5) || !dayPasses(1.5), "until they have gone")
+        for _ in 0..<20 { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        check(!game.worldIsPaused, "it must not pause under a player who is there")
+        active = false
+        app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification))
         check(game.worldIsPaused, "alone again, leaving the app must pause")
     }
 }
@@ -831,7 +859,8 @@ private final class FakeService: NetService {
         return [withUnsafeBytes(of: a) { Data($0) }]
     }
     override func txtRecordData() -> Data? { note.isEmpty ? nil : NetService.data(fromTXTRecord: note) }
-    override func resolve(withTimeout: TimeInterval) {}
+    var asked = 0
+    override func resolve(withTimeout: TimeInterval) { asked += 1 }
     override func stop() { stopped = true }
 }
 private final class FakeSearch: NetServiceBrowser {
@@ -850,8 +879,8 @@ extension UITests {
         var found: [String] = [], older = 0
         search.onHostFound = { ip, port in found.append("\(ip):\(port)") }
         search.onOlderFound = { older += 1 }
-        func service(_ note: [String: Data]) -> FakeService {
-            let s = FakeService(domain: "local.", type: NetDiscovery.serviceType, name: "a Mac", port: 27355)
+        func service(_ note: [String: Data], name: String = "a Mac") -> FakeService {
+            let s = FakeService(domain: "local.", type: NetDiscovery.serviceType, name: name, port: 27355)
             s.note = note
             search.netServiceBrowser(browser, didFind: s, moreComing: false)
             return s
@@ -869,6 +898,15 @@ extension UITests {
         search.netServiceDidResolveAddress(second)
         search.netServiceDidResolveAddress(first)
         check(found.count == 1, "and never join again in the middle of a game, it found \(found)")
+        // It does not answer the first time. That is no reason to look for ever.
+        search.browse(with: browser)
+        let slow = service(["id": Data("slow".utf8)]), gone = service(["id": Data("gone".utf8)], name: "another Mac")
+        for s in [slow, gone] { (search as NetServiceDelegate).netService?(s, didNotResolve: [:]) }
+        (search as NetServiceBrowserDelegate).netServiceBrowser?(browser, didRemove: gone, moreComing: false)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.3))
+        check(slow.asked == 2, "it must ask again by itself, it asked \(slow.asked) times")
+        check(gone.asked == 1, "but not for a game that has gone, it asked \(gone.asked) times")
+        search.stopBrowsing()
         // The one they were with, and no other.
         search.browse(with: browser, only: "two")
         search.netServiceDidResolveAddress(service(["id": Data("one".utf8)]))
@@ -946,6 +984,8 @@ extension UITests {
         let friend = Friend(), app = newGame(device)
         defer { app.quitToMenu(); friend.leave() }
         guard let together = app.renderer?.together else { check(false, "no game"); return }
+        app.appIsActive = { true }
+        let ownHome = home(app.renderer)
         friend.host()
         send(.keyDown, esc, to: app)
         app.pauseOverlay.flatMap { button("Play Together", in: $0) }?.performClick(nil)
@@ -960,14 +1000,44 @@ extension UITests {
               "the menus must make way for the friend's world")
         send(.keyDown, 4, to: app)   // H
         check(words().contains("your friend's world"), "it must say where they are, it says \(words())")
-        check(together.choices.isEmpty, "a friend's world is not theirs to share")
+        check(together.choices.map(\.title) == ["Go Home"], "a friend's world is not theirs to share, they can \(together.choices.map(\.title))")
+        send(.keyDown, esc, to: app)
+        send(.keyDown, esc, to: app)
+        check(app.pauseOverlay.flatMap { button("Go Home", in: $0) } != nil, "the pause menu must lead home")
+        check(app.pauseOverlay.flatMap { button("Save & Go to Menu", in: $0) } == nil, "and not say that it saves this world")
+        send(.keyDown, esc, to: app)
+        check(app.hud?.togetherNote == "", "control: with the friend there it is saved, in their game")
+
+        // The friend goes while the player builds. Nothing is saved from here on.
         friend.stop()
-        check(play(app, friend) { words().hasPrefix("Your friend stopped") }, "it must say that the friend has gone, it says \(words())")
-        check(together.choices.map(\.title) == ["Join a Friend"], "they may join again, and can't share this world, they can \(together.choices.map(\.title))")
-        // Nobody answers.
+        check(play(app, friend) { words().hasPrefix("Your friend stopped") }, "it must say by itself that the friend has gone, it says \(words())")
+        check(words().contains("nothing you build here is saved"), "and what that means, it says \(words())")
+        check(together.choices.map(\.title) == ["Go Home", "Join a Friend"], "they may go home or join again, they can \(together.choices.map(\.title))")
+        send(.keyDown, esc, to: app)
+        check(app.gameView?.worldIsPaused == false, "they may look around")
+        for (name, open) in [("play", {}), ("backpack", { self.send(.keyDown, self.E, to: app) })] as [(String, () -> Void)] {
+            open()
+            _ = play(app, friend) { false }
+            check(app.hud?.togetherNote.contains("Nothing you build here is saved") == true, "it must go on saying so, it says \(app.hud?.togetherNote ?? "")")
+            if let root = app.window.contentView { shot(root, NSSize(width: 1280, height: 800), "alone-in-a-friends-world-\(name)") }
+        }
+        send(.keyDown, E, to: app)
+        send(.keyDown, 4, to: app)   // H
         together.joinAFriend()
         together.discovery.onOlderFound?()
         check(words().contains("older Blockfall"), "it must say who has to update, it says \(words())")
+
+        // Home in one step, and it is their own world.
+        app.togetherView?.window?.makeFirstResponder(app.gameView)
+        together.stop()
+        app.togetherView.flatMap { button("Go Home", in: $0) }?.performClick(nil)
+        check(app.renderer != nil && app.renderer?.together !== together, "it must open their own world at once")
+        check(app.renderer?.together?.visiting == false && app.togetherView == nil && app.pauseOverlay == nil, "and be ready to play")
+        check(home(app.renderer) == ownHome && ownHome != "no home", "it must be the world they left, home was \(ownHome) and is \(home(app.renderer))")
+    }
+
+    private func home(_ r: Renderer?) -> String {
+        r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
     }
 
     fileprivate func lettingAFriendIn(_ device: MTLDevice) {
