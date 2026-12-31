@@ -232,6 +232,8 @@ final class TouchActionButton: UIButton {
         configuration?.baseBackgroundColor = tint.withAlphaComponent(0.82)
         configuration?.baseForegroundColor = .white
         configuration?.cornerStyle = .capsule
+        // The word fits on the smallest button too, as on an iPhone held sideways.
+        configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
         configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
             outgoing.font = .boldSystemFont(ofSize: 17)
