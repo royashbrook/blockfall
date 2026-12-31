@@ -268,8 +268,8 @@ private func time(_ stage: Stage, _ looks: [(id: String, name: String, look: Loo
     for look in looks {
         let s = (ms[look.id] ?? []).sorted()
         guard !s.isEmpty else { return false }
-        print(String(format: "LOOKTIME %@ %@: gpu median %.2f ms, slowest tenth from %.2f ms (%d frames, load %.1f to %.1f)",
-                     stage.view.name, look.id, s[s.count / 2], s[s.count * 9 / 10], s.count, before, loadAverage()))
+        print(String(format: "LOOKTIME %@ %@: gpu fastest tenth to %.2f ms, median %.2f ms, slowest tenth from %.2f ms (%d frames, load %.1f to %.1f)",
+                     stage.view.name, look.id, s[s.count / 10], s[s.count / 2], s[s.count * 9 / 10], s.count, before, loadAverage()))
     }
     return true
 }
