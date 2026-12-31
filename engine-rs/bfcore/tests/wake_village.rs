@@ -295,3 +295,66 @@ fn there_is_always_one_next_thing_to_do() {
     kid.close();
 }
 
+#[test]
+fn no_night_comes_before_the_village_is_awake() {
+    let (mut kid, village) = begin("night", 24);
+    let w = kid.game.w();
+    // An hour of play, in big steps.
+    for _ in 0..36_000 {
+        w.update(&idle(), 0.1);
+    }
+    let phase = w.debug_day_time();
+    assert!(phase < 0.5, "the sun is still up: {phase}");
+    assert_eq!(w.debug_health(), 20.0);
+    wake(&mut kid, village);
+    for _ in 0..12_000 {
+        w.update(&idle(), 0.1);
+    }
+    assert!(w.debug_day_time() > 0.55 || w.debug_day_time() < 0.4, "now the day goes on: {}", w.debug_day_time());
+    kid.close();
+}
+
+/// A whole night standing still, in the village and at the start place, and nothing happens.
+#[test]
+fn home_and_an_awake_village_are_safe_all_night() {
+    let (mut kid, village) = begin("safe", 24);
+    wake(&mut kid, village);
+    let w = kid.game.w();
+    unsafe { bf_set_difficulty(kid.game.e, 2) };
+    w.debug_force_quest_done();
+    let (hx, _, hz) = kid.game.home();
+    for (x, z) in [(hx, hz), (village.0 + 9, village.1 + 9)] {
+        let y = worldgen_surface_height(x, z, 24);
+        w.debug_set_camera(x as f32 + 0.5, y as f32 + 3.0, z as f32 + 0.5, 0.0, 0.0);
+        w.debug_set_day_time(0.55);
+        // Some are here already, and some come running.
+        for d in [8.0, 30.0, 70.0] {
+            w.debug_spawn_hostile_at(x as f32 + d, y as f32 + 3.0, z as f32);
+        }
+        let (mut hurt, mut inside) = (false, 0);
+        for tick in 0..6_000 {
+            w.update(&idle(), 0.1);
+            hurt |= w.debug_health() < 20.0;
+            if tick > 20 {
+                inside += (0..w.debug_creature_count())
+                    .filter(|&i| w.debug_hostile_at(i).is_some_and(|(x, z)| w.debug_is_safe(x as i32, z as i32)))
+                    .count();
+            }
+        }
+        assert!(!hurt && inside == 0, "hurt: {hurt}, hostile ones inside: {inside}");
+    }
+    kid.close();
+}
+
+#[test]
+fn no_boss_wanders_near_home() {
+    for seed in [3, 24, 77] {
+        let (kid, _) = begin(&format!("boss-{seed}"), seed);
+        let w = kid.game.w();
+        for _ in 0..3_000 {
+            w.update(&idle(), 0.1);
+            assert_eq!(w.debug_boss_count(), 0);
+        }
+        kid.close();
+    }
+}

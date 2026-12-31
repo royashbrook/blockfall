@@ -18,6 +18,9 @@ impl<'c> World<'c> {
         {
             return false;
         }
+        if boss && !self.boss_may_come() {
+            return false;
+        }
         // #232: never spawn a body inside blocks (a hut interior, a wall line) —
         // a big animal placed there can only stand trapped. The maintain tick
         // simply retries somewhere else next round.
@@ -164,10 +167,11 @@ impl<'c> World<'c> {
             }
         }
         // #95 walls keep monsters out: never spawn a hostile inside a walled village's
-        // protected interior.
+        // protected interior. Nor at home or in an awake village (#364).
         if self
             .village_protects(Self::ifloor(cx), Self::ifloor(cz))
             .is_some()
+            || self.is_safe(Self::ifloor(cx), Self::ifloor(cz))
         {
             return false;
         }
@@ -557,6 +561,18 @@ impl<'c> World<'c> {
             // ruin "danger site" hostiles, which are dangerous around the clock.
             self.creatures.retain(|c| !c.hostile || c.from_ruin);
         }
+        // Whatever was there already when a village woke (#364).
+        let safe: Vec<bool> = self.creatures.iter()
+            .map(|c| c.hostile && self.is_safe(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z)))
+            .collect();
+        let mut safe = safe.into_iter();
+        self.creatures.retain(|c| {
+            let gone = safe.next().unwrap_or(false);
+            if gone && c.from_ruin {
+                abandoned_sites.push((c.home_x, c.home_z));
+            }
+            !gone
+        });
         self.reconcile_danger_sites_after_cull(abandoned_sites);
         let mut ambient = 0;
         let mut bosses = 0;
@@ -578,8 +594,10 @@ impl<'c> World<'c> {
         if monsters_active {
             // Hard: twice the cap, checked more than twice as often.
             self.creature_timer = if hard { 1.0 } else { 2.5 };
+            // An awake village is left alone, except that a fortress is worth a siege outside.
             let settlement = if night {
                 self.village_protects(Self::ifloor(self.pos.x), Self::ifloor(self.pos.z))
+                    .filter(|&(ax, az)| self.city_is_fortified(ax, az) || !self.is_safe(ax, az))
             } else {
                 None
             };

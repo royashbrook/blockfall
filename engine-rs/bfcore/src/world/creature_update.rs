@@ -1590,11 +1590,11 @@ impl<'c> World<'c> {
             // line; this is the belt-and-braces guard so it cannot slip through the gate
             // or a worldgen seam into a protected interior.) A creature already
             // somehow inside is free to leave.
+            // Home and awake villages are safe the same way (#364).
+            let protected = |x, z| self.village_protects(x, z).is_some() || self.is_safe(x, z);
             let into_protected = aggressive
-                && self.village_protects(nv.x, nv.z).is_some()
-                && self
-                    .village_protects(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z))
-                    .is_none();
+                && protected(nv.x, nv.z)
+                && !protected(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z));
             let body_blocked = self.creature_body_blocked(next.x, nv.y, next.z, c.scale);
             if !into_water && !into_protected && !body_blocked {
                 c.pos.x = next.x;

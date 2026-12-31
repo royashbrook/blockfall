@@ -1157,6 +1157,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     func spawnBreakParticles(_ pos: bf_ivec3, blockId: Int = 0) { particles.spawn(at: pos, blockId: blockId) }
 
 
+    /// The clock stands: the player is alone, and paused or reads a panel (#364).
+    var worldWaits: Bool { (gameView.map { $0.worldIsPaused || $0.isReading } ?? false) && !othersConnected }
+
     /// Someone else is in this world, as its host or as a guest.
     var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
     private var hadOthers = false
@@ -1270,7 +1273,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // #77 world pause: when you are alone and the pause menu is up, freeze the sim by
         // ticking with dt = 0 (creatures, day/night, physics all hold). In multiplayer
         // (any peer connected) never pause the shared world, so dt stays real.
-        let worldPaused = (gameView?.worldIsPaused ?? false) && !othersConnected
+        let worldPaused = worldWaits
         _ = bf_frame_begin(e, &input, worldPaused ? 0.0 : dt)
         noticeWhoIsHere()
         // #127 advance the cosmetic animation clock only while NOT paused, so grass sway,

@@ -86,6 +86,7 @@ impl<'c> World<'c> {
         self.pave(2.0);
         // Hold the sun fixed when always-day / always-night is active (no-op in auto).
         self.apply_time_pin();
+        self.hold_the_sun();
         self.spread_colour(dtf);
         self.follow_villages();
         self.aim_sparks();

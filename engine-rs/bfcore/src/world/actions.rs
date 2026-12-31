@@ -223,12 +223,16 @@ impl<'c> World<'c> {
 
     pub(super) fn begin_villager_dialogue(&mut self, idx: usize) {
         self.end_villager_dialogue();
+        let me = self.pos;
         if let Some(c) = self
             .creatures
             .get_mut(idx)
             .filter(|c| c.model == 20 && c.npc_id != 7)
         {
             c.dialogue_held = true;
+            // At once: the clock may stand still while the player reads (#364).
+            c.yaw = Self::wrap_signed_f(me.x - c.pos.x).atan2(Self::wrap_signed_f(me.z - c.pos.z));
+            c.ai.heading = c.yaw;
         }
     }
 

@@ -182,6 +182,9 @@ impl<'c> World<'c> {
         if gy == NO_FLOOR {
             return false;
         }
+        if self.is_safe(Self::ifloor(ox), Self::ifloor(oz)) {
+            return false;
+        }
         // #232: a defender jittered into ruin masonry would spawn embedded; the
         // 3s danger tick just tries a fresh jitter next round.
         if self.creature_body_blocked(ox, gy, oz, 1.0) {

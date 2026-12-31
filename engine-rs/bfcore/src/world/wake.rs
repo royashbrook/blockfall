@@ -11,6 +11,8 @@ use super::*;
 pub(super) const TORCH_REACH: i32 = 48;
 /// Nothing hostile comes this close to the middle of an awake village, or to home.
 const SAFE_R: i32 = 56;
+/// And no boss wanders this close.
+const NO_BOSS_R: i32 = 160;
 /// Where a patch ends, and how fast it spreads, in blocks and seconds.
 const PATCH_R: f32 = 11.0;
 const PATCH_SPEED: f32 = 8.0;
@@ -21,6 +23,8 @@ const WAVE_EDGE: f32 = 6.0;
 /// Whoever is farther from a village than this does not see its wave.
 const WAVE_SEEN: i32 = 256;
 const CHEER_SECONDS: f32 = 16.0;
+/// Until the first village is awake the sun stops here, in the afternoon.
+const LATEST_PHASE: f32 = 0.40;
 /// The arc of the quests that only a world that begins grey has.
 pub(super) const WAKE_ARC: &str = "wake";
 
@@ -301,6 +305,29 @@ impl<'c> World<'c> {
         !far(middle.0, p.x) && !far(middle.1, p.z)
     }
 
+    fn near_a_safe_place(&self, p: V3, blocks: i32) -> bool {
+        let home = (Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
+        Self::within(home, p, blocks)
+            || self.villages.iter().any(|(&at, v)| v.lights >= Self::VILLAGE_WARD_LIGHTS && Self::within(at, p, blocks))
+    }
+
+    /// At home and in an awake village nothing hostile appears, and nothing comes in.
+    pub(super) fn is_safe(&self, x: i32, z: i32) -> bool {
+        self.near_a_safe_place(V3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5), SAFE_R)
+    }
+
+    pub(super) fn boss_may_come(&self) -> bool {
+        !self.near_a_safe_place(self.pos, NO_BOSS_R)
+    }
+
+    /// No night before the first village is awake: the sun waits.
+    pub(super) fn hold_the_sun(&mut self) {
+        let waiting = self.first_village.is_some_and(|at| !self.is_awake(at));
+        if waiting && self.time_mode == 0 {
+            self.world_clock = self.world_clock.min(Self::clock_for_phase(LATEST_PHASE));
+        }
+    }
+
     // ---- what to do next -----------------------------------------------------
 
     pub(crate) fn waking_is_the_quest(&self) -> bool {
@@ -511,6 +538,13 @@ impl<'c> World<'c> {
     }
     pub fn debug_torches(&self, village: (i32, i32)) -> Vec<(i32, i32)> {
         self.villages.get(&village).map(|v| v.torches.clone()).unwrap_or_default()
+    }
+    pub fn debug_is_safe(&self, x: i32, z: i32) -> bool {
+        self.is_safe(x, z)
+    }
+    /// Where a creature is, if it is a hostile one.
+    pub fn debug_hostile_at(&self, i: i32) -> Option<(f32, f32)> {
+        self.creatures.get(i as usize).filter(|c| c.hostile).map(|c| (c.pos.x, c.pos.z))
     }
     /// Is a wave of colour on its way?
     pub fn debug_waking(&self) -> bool {

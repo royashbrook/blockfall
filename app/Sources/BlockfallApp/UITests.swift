@@ -37,6 +37,7 @@ final class UITests: NSObject {
             movedWorldOpens(device)
             heldKeys(device)
             onePress(device)
+            readingStopsTheClock(device)
             pauseMenu(device)
             characterEditor(device)
             anotherApp(device)
@@ -496,6 +497,28 @@ final class UITests: NSObject {
         send(.keyDown, esc, again: true, to: app)
         check(app.tradeOverlay != nil, "an Esc held from before must not close the trade panel")
         app.tradeOverlay?.onClose?()
+    }
+
+    /// #364: whoever is alone may take their time to read.
+    private func readingStopsTheClock(_ device: MTLDevice) {
+        begin("reading stops the clock")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let renderer = app.renderer else { check(false, "no game"); return }
+        let panels: [(String, () -> Void, () -> Void)] = [
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }, { self.send(.keyDown, self.E, to: app) }),
+            ("the quest log", { self.send(.keyDown, self.L, to: app) }, { self.send(.keyDown, self.L, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }, { game.setChestPanel(open: false) }),
+            ("a villager", { renderer.onDialogue?(3) }, { app.dialogue.close() }),
+            ("the trade panel", { app.openTrade(npcId: 4) }, { app.tradeOverlay?.onClose?() }),
+        ]
+        for (name, open, close) in panels {
+            check(!renderer.worldWaits, "the clock must run before \(name)")
+            open()
+            check(renderer.worldWaits, "the clock must wait while the player reads \(name)")
+            close()
+        }
+        check(!renderer.worldWaits, "and run again after the last one")
     }
 
     // ---- the pause menu ----------------------------------------------------
@@ -1055,6 +1078,14 @@ extension UITests {
         friend.join(together.port)
         check(play(app, friend) { words() == "1 friend is in your world." }, "it must say that somebody came, it says \(words())")
         check(app.gameView?.worldIsPaused == true, "control: the card is open")
+        // #364: with others in the world nothing waits for a reader.
+        for key in [E, L] {
+            app.gameView?.setPaused(false)
+            send(.keyDown, key, to: app)
+            check(app.gameView?.isReading == true && app.renderer?.worldWaits == false, "the clock must run on for the friend")
+            send(.keyDown, key, to: app)
+        }
+        app.gameView?.setPaused(true)
         send(.keyDown, 4, to: app)
         friend.stop()
         check(play(app, friend) { words().hasPrefix("Waiting for a friend") }, "and that they left, it says \(words())")

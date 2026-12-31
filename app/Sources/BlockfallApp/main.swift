@@ -369,6 +369,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // #82 villager dialogue: load the trees and open the overlay when the engine reports
         // a right-click on a villager. Release the pointer so the player can click choices.
         dialogue.load()
+        mtkView.readsElsewhere = { [weak self] in
+            guard let self else { return false }
+            return self.dialogue.isOpen || self.tradeOverlay != nil || self.guide?.isOpen == true
+        }
         dialogue.onEnd = { [weak self] in self?.gameView?.requestDialogueEnd() }
         dialogue.onClose = { [weak self] in self?.gameView?.grabMouse() }
         // #203: villagers with an offer sheet grow a Trade button in dialogue.
