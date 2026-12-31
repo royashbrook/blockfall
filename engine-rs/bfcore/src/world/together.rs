@@ -262,7 +262,7 @@ impl<'c> World<'c> {
     pub(crate) fn enter_again(&mut self) {
         let (pos, yaw, pitch) = (self.pos, self.yaw, self.pitch);
         let owed = std::mem::take(&mut self.owed);
-        self.init_world(self.seed);
+        self.make_world(self.seed, self.first_village.is_some());
         self.guest = true;
         self.owed = owed;
         (self.pos, self.yaw, self.pitch) = (pos, yaw, pitch);

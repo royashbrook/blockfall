@@ -20,6 +20,8 @@ impl<'c> World<'c> {
     pub(super) fn region_sat(&self, cc: ChunkCoord) -> f32 {
         match self.region_sat.get(&Self::region_key(cc)) {
             Some(&v) => v,
+            // In a world that begins with waking a village grey is really grey (#364).
+            None if self.first_village.is_some() => 0.04,
             None => DIM_SAT,
         }
     }

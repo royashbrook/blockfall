@@ -46,7 +46,8 @@ enum PktType {
     /// the last deed they have an answer to.
     Hello = 1,
     /// Host: u64 seed, u8 mode, u32 how many chunks are coming, u64 a random number for
-    /// this visit, u32 the last deed of theirs that the host has done.
+    /// this visit, u32 the last deed of theirs that the host has done, u8 1 if the world
+    /// began at a grey village.
     Welcome = 2,
     /// Host: a block is another one now. 3x i32 position, u16 block.
     BlockEdit = 3,
@@ -582,6 +583,7 @@ impl NetSession {
         w.put_u32(guest.to_send.len() as u32);
         w.put_u64(self.visit);
         w.put_u32(done);
+        w.put_u8(u8::from(world.began_grey()));
         self.guests.insert(peer, guest);
         self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
         self.send_to(peer, NetChannel::ReliableOrdered, &Self::places(world));
@@ -600,6 +602,7 @@ impl NetSession {
             return None; // we are in, and did not ask
         }
         let (seed, mode, coming, visit, done) = (r.get_u64()?, r.get_u8()?, r.get_u32()?, r.get_u64()?, r.get_u32()?);
+        let began_grey = r.get_u8()? != 0;
         let back = self.lost.take().is_some();
         if back && seed != world.world_seed() {
             self.say_goodbye();
@@ -616,7 +619,7 @@ impl NetSession {
             self.unsure = self.unsure.max(self.sent.checked_sub(1).map_or(0, |last| self.deeds[last].0));
         }
         if !back {
-            self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
+            self.joined = world.join_world(seed, Self::game_mode_from_u8(mode), began_grey);
             // Built a moment ago, but at home.
             self.news.borrow_mut().clear();
         }
@@ -1147,6 +1150,7 @@ mod tests {
         p.put_u32(0);
         p.put_u64(5);
         p.put_u32(0);
+        p.put_u8(0);
         p.buf
     }
 

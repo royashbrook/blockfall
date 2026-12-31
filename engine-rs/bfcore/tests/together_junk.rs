@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 fn header(channel: u8, flags: u8, seq: u32, ack: u32, bits: u128, from: u32, to: u32, len: u16) -> Vec<u8> {
     let mut d = b"BFNW".to_vec();
-    d.extend_from_slice(&2u16.to_le_bytes());
+    d.extend_from_slice(&bfcore::net::NET_VERSION.to_le_bytes());
     d.extend_from_slice(&[channel, flags]);
     for v in [seq, ack] { d.extend_from_slice(&v.to_le_bytes()); }
     d.extend_from_slice(&bits.to_le_bytes());
@@ -67,7 +67,7 @@ fn some_message(d: &mut Dice, near: (i32, i32, i32)) -> Vec<u8> {
     let stack = |d: &mut Dice, m: &mut Vec<u8>| for _ in 0..3 { let v = match d.below(4) { 0 => 65535u16, 1 => 0, 2 => d.next() as u16, _ => d.below(120) as u16 }; m.extend_from_slice(&v.to_le_bytes()); };
     match kind {
         1 => { m.extend_from_slice(&d.next().to_le_bytes()); m.extend_from_slice(&d.next().to_le_bytes()); for _ in 0..2 { m.extend_from_slice(&float(d).to_le_bytes()); } }
-        2 => { m.extend_from_slice(&d.below(3).to_le_bytes()); m.push(d.next() as u8); m.extend_from_slice(&(d.next() as u32).to_le_bytes()); m.extend_from_slice(&d.below(2).to_le_bytes()); }
+        2 => { m.extend_from_slice(&d.below(3).to_le_bytes()); m.push(d.next() as u8); m.extend_from_slice(&(d.next() as u32).to_le_bytes()); m.extend_from_slice(&d.below(2).to_le_bytes()); m.extend_from_slice(&[0; 4]); m.push(d.below(2) as u8); }
         3 => { place(d, &mut m); let b = match d.below(4) { 0 => d.next() as u16, 1 => world::CHEST, _ => d.below(80) as u16 }; m.extend_from_slice(&b.to_le_bytes()); }
         6 => { m.extend_from_slice(&(d.below(40) as u16).to_le_bytes()); for _ in 0..4 { m.extend_from_slice(&float(d).to_le_bytes()); } for _ in 0..12 { m.push(d.next() as u8); } m.extend_from_slice(&float(d).to_le_bytes()); m.push(d.next() as u8); m.push(d.next() as u8); }
         7 => {
@@ -177,7 +177,7 @@ fn a_guest_survives_any_host() {
             let Some(to) = to else { continue };
             if n == 3 || (guest.status().state == bf_net_state::BF_NET_LOST && d.one_in(20)) {
                 seq += 1;
-                let _ = s.send_to(&with_end(packet(0, 0, seq, 9, &msg(2, &[&4242u64.to_le_bytes(), &[1], &7u32.to_le_bytes(), &(1 + d.below(2)).to_le_bytes(), &0u32.to_le_bytes()])), end), to);
+                let _ = s.send_to(&with_end(packet(0, 0, seq, 9, &msg(2, &[&4242u64.to_le_bytes(), &[1], &7u32.to_le_bytes(), &(1 + d.below(2)).to_le_bytes(), &0u32.to_le_bytes(), &[d.below(2) as u8]])), end), to);
                 std::thread::sleep(Duration::from_millis(5));
                 guest.frame();
                 near = guest.home();

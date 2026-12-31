@@ -330,7 +330,7 @@ pub unsafe extern "C" fn bf_world_new(e: bf_engine, seed: u64) -> bf_result {
     teardown_net(e); // whoever is here was in the other world
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
-    e.world.init_world(s);
+    e.world.new_world(s);
     world_is_ready(e);
     bf_result::BF_OK
 }
@@ -457,7 +457,7 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
             } else {
                 1337
             };
-            e.world.init_world(seed);
+            e.world.new_world(seed);
         }
         Err(err) => {
             set_err(&err.to_string());

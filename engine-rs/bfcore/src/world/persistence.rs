@@ -152,6 +152,12 @@ impl<'c> World<'c> {
             // old saves still load and new saves resume at the exact world time.
             buf.extend_from_slice(b"BFTM");
             buf.extend_from_slice(&self.world_clock.to_le_bytes());
+            // #364: this world began grey, in this village.
+            if let Some((x, z)) = self.first_village {
+                buf.extend_from_slice(b"BFGV");
+                buf.extend_from_slice(&x.to_le_bytes());
+                buf.extend_from_slice(&z.to_le_bytes());
+            }
             files.push(("world.meta".into(), buf));
         }
         {
@@ -292,6 +298,9 @@ impl<'c> World<'c> {
         if r.trailer(b"BFTM") {
             if let Some(clock) = r.f64().filter(|clock| clock.is_finite() && *clock >= 0.0) {
                 self.world_clock = clock;
+            }
+            if r.trailer(b"BFGV") {
+                self.first_village = r.i32().zip(r.i32());
             }
         }
         if !r.whole() {
@@ -445,7 +454,8 @@ impl<'c> World<'c> {
             }
         }
         self.spawn = saved_spawn.unwrap_or_else(|| {
-            let (x, z) = Self::home_column(self.seed);
+            let start = self.first_village.and_then(|_| worldgen::worldgen_start_place(self.seed));
+            let (x, z) = start.map_or_else(|| Self::home_column(self.seed), |s| s.at);
             V3::new(
                 x as f32 + 0.5,
                 worldgen::worldgen_surface_height(x, z, self.seed) as f32 + 3.2,
@@ -459,7 +469,9 @@ impl<'c> World<'c> {
         // with coords already in [0, WORLD_PERIOD) are untouched).
         self.pos.x = Self::wrap_pos_f(self.pos.x);
         self.pos.z = Self::wrap_pos_f(self.pos.z);
-        self.restore_homeland(Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
+        if self.first_village.is_none() {
+            self.restore_homeland(Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
+        }
         if self.health <= 0.0 {
             self.health = 20.0;
         }

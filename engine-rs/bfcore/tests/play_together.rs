@@ -352,7 +352,7 @@ fn a_player_whose_world_cannot_be_saved_does_not_leave_it() {
     let (x, y, z) = home(&w);
     w.debug_edit(x + 2, y, z + 2, world::BRICK);
     w.set_save_dir(file.join("world").to_str().unwrap());
-    let joined = w.join_world(SEED, bf_game_mode::BF_MODE_CREATIVE);
+    let joined = w.join_world(SEED, bf_game_mode::BF_MODE_CREATIVE, false);
     let _ = std::fs::remove_file(&file);
     assert!(!joined);
     assert_eq!((w.world_seed(), w.debug_block_at(x + 2, y, z + 2)), (777, world::BRICK));
@@ -438,7 +438,7 @@ fn nothing_is_written_to_a_guests_folder_while_they_visit() {
                     let mut welcome = 2u16.to_le_bytes().to_vec();
                     welcome.extend_from_slice(&SEED.to_le_bytes());
                     welcome.push(1);
-                    welcome.extend_from_slice(&[0; 16]); // no chunks, and visit 0
+                    welcome.extend_from_slice(&[0; 17]); // no chunks, visit 0, and in colour
                     host.send(NetChannel::ReliableOrdered, &welcome);
                 }
             }
@@ -497,7 +497,7 @@ fn only_the_host_that_was_asked_can_let_a_guest_in() {
         let mut d = 2u16.to_le_bytes().to_vec();
         d.extend_from_slice(&seed.to_le_bytes());
         d.push(1);
-        d.extend_from_slice(&[0; 16]);
+        d.extend_from_slice(&[0; 17]);
         d
     };
     unsafe {
@@ -951,7 +951,7 @@ fn a_stranger_cannot_restart_the_guests_world() {
     let mut welcome = 2u16.to_le_bytes().to_vec();
     welcome.extend_from_slice(&999u64.to_le_bytes());
     welcome.push(1);
-    welcome.extend_from_slice(&[0; 16]);
+    welcome.extend_from_slice(&[0; 17]);
     p.gs.on_payload(2, NetChannel::ReliableOrdered, &welcome, &mut p.guest);
     assert_eq!(p.guest.world_seed(), SEED, "a packet from peer 2 (not the host) replaced the world");
 }

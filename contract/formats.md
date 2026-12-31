@@ -39,6 +39,10 @@ total play-time, and the **per-region restoration progress** table
 The current legacy-compatible writer appends the clock as an optional tagged
 trailer: `BFTM` followed by a little-endian `f64 world_clock`. Readers accept
 older files with no trailer and use the fresh-world phase-zero fallback.
+A world that began grey (#364) has one more: `BFGV`, then `int32 x, z` of the village it began
+in. Without it a world is from before that: it began beside a city, and the land around home
+has its colour. An older game ignores this part. It then shows the land around home in colour,
+and once it has saved the world stays that way.
 
 `player.dat` (magic `BFPL`): position, look, **inventory (all 36 slots)**,
 selected hotbar slot, **game mode**, **health/hunger**, and **active +

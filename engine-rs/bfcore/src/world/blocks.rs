@@ -115,7 +115,10 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn collide_solid(&self, x: i32, y: i32, z: i32) -> bool {
-        let b = self.block_at(IVec3 { x, y, z });
+        Self::in_the_way(self.block_at(IVec3 { x, y, z }))
+    }
+
+    pub(super) fn in_the_way(b: BlockId) -> bool {
         b != AIR && b != WATER && b != 50 && !Self::is_plant(b) && !Self::is_snow_overlay(b)
     }
 

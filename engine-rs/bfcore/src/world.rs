@@ -62,6 +62,7 @@ mod streaming;
 mod time;
 mod together;
 mod villages;
+mod wake;
 
 pub(crate) use self::coords::WRAP_CHUNKS;
 
@@ -636,6 +637,9 @@ pub struct World<'c> {
     // block stayed visible indefinitely. Urgent chunks remesh first, outside the caps.
     urgent_dirty: HashSet<ChunkCoord>,
     region_sat: HashMap<RegionKey, f32>,
+    // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
+    // grey. None: a world from before that, or one that began beside a city, in colour.
+    first_village: Option<(i32, i32)>,
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,

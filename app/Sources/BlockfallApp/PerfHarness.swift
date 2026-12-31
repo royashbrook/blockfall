@@ -2466,10 +2466,11 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     alloc.alloc = allocTrampoline; alloc.free_ = freeTrampoline
     _ = bf_set_gpu_allocator(e, &alloc)
     // The region has to hold open ground with shadows on it, and that moves when world
-    // generation changes: 2026 turned into water (#183) and later 99 did too. Seed 7 has
-    // about 800 ground points with 400 of them in shadow. Too few is a failure below, so
+    // generation changes: 2026 turned into water (#183) and later 99 did too, and since #364
+    // a world begins in a village, where 7 ends up behind a house. Seed 15 has about 570
+    // ground points with 90 of them in shadow. Too few is a failure below, so
     // the next such change asks for a new seed instead of switching the check off.
-    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 7
+    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 15
     _ = bf_world_new(e, seed)
 
     let W = 640, H = 480
