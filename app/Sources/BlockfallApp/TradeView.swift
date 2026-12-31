@@ -39,7 +39,7 @@ final class TradeView: NSView {
     // hit testing routes clicks to the buttons, and the full-screen dim view
     // still blocks the game beneath.
     override func keyDown(with e: NSEvent) {
-        if e.keyCode == 53 { onClose?() }   // Esc
+        if e.keyCode == 53, e.isOnePress { onClose?() }   // Esc
     }
 
     private func reload() {

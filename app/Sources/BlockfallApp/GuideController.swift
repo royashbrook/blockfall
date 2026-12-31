@@ -119,7 +119,12 @@ final class GuideController: NSObject {
         }
     }
 
+    /// The G that opened the panel is still down: its repeats must not type "ggg" into it.
+    private var openedByHeldG = false
+
     private func handle(_ event: NSEvent) -> NSEvent? {
+        if event.isARepeat, event.keyCode == 5, openedByHeldG { return nil }
+        openedByHeldG = false
         // Don't steal keys while the user is typing into a text field anywhere
         // (including our own input field) — let normal text editing happen.
         if isEditingText() {
@@ -132,8 +137,9 @@ final class GuideController: NSObject {
         }
 
         switch event.keyCode {
-        case 5: // 'G' — toggle the Guide panel
+        case 5 where event.isOnePress: // 'G' — toggle the Guide panel
             togglePanel()
+            openedByHeldG = true
             return nil // swallow so the game doesn't also see this 'G'
         case 53: // Esc — close the panel if it's open (otherwise pass through)
             if panel?.isVisible == true {
@@ -393,7 +399,7 @@ final class GuideController: NSObject {
             return "Crafting is easy! Gather wood, make a crafting table, and combine items on it. Try crafting sticks and planks into a pickaxe or axe first. 🛠️"
         }
         if has("night", "dark", "sleep", "shelter") {
-            return "When night comes, monsters appear! Quickly build a little shelter out of blocks, close it up, and stay safe until morning. ☀️ You can also dig into a hill to hide!"
+            return "When night comes, monsters appear! Right-click a bed to sleep until morning, or close up a shelter and wait safely for daylight. ☀️"
         }
         if has("monster", "scary", "zombie", "enemy", "fight") {
             return "Monsters only come out at night. The safest plan is to build a shelter before dark so they can't reach you. Stay cozy until the sun comes up! 🌙"

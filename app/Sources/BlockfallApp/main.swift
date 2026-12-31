@@ -11,11 +11,6 @@ import QuartzCore
 import CBlockcore
 import Sparkle
 
-// Keep C strings alive for the engine's lifetime (process-scoped).
-func persistentCString(_ s: String) -> UnsafePointer<CChar> {
-    return UnsafePointer(strdup(s))!
-}
-
 // #261: choose the pause layout from only the available width and the shared
 // text scale. Keeping this pure makes the responsive breakpoints cheap to guard
 // in the existing headless self-test.
@@ -87,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var godRaySlider: NSSlider?
     private weak var celOutlineSlider: NSSlider?
     private weak var bloomSlider: NSSlider?   // #205 greyed when Bloom is toggled off
+    private var difficultyButtons: [NSButton] = []
     private var uncappedDrawTimer: DispatchSourceTimer?
     private var pauseRebuildPending = false
     private lazy var updaterController = SPUStandardUpdaterController(
@@ -209,6 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowResizedWhilePaused(_:)),
             name: NSWindow.didResizeNotification, object: window)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(macWillSleep(_:)),
+            name: NSWorkspace.willSleepNotification, object: nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         // --playtest: boot straight into a fresh world (skips the menu) so the
@@ -222,7 +221,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func startGame(saveDir: String, fresh: Bool = false, seed: UInt64 = 0) {
+    /// Say something and wait for OK. The headless checks listen in (--uitest).
+    var tell: (_ title: String, _ text: String) -> Void = { title, text in
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    func startGame(saveDir: String, fresh: Bool = false, seed: UInt64 = 0) {
         // Guard against a second start before the first finishes wiring up (e.g. a
         // fast double-click on "Start Adventure!") — that would spin up a second
         // engine and leak the first renderer mid-frame.
@@ -235,6 +243,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let r = Renderer(view: mtkView, device: device, saveDir: saveDir, audio: audio,
                          fresh: fresh, seed: seed)
+        if let why = r.loadFailure {
+            // The menu is still on screen: say it there and stay out of the world.
+            r.shutdown()
+            stopUncappedDrawPump()
+            tell(Renderer.loadFailureTitle, why)
+            return
+        }
+        if let lost = r.lostNote { tell(Renderer.lostTitle, lost) }
         mtkView.delegate = r
         mtkView.onHost = { [weak r] in r?.startHost() }
         mtkView.onJoin = { [weak r] in r?.joinLAN() }
@@ -353,6 +369,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.gameView?.requestDialogueEnd()
             }
         }
+        // The last other player has gone while this one is in another app.
+        r.onAloneAgain = { [weak self] in
+            guard let self, !self.appIsActive() else { return }
+            self.pauseWhileAway()
+        }
         // #239: walking ~5 blocks away ends the chat naturally.
         r.onPlayerPos = { [weak self] x, z in self?.dialogue.playerMoved(x: x, z: z) }
         gameView = mtkView
@@ -361,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // #135 fade out and remove the loading overlay, then hand the player control
     // (grab the mouse for camera look). Idempotent — safe if called after teardown.
-    private func hideLoadingOverlay() {
+    func hideLoadingOverlay() {
         guard let ov = loadingOverlay else { return }
         loadingOverlay = nil
         renderer?.onLoadProgress = nil
@@ -386,6 +407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.pauseOverlay == nil, let gv = self.gameView {
                 self.window.makeFirstResponder(gv)
             }
+            // It finished loading while the player was in another app.
+            if !self.appIsActive() { self.pauseWhileAway() }
         })
     }
 
@@ -399,7 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildPauseOverlayDeferred()
     }
 
-    private func rebuildPauseOverlayDeferred() {
+    func rebuildPauseOverlayDeferred() {
         guard pauseOverlay != nil, !pauseRebuildPending else { return }
         pauseRebuildPending = true
         DispatchQueue.main.async { [weak self] in
@@ -413,6 +436,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pauseGame() {
+        // The character editor sits on the pause menu: leaving it leaves the menu up.
+        if charEditorOverlay != nil { closeCharacterEditor(); return }
         // ESC toggles: if the pause overlay is already up, ESC resumes (keep playing)
         // instead of being a no-op. Lets the player open the pause menu, click a graphics
         // checkbox, and ESC straight back to the game without reaching for the mouse.
@@ -432,6 +457,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ov.autoresizingMask = [.width, .height]
         ov.wantsLayer = true
         ov.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        // The menu is dark whatever the Mac is set to, so its sliders and boxes must be too.
+        ov.appearance = NSAppearance(named: .darkAqua)
         let policy = pauseLayoutPolicy(width: container.bounds.width, scale: menuScale)
 
         let title = NSTextField(labelWithString: "Paused")
@@ -467,7 +494,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let showHUD = NSButton(checkboxWithTitle: "Show HUD",
                                target: self, action: #selector(hudVisibleChanged(_:)))
         showHUD.state = (hud?.hudVisible ?? AppDelegate.loadHUDVisible()) ? .on : .off
-        showHUD.contentTintColor = .white
         showHUD.attributedTitle = NSAttributedString(string: "Show HUD", attributes: [
             .font: NSFont.boldSystemFont(ofSize: mfs(16)), .foregroundColor: NSColor.white,
         ])
@@ -488,10 +514,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                           enabled: renderer?.gfxGodRays ?? false)
         godRaySlider = grSlider
 
-        let celCb = gfxCheckbox("Cel Shading", tag: 5, on: renderer?.gfxCelShade ?? true)
+        let celCb = gfxCheckbox("Cel Shading", tag: 5, on: renderer?.gfxCelShade ?? false)
         let celSlider = gfxIntensitySlider(value: Double(renderer?.gfxCelOutlineStr ?? 1.0),
                                            sel: #selector(celOutlineStrChanged(_:)),
-                                           enabled: renderer?.gfxCelShade ?? true)
+                                           enabled: renderer?.gfxCelShade ?? false)
         celOutlineSlider = celSlider
 
         // #205: Bloom now has a checkbox like the other effects (was label-only).
@@ -541,12 +567,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // monsters, Hard = lots more of them. Per-world, live + persisted.
         let diffLabel = NSTextField(labelWithString: "Difficulty")
         diffLabel.font = .systemFont(ofSize: mfs(14)); diffLabel.textColor = .white
-        let diffSeg = NSSegmentedControl(labels: ["Easy", "Normal", "Hard"],
-                                         trackingMode: .selectOne,
-                                         target: self, action: #selector(difficultyChanged(_:)))
-        diffSeg.selectedSegment = Int(renderer?.difficulty ?? 1)
-        let diffRow = NSStackView(views: [diffLabel, diffSeg])
-        diffRow.orientation = .horizontal; diffRow.spacing = 10; diffRow.alignment = .centerY
+        difficultyButtons = ["Easy", "Normal", "Hard"].enumerated().map { level, name in
+            let b = NSButton(title: name, target: self, action: #selector(difficultyChanged(_:)))
+            b.tag = level
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 8
+            b.layer?.borderWidth = 2
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.heightAnchor.constraint(equalToConstant: mfs(30)).isActive = true
+            b.widthAnchor.constraint(equalToConstant: mfs(88)).isActive = true
+            return b
+        }
+        styleDifficultyButtons()
+        // Side by side they are too wide for big text, so then they go under each other.
+        let bigText = menuScale > 1.2
+        let diffRow = NSStackView(views: [diffLabel] + difficultyButtons)
+        diffRow.orientation = bigText ? .vertical : .horizontal
+        diffRow.spacing = 10; diffRow.alignment = bigText ? .leading : .centerY
 
         // ---- Audio toggles (#3: music + ambience on/off, live + persisted) ----
         let auTitle = NSTextField(labelWithString: "Audio")
@@ -630,9 +668,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Preferred widths yield to hard edge bounds on compact windows.
         let scrollW = scroll.widthAnchor.constraint(equalToConstant: policy.twoOptionColumns ? 900 : 520)
-        scrollW.priority = .defaultHigh; scrollW.isActive = true
+        // Below the window's own size (500): above it, an open menu keeps the window wide.
+        scrollW.priority = .init(490); scrollW.isActive = true
         let actionW = actionBar.widthAnchor.constraint(equalToConstant: policy.stackedActions ? 460 : 820)
-        actionW.priority = .defaultHigh; actionW.isActive = true
+        actionW.priority = .init(490); actionW.isActive = true
+        let optionsW = optionsStack.trailingAnchor.constraint(lessThanOrEqualTo: doc.trailingAnchor, constant: -16)
+        optionsW.priority = .init(490)
         let panelH = max(1, min(container.bounds.height - 32, 760))
         NSLayoutConstraint.activate([
             panel.centerXAnchor.constraint(equalTo: ov.centerXAnchor),
@@ -661,9 +702,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             optionsStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 6),
             optionsStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -6),
             optionsStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
-            optionsStack.trailingAnchor.constraint(lessThanOrEqualTo: doc.trailingAnchor, constant: -16),
+            optionsW,
         ])
-        container.addSubview(ov)
+        // Built again after a resize, which must not cover an open character editor.
+        if let editor = charEditorOverlay {
+            container.addSubview(ov, positioned: .below, relativeTo: editor)
+        } else {
+            container.addSubview(ov)
+        }
         pauseOverlay = ov
         ov.layoutSubtreeIfNeeded()
     }
@@ -681,6 +727,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
         b.translatesAutoresizingMaskIntoConstraints = false
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        b.setContentCompressionResistancePriority(.init(490), for: .horizontal)   // see scrollW
         return b
     }
     // ---- world map (#182) ----
@@ -724,7 +771,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // #203: trade panel over the game, pointer released like dialogue/chest.
-    private func openTrade(npcId: Int32) {
+    func openTrade(npcId: Int32) {
         guard tradeOverlay == nil, let container = gameContainer else { return }
         gameView?.releaseMouse()
         let tv = TradeView(frame: container.bounds, npcId: npcId, renderer: renderer)
@@ -759,8 +806,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let gv = gameView { window.makeFirstResponder(gv) }
     }
 
-    // #71 character editor: a focused overlay with a live portrait preview and a row of
-    // +/- pickers for each trait. Changes save and apply to the player immediately.
+    // #71 character editor: a focused overlay with a live portrait preview beside a list of
+    // +/- pickers, one for each trait. The list scrolls when the window is small; the title
+    // and the buttons under it always stay in view. Changes save and apply to the player immediately.
     @objc private func openCharacterEditor() {
         guard let parent = window.contentView else { return }
         editorAppearance = CharacterAppearance.load()
@@ -769,6 +817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ov.autoresizingMask = [.width, .height]
         ov.wantsLayer = true
         ov.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: 0.82).cgColor
+        ov.appearance = NSAppearance(named: .darkAqua)
 
         let title = NSTextField(labelWithString: "Customize Character")
         title.font = .boldSystemFont(ofSize: 24); title.textColor = .white
@@ -777,13 +826,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preview.character = editorAppearance
         preview.wantsLayer = true; preview.layer?.cornerRadius = 12
         preview.translatesAutoresizingMaskIntoConstraints = false
-        preview.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        preview.heightAnchor.constraint(equalToConstant: 180).isActive = true
         charPreview = preview
 
         charRowLabels = []
-        var rows: [NSView] = [title, preview]
-        for (i, name) in charTraitNames.enumerated() { rows.append(charTraitRow(i, name)) }
+        let rows = NSStackView(views: charTraitNames.enumerated().map { charTraitRow($0, $1) })
+        rows.orientation = .vertical; rows.spacing = 12; rows.alignment = .centerX
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let doc = PauseDocumentView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(rows)
+        scroll.documentView = doc
         // Randomize previews a look; Save commits it; Cancel backs out without changing
         // your real appearance.
         let actions = NSStackView(views: [
@@ -792,15 +849,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             charActionButton("Cancel",    #selector(closeCharacterEditor)),
         ])
         actions.orientation = .horizontal; actions.spacing = 10; actions.alignment = .centerY
-        rows.append(actions)
 
-        let stack = NSStackView(views: rows)
-        stack.orientation = .vertical; stack.spacing = 12; stack.alignment = .centerX
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        ov.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: ov.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: ov.centerYAnchor),
+        let card = NSView()
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.95).cgColor
+        card.layer?.cornerRadius = 18
+        ov.addSubview(card)
+        for v in [title, preview, scroll, actions] { card.addSubview(v) }
+        for v in [card, title, actions] { v.translatesAutoresizingMaskIntoConstraints = false }
+        // Wanted sizes, below the window's own size (500) so they never hold it open.
+        let wanted = [
+            card.widthAnchor.constraint(equalToConstant: 640),
+            scroll.heightAnchor.constraint(equalTo: rows.heightAnchor),
+            preview.widthAnchor.constraint(equalToConstant: 200),
+        ]
+        for c in wanted { c.priority = .init(490) }
+        NSLayoutConstraint.activate(wanted + [
+            card.centerXAnchor.constraint(equalTo: ov.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: ov.centerYAnchor),
+            card.widthAnchor.constraint(lessThanOrEqualTo: ov.widthAnchor, constant: -16),
+            card.heightAnchor.constraint(lessThanOrEqualTo: ov.heightAnchor, constant: -16),
+
+            title.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            title.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            preview.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            preview.heightAnchor.constraint(equalTo: preview.widthAnchor),
+            preview.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            scroll.leadingAnchor.constraint(equalTo: preview.trailingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            scroll.widthAnchor.constraint(greaterThanOrEqualTo: rows.widthAnchor, constant: 16),
+            scroll.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            actions.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 12),
+            actions.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            actions.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            rows.topAnchor.constraint(equalTo: doc.topAnchor),
+            rows.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            rows.centerXAnchor.constraint(equalTo: doc.centerXAnchor),
         ])
         parent.addSubview(ov)
         charEditorOverlay = ov
@@ -919,8 +1005,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(v, forKey: "gfxRenderDist")
         renderer?.setRenderDistance(v)
     }
-    @objc private func difficultyChanged(_ s: NSSegmentedControl) {   // #238
-        renderer?.setDifficulty(Int32(max(0, s.selectedSegment)))
+    @objc private func difficultyChanged(_ b: NSButton) {   // #238
+        renderer?.setDifficulty(Int32(b.tag))
+        styleDifficultyButtons()
+    }
+    /// Drawn by hand: the system's own control was dark on dark. The chosen one is dark on
+    /// gold with a tick, the others white on dark.
+    private func styleDifficultyButtons() {
+        let chosen = Int(renderer?.difficulty ?? 1)
+        for (b, name) in zip(difficultyButtons, ["Easy", "Normal", "Hard"]) {
+            let on = b.tag == chosen
+            let gold = NSColor(calibratedRed: 0.98, green: 0.84, blue: 0.30, alpha: 1)
+            b.layer?.backgroundColor = (on ? gold : NSColor(calibratedWhite: 0.16, alpha: 1)).cgColor
+            b.layer?.borderColor = (on ? gold : NSColor(calibratedWhite: 0.6, alpha: 1)).cgColor
+            b.attributedTitle = NSAttributedString(string: on ? "✓ " + name : name, attributes: [
+                .font: NSFont.boldSystemFont(ofSize: mfs(14)),
+                .foregroundColor: on ? NSColor(calibratedWhite: 0.08, alpha: 1) : NSColor.white,
+            ])
+        }
     }
     @objc private func musicVolChanged(_ s: NSSlider) {
         UserDefaults.standard.set(s.doubleValue, forKey: "audMusicVol"); audio.setMusicVolume(Float(s.doubleValue))
@@ -934,7 +1036,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(audioToggleChanged(_:)))
         b.tag = tag
         b.state = on ? .on : .off
-        b.contentTintColor = .white
         b.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: mfs(14)), .foregroundColor: NSColor.white,
         ])
@@ -954,7 +1055,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(gfxToggleChanged(_:)))
         b.tag = tag
         b.state = on ? .on : .off
-        b.contentTintColor = .white
         b.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: mfs(14)), .foregroundColor: NSColor.white,
         ])
@@ -1012,9 +1112,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(s.doubleValue, forKey: "gfxBloomStr")
         renderer?.gfxBloomStr = Float(s.doubleValue)
     }
-    @objc private func quitToMenu() {
+    /// The save on the way out. When it fails the player can try again or leave anyway.
+    private func saveBeforeLeaving() {
+        guard let r = renderer else { return }
+        while !r.saveWorld() {
+            gameView?.setPaused(true)
+            guard askToSaveAgain(r.saveFailureNote) else { return }
+        }
+    }
+    var askToSaveAgain: (_ why: String) -> Bool = { why in
+        let alert = NSAlert()
+        alert.messageText = Renderer.saveFailureTitle
+        alert.informativeText = why
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Leave Anyway")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @objc func quitToMenu() {
+        saveBeforeLeaving()
         stopUncappedDrawPump()
         pauseOverlay?.removeFromSuperview(); pauseOverlay = nil
+        charEditorOverlay?.removeFromSuperview(); charEditorOverlay = nil
         mapOverlay?.removeFromSuperview(); mapOverlay = nil   // #182
         tradeOverlay?.removeFromSuperview(); tradeOverlay = nil   // #203
         minimapOverlay?.stop(); minimapOverlay?.removeFromSuperview(); minimapOverlay = nil  // #187
@@ -1027,15 +1147,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = menu.rootView
     }
 
+    /// Nothing may happen to a player who is looking at another app. A game with others in
+    /// it goes on, for them. The menu is there on return, the same as after Esc.
+    private func pauseWhileAway() {
+        guard renderer != nil, loadingOverlay == nil, !withOthers(), gameView?.worldIsPaused == false else { return }
+        buildPauseOverlay()
+        // A chat or a trade would be left open under the menu.
+        dialogue.close()
+        tradeOverlay?.onClose?()
+    }
+    var appIsActive: () -> Bool = { NSApp.isActive }
+    lazy var withOthers: () -> Bool = { [weak self] in self?.renderer?.othersConnected ?? false }
+
     // Losing focus (Cmd-Tab/Cmd-H) means keyUp/mouseUp won't arrive — clear held
     // input and release the mouse so the player doesn't return to a stuck-walking
     // character or a hidden cursor.
+    // It is also a good moment to save. (While playing, the engine saves every minute.)
     func applicationWillResignActive(_: Notification) {
+        renderer?.saveWorld()
+        pauseWhileAway()
         gameView?.clearInput()
         if gameView?.isCaptured == true { gameView?.releaseMouse() }
     }
 
+    // Closing the lid with the game in front does not resign it first. The battery may
+    // run out before the Mac wakes, so this save is finished before it sleeps.
+    @objc private func macWillSleep(_: Notification) { renderer?.saveWorld() }
+
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        saveBeforeLeaving()
+        return .terminateNow
+    }
 
     func applicationWillTerminate(_: Notification) {
         stopUncappedDrawPump()
@@ -1203,9 +1347,23 @@ if CommandLine.arguments.contains("--selftest") {
         print("SELFTEST FAIL: pause layout policy")
         exit(1)
     }
+    // #360 north is -z and east is +x, so a player looking along +x faces east.
+    for (x, z, name) in [(0, -1, "N"), (1, -1, "NE"), (1, 0, "E"), (1, 1, "SE"),
+                         (0, 1, "S"), (-1, 1, "SW"), (-1, 0, "W"), (-1, -1, "NW")] as [(Float, Float, String)] {
+        guard compassName(atan2(x, z)) == name else {
+            print("SELFTEST FAIL: looking to (\(x), \(z)) must read \(name), not \(compassName(atan2(x, z)))")
+            exit(1)
+        }
+    }
     let ok = runHeadlessSelfTest()
     exit(ok ? 0 : 1)
 }
+// #360: menus, panels and keys, with pictures when a folder follows. See UITests.swift.
+if let idx = CommandLine.arguments.firstIndex(of: "--uitest") {
+    let folder = idx + 1 < CommandLine.arguments.count ? CommandLine.arguments[idx + 1] : nil
+    exit(UITests(shots: folder).run() ? 0 : 1)
+}
+if CommandLine.arguments.contains("--audiotest") { exit(AudioTests().run() ? 0 : 1) }
 if CommandLine.arguments.contains("--rendertest") {
     let ok = runRenderSelfTest()
     exit(ok ? 0 : 1)
@@ -1369,6 +1527,11 @@ if CommandLine.arguments.contains("--worldfixedtest") {
 }
 if let idx = CommandLine.arguments.firstIndex(of: "--screenshot"), idx + 1 < CommandLine.arguments.count {
     let ok = runRenderSelfTest(savePath: CommandLine.arguments[idx + 1], width: 960, height: 720)
+    exit(ok ? 0 : 1)
+}
+if let idx = CommandLine.arguments.firstIndex(of: "--materialshot"),
+   idx + 1 < CommandLine.arguments.count {
+    let ok = runTerrainMaterialFixture(savePath: CommandLine.arguments[idx + 1])
     exit(ok ? 0 : 1)
 }
 // --shot <path>: headless gameplay screenshot — boots a real world, renders the

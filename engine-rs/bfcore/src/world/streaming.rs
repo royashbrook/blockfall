@@ -1,5 +1,12 @@
 use super::*;
 
+/// Generated chunks one frame takes in at most, if STREAM_BUDGET allows, and how many may be
+/// waiting on the workers. The second is a queue length, so a slower machine works through the
+/// same queue in more frames. Moving gets the smaller pair: every worker busy at once makes the
+/// slowest frames longer, and that shows most in motion (#361).
+const GEN_STILL: (usize, usize) = (24, 48);
+const GEN_MOVING: (usize, usize) = (16, 32);
+
 impl<'c> World<'c> {
     pub(super) fn recompute_stream_set(&mut self) {
         self.gen_queue.clear();
@@ -74,8 +81,27 @@ impl<'c> World<'c> {
         self.gen_queue
             .sort_by(|a, b| Self::dist2(*b, c).cmp(&Self::dist2(*a, c)));
         self.evict_far();
+        // An edited chunk that comes back into range is still in memory, so it never
+        // passes through the generation queue. It only needs its mesh again.
+        let back: Vec<ChunkCoord> = self
+            .edited
+            .iter()
+            .copied()
+            .filter(|cc| {
+                Self::wrap_signed_chunk(cc.x - c.x).abs() <= target_r
+                    && Self::wrap_signed_chunk(cc.z - c.z).abs() <= target_r
+                    && !self.meshes.contains_key(cc)
+                    && !self.dirty.contains(cc)
+                    && !self.mesh_inflight.contains(cc)
+            })
+            .collect();
+        for cc in back {
+            self.mark_dirty(cc);
+        }
     }
 
+    /// Drop chunks outside the render box. An edited chunk only loses its mesh: the
+    /// generator cannot rebuild what a player built.
     fn evict_far(&mut self) {
         let mut drop: Vec<ChunkCoord> = Vec::new();
         for (cc, _) in self.meshes.iter() {
@@ -101,7 +127,9 @@ impl<'c> World<'c> {
             self.unlit_far_meshes.remove(&cc);
             self.mesh_versions.remove(&cc);
             self.mesh_inflight.remove(&cc);
-            self.store.evict(cc);
+            if !self.edited.contains(&cc) {
+                self.store.evict(cc);
+            }
         }
     }
 
@@ -191,11 +219,9 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn bulk_fill(&self) -> bool {
-        !self.moving && self.store.resident_count() < 128 && self.stream_backlog() > 384
-    }
-
-    pub(super) fn catchup_fill(&self) -> bool {
-        !self.bulk_fill() && self.stream_backlog() > 192
+        // Edited chunks stay resident however far away they are, so they do not count.
+        let near = self.store.resident_count().saturating_sub(self.edited.len());
+        !self.moving && near < 128 && self.stream_backlog() > 384
     }
 
     pub(super) fn ensure_pool(&mut self) {
@@ -241,16 +267,8 @@ impl<'c> World<'c> {
         }
 
         self.ensure_pool();
-        let bulk = self.bulk_fill();
-        let catchup = self.catchup_fill();
-
-        let gen_collect = if bulk {
-            24
-        } else if catchup {
-            16
-        } else {
-            12
-        };
+        let start = std::time::Instant::now();
+        let (gen_collect, gen_inflight) = if self.moving { GEN_MOVING } else { GEN_STILL };
         let gen_drain = gen_collect * 4;
         if let Some(rx) = self.gen_rx.as_ref() {
             while self.pending_gen_results.len() < gen_drain {
@@ -264,10 +282,22 @@ impl<'c> World<'c> {
             Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
         });
         let mut handled = 0;
+        let mut later = Vec::new();
         while handled < gen_collect {
             let Some(r) = self.pending_gen_results.pop() else {
                 break;
             };
+            // Laying a road through a chunk can take milliseconds, and any other chunk takes next
+            // to nothing. So once the time is up, only those with a road wait for the next frame.
+            // The nearest chunk never waits. In motion all the others do, or road chunks would
+            // come up in more frames and make the slowest ones slower.
+            if handled > 0
+                && start.elapsed() >= STREAM_BUDGET / 2
+                && (self.moving || self.road_routes.iter().any(|road| road.may_touch_chunk(r.cc)))
+            {
+                later.push(r);
+                continue;
+            }
             handled += 1;
             self.gen_inflight.remove(&r.cc);
             if self.store.is_resident(r.cc) {
@@ -284,18 +314,12 @@ impl<'c> World<'c> {
             }
             self.store.insert(chunk);
             self.dirty_chunk_and_resident_neighbours(r.cc);
-            self.shadow.refill_cols.insert((r.cc.x, r.cc.z));
+            self.shadow.new_cols.insert((r.cc.x, r.cc.z));
         }
+        self.pending_gen_results.append(&mut later);
 
-        let max_inflight = if bulk {
-            48
-        } else if catchup {
-            32
-        } else {
-            24
-        };
         let seed = self.seed;
-        while !self.gen_queue.is_empty() && self.gen_inflight.len() < max_inflight {
+        while !self.gen_queue.is_empty() && self.gen_inflight.len() < gen_inflight {
             let cc = self.gen_queue.pop().unwrap();
             if self.store.is_resident(cc) || self.gen_inflight.contains(&cc) {
                 continue;

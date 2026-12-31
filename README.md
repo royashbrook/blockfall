@@ -46,7 +46,8 @@ inside the app.
 
 ## Build from source
 
-Developers need an Apple Silicon Mac, Xcode, and Rust. From a checkout:
+Developers need an Apple Silicon Mac, Xcode with the macOS and iPadOS SDKs, and
+rustup (`brew install rustup`). From a checkout:
 
 ```bash
 ./ci/check.sh
@@ -54,7 +55,24 @@ Developers need an Apple Silicon Mac, Xcode, and Rust. From a checkout:
 open build/Blockfall.app
 ```
 
-Technical notes and release instructions live in [`docs/`](docs/).
+The engine can also be built by itself:
+
+```bash
+./ci/build-xcframework.sh
+```
+
+That one command produces `app/Artifacts/CBlockcore.xcframework` with macOS,
+iPadOS-device, and Apple Silicon iPad-simulator slices. The native iPad app
+uses that same Rust engine with a UIKit touch/controller shell:
+
+```bash
+./ci/build-ipad.sh Release
+open ipad/BlockfallPad.xcodeproj
+```
+
+See the [iPad playtest guide](docs/IPAD_PLAYTEST.md) for signing, installing,
+and validating on an M1-or-newer iPad. Technical notes and release instructions
+live in [`docs/`](docs/).
 
 ## License
 

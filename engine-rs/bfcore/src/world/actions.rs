@@ -52,7 +52,9 @@ impl<'c> World<'c> {
                             let looked = self.creature_in_view();
                             (looked >= 0).then_some(looked as usize)
                         });
-                    if let Some(idx) = idx.filter(|&i| self.creatures[i].model == 20) {
+                    if let Some(idx) = idx.filter(|&i| {
+                        self.creatures[i].model == 20 && self.creatures[i].npc_id != 7
+                    }) {
                         let _ = self.try_village_donation(idx);
                     }
                     return;
@@ -60,7 +62,7 @@ impl<'c> World<'c> {
                 // #69 doors: open/close a targeted door (takes priority).
                 if self.has_target {
                     let tb = self.block_at(self.target);
-                    if tb == 53 && self.toggle_fortress_gate(self.target) {
+                    if self.toggle_fortress_gate(self.target) {
                         return;
                     }
                     if tb == 33 || tb == 50 {
@@ -106,6 +108,10 @@ impl<'c> World<'c> {
                         self.fx(1, target, 0);
                         return;
                     }
+                    if tb == BED {
+                        self.sleep_until_dawn();
+                        return;
+                    }
                     // #109 chests: open the container panel (right-click on a chest).
                     // Takes priority over place/befriend so a chest is always openable.
                     // Toggle: interacting the same open chest again closes it.
@@ -115,7 +121,10 @@ impl<'c> World<'c> {
                     }
                 }
                 let idx = self.creature_in_view();
-                if idx >= 0 && self.creatures[idx as usize].model == 20 {
+                if idx >= 0
+                    && self.creatures[idx as usize].model == 20
+                    && self.creatures[idx as usize].npc_id != 7
+                {
                     self.begin_villager_dialogue(idx as usize);
                     let pv = self.player_voxel();
                     let npc = self.creatures[idx as usize].npc_id;
@@ -194,12 +203,29 @@ impl<'c> World<'c> {
                     self.unequip(a.arg_j as usize);
                 }
             }
+            BF_ACT_TOUCH_AIM => {
+                if a.arg_i == 0 {
+                    self.touch_aim = None;
+                } else {
+                    let right = (a.arg_j as f32 / 1_000_000.0).clamp(-2.0, 2.0);
+                    let up = (a.arg_k as f32 / 1_000_000.0).clamp(-2.0, 2.0);
+                    self.touch_aim = Some((right, up));
+                }
+                // Actions are processed after the frame's normal raycast. Refresh
+                // now so the interaction queued immediately after this action uses
+                // the touched block instead of the old center-screen target.
+                self.raycast_target();
+            }
         }
     }
 
     pub(super) fn begin_villager_dialogue(&mut self, idx: usize) {
         self.end_villager_dialogue();
-        if let Some(c) = self.creatures.get_mut(idx).filter(|c| c.model == 20) {
+        if let Some(c) = self
+            .creatures
+            .get_mut(idx)
+            .filter(|c| c.model == 20 && c.npc_id != 7)
+        {
             c.dialogue_held = true;
         }
     }

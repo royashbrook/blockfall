@@ -42,15 +42,32 @@ final class GameView: MTKView {
 
     private var gamePaused = false
     func releaseMouse() { releasePointer() }
-    func grabMouse() { capturePointer() }
-    // Clear all held input. Called when the app loses focus (Cmd-Tab / Cmd-H):
-    // keyUp/mouseUp never arrive for the other app, so without this a held key
-    // would walk you forever and a held mine would never stop.
+    // Back to play from a panel: nothing that was pressed before it counts as held. Under
+    // the pause menu or another panel the pointer stays free.
+    func grabMouse() {
+        clearInput()
+        if !gamePaused && !invOpen && !chestOpen && !questLogOpen { capturePointer() }
+    }
+    // Clear all held input. A key let go while another view, window or app has the
+    // keyboard sends its keyUp there, and without this it would walk you forever and a
+    // held mine would never stop. So this runs whenever the keyboard goes elsewhere (the
+    // map, the trade panel, the Guide, another app) and when a panel opens or closes.
     func clearInput() {
         pressed.removeAll(); shiftDown = false; ctrlDown = false; lookDX = 0; lookDY = 0
         queue(BF_ACT_MINE_STOP)
     }
-    func setPaused(_ b: Bool) { gamePaused = b; if b { releasePointer() } }
+    func setPaused(_ b: Bool) { gamePaused = b; if b { releasePointer() } else { clearInput() } }
+
+    override func resignFirstResponder() -> Bool { clearInput(); return super.resignFirstResponder() }
+    private var keyWindowWatch: NSObjectProtocol?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let old = keyWindowWatch { NotificationCenter.default.removeObserver(old) }
+        keyWindowWatch = window.map {
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                   object: $0, queue: nil) { [weak self] _ in self?.clearInput() }
+        }
+    }
     var worldIsPaused: Bool { gamePaused }   // #77: renderer freezes the sim while paused (single-player)
 
     // Accumulated mouse look since the last frame (consumed by Renderer).
@@ -149,12 +166,15 @@ final class GameView: MTKView {
 
     // ---- keyboard ----------------------------------------------------------
     override func keyDown(with e: NSEvent) {
+        guard e.isOnePress else { return }
         if e.keyCode == K.esc {
             // Esc priority: close the chest panel, then the quest log, then the
             // inventory, else pause. The chest is engine-owned, so we ask the engine to
             // close it (bf_chest_close); the Renderer poll then clears the panel and
             // re-captures the pointer next frame.
-            if chestOpen { onChestClose?() }
+            // The pause menu can be on top of any of them, and then it goes first.
+            if gamePaused { onPause?() }
+            else if chestOpen { onChestClose?() }
             else if questLogOpen { toggleQuestLog() }
             else if invOpen { toggleInventory() }
             else { onPause?() }
@@ -209,7 +229,7 @@ final class GameView: MTKView {
     private func toggleInventory() {
         invOpen.toggle()
         queue(invOpen ? BF_ACT_INV_OPEN : BF_ACT_INV_CLOSE)
-        if invOpen { releasePointer() } else { capturePointer() }
+        if invOpen { releasePointer() } else { grabMouse() }
     }
 
     // #109 chest panel: the Renderer drives this when the engine's open-chest state
@@ -225,7 +245,7 @@ final class GameView: MTKView {
         if open {
             releasePointer()
         } else if !invOpen && !questLogOpen {
-            capturePointer()
+            grabMouse()
         }
     }
 
@@ -236,12 +256,14 @@ final class GameView: MTKView {
     private func toggleQuestLog() {
         questLogOpen.toggle()
         onToggleQuestLog?()
-        if questLogOpen { releasePointer() } else if !invOpen { capturePointer() }
+        if questLogOpen { releasePointer() } else if !invOpen { grabMouse() }
     }
     override func keyUp(with e: NSEvent) { pressed.remove(e.keyCode) }
     override func flagsChanged(with e: NSEvent) {
         shiftDown = e.modifierFlags.contains(.shift)
         ctrlDown  = e.modifierFlags.contains(.control)
+        // macOS sends no keyUp for a key let go while Command is down.
+        if e.modifierFlags.contains(.command) { pressed.removeAll() }
     }
 
     // ---- mouse -------------------------------------------------------------
@@ -255,19 +277,21 @@ final class GameView: MTKView {
     override func mouseDragged(with e: NSEvent) { if captured { lookDX += Float(e.deltaX); lookDY += Float(e.deltaY) } }
     override func rightMouseDragged(with e: NSEvent) { if captured { lookDX += Float(e.deltaX); lookDY += Float(e.deltaY) } }
 
+    static var movesCursor = true   // off in the headless checks: this is the real mouse
     private var cursorHidden = false   // keep hide/unhide balanced so the cursor never gets stuck
     private func capturePointer() {
         captured = true
+        window?.makeFirstResponder(self)
+        guard GameView.movesCursor else { return }
         CGAssociateMouseAndMouseCursorPosition(0)
         if !cursorHidden { NSCursor.hide(); cursorHidden = true }
         window?.acceptsMouseMovedEvents = true
-        window?.makeFirstResponder(self)
     }
     private func releasePointer() {
-        // Releasing the pointer mid-mine (inventory open / pause) would otherwise
-        // never deliver mouseUp's MINE_STOP and the engine mines forever.
-        queue(BF_ACT_MINE_STOP)
+        clearInput()   // a panel is opening: walking and mining stop here
+        guard captured else { return }   // the cursor is free already, leave it where it is
         captured = false
+        guard GameView.movesCursor else { return }
         CGAssociateMouseAndMouseCursorPosition(1)
         if cursorHidden { NSCursor.unhide(); cursorHidden = false }
         // Warp the cursor to the window centre so it's visible and on the overlay.
@@ -278,4 +302,10 @@ final class GameView: MTKView {
         }
     }
     var isCaptured: Bool { captured }
+}
+
+extension NSEvent {
+    /// A key going down once. Holding a key sends it again and again, and with Command it
+    /// belongs to the menus: neither may switch a mode, host a game or open a panel.
+    var isOnePress: Bool { !isARepeat && !modifierFlags.contains(.command) }
 }

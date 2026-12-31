@@ -1,0 +1,774 @@
+//! Playing together keeps both players' worlds (#358). The ignored tests describe what
+//! is still missing and belong to #359. Two sessions are joined through the real
+//! ReliableEndpoint state machine over in-memory queues, except where a test says socket.
+
+use bfcore::abi::*;
+use bfcore::content::ContentRegistry;
+use bfcore::net::{NetChannel, ReliableEndpoint};
+use bfcore::session::{NetRole, NetSession};
+use bfcore::world::{self, World};
+use bfcore::worldgen::{self, TerrainGen};
+
+use std::cell::RefCell;
+use std::os::raw::c_void;
+use std::rc::Rc;
+
+const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../content");
+const SEED: u64 = 4242;
+
+type Wire = Rc<RefCell<Vec<Vec<u8>>>>;
+type Inbox = Rc<RefCell<Vec<(NetChannel, Vec<u8>)>>>;
+type Outbox = Rc<RefCell<Vec<(u16, NetChannel, Vec<u8>)>>>;
+
+extern "C" fn alloc_fn(_u: *mut c_void, bytes: u32) -> bf_gpu_buffer {
+    let words = (bytes as usize).div_ceil(8) + 1;
+    let mut v = vec![0u64; words].into_boxed_slice();
+    v[0] = words as u64;
+    let p = Box::into_raw(v) as *mut u64;
+    bf_gpu_buffer { handle: p as u64, contents: unsafe { p.add(1) } as *mut c_void, bytes }
+}
+extern "C" fn free_fn(_u: *mut c_void, h: bf_handle) {
+    if h != 0 {
+        unsafe {
+            let p = h as *mut u64;
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, *p as usize)));
+        }
+    }
+}
+
+fn registry() -> ContentRegistry {
+    let mut c = ContentRegistry::new();
+    assert!(c.load(CONTENT));
+    c
+}
+
+fn new_world(c: &ContentRegistry) -> World<'_> {
+    let mut w = World::new(Some(TerrainGen::new()));
+    w.set_mode(bf_game_mode::BF_MODE_CREATIVE);
+    w.set_content(c);
+    w.set_allocator(bf_gpu_allocator {
+        user: std::ptr::null_mut(),
+        alloc: Some(alloc_fn),
+        free_: Some(free_fn),
+    });
+    w.set_render_distance(8);
+    w.debug_set_sync_streaming(true);
+    w
+}
+
+fn frames(w: &mut World, n: usize) -> bf_render_frame {
+    let mut f: bf_render_frame = unsafe { std::mem::zeroed() };
+    let input: bf_frame_input = unsafe { std::mem::zeroed() };
+    let (mut d, mut s, mut p) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..n {
+        w.update(&input, 1.0 / 60.0);
+        w.build_frame(&mut f, &mut d, &mut s, &mut p, 0.0);
+    }
+    f
+}
+
+fn session(role: NetRole, w: &mut World) -> (NetSession, Outbox) {
+    let mut s = NetSession::new(role);
+    let out: Outbox = Rc::new(RefCell::new(Vec::new()));
+    let o = out.clone();
+    s.set_sender(Box::new(move |p, ch, d| o.borrow_mut().push((p, ch, d.to_vec()))));
+    s.install_edit_callback(w);
+    (s, out)
+}
+
+fn endpoint(out: &Wire) -> (ReliableEndpoint, Inbox) {
+    let o = out.clone();
+    let mut e = ReliableEndpoint::new(Box::new(move |d| o.borrow_mut().push(d.to_vec())), 1);
+    let inbox: Inbox = Rc::new(RefCell::new(Vec::new()));
+    let i = inbox.clone();
+    e.set_receiver(Box::new(move |ch, d| i.borrow_mut().push((ch, d.to_vec()))));
+    (e, inbox)
+}
+
+/// Host + one guest, wired like bf_frame_begin does it.
+struct Pair<'c> {
+    host: World<'c>,
+    guest: World<'c>,
+    hs: NetSession,
+    gs: NetSession,
+    ho: Outbox,
+    go: Outbox,
+    he: ReliableEndpoint,
+    ge: ReliableEndpoint,
+    hi: Inbox,
+    gi: Inbox,
+    to_guest: Wire,
+    to_host: Wire,
+    now: f64,
+}
+
+impl<'c> Pair<'c> {
+    fn join(host: World<'c>, guest: World<'c>) -> Pair<'c> {
+        let p = Pair::ask_to_join(host, guest);
+        assert!(p.gs.joined(), "control: guest joined");
+        p
+    }
+    fn ask_to_join(mut host: World<'c>, mut guest: World<'c>) -> Pair<'c> {
+        let (hs, ho) = session(NetRole::Host, &mut host);
+        let (mut gs, go) = session(NetRole::Client, &mut guest);
+        let to_guest: Wire = Default::default();
+        let to_host: Wire = Default::default();
+        let (he, hi) = endpoint(&to_guest);
+        let (ge, gi) = endpoint(&to_host);
+        gs.on_peer_join(1);
+        let mut p = Pair { host, guest, hs, gs, ho, go, he, ge, hi, gi, to_guest, to_host, now: 0.0 };
+        p.pump(30);
+        p
+    }
+    fn pump(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.016;
+            self.hs.update(0.016, &mut self.host);
+            self.gs.update(0.016, &mut self.guest);
+            for (_, ch, d) in std::mem::take(&mut *self.ho.borrow_mut()) {
+                self.he.send(ch, &d);
+            }
+            for (_, ch, d) in std::mem::take(&mut *self.go.borrow_mut()) {
+                self.ge.send(ch, &d);
+            }
+            self.he.update(self.now);
+            self.ge.update(self.now);
+            let a = std::mem::take(&mut *self.to_host.borrow_mut());
+            let b = std::mem::take(&mut *self.to_guest.borrow_mut());
+            a.iter().for_each(|d| self.he.on_datagram(d));
+            b.iter().for_each(|d| self.ge.on_datagram(d));
+            for (ch, d) in std::mem::take(&mut *self.hi.borrow_mut()) {
+                self.hs.on_payload(1, ch, &d, &mut self.host);
+            }
+            for (ch, d) in std::mem::take(&mut *self.gi.borrow_mut()) {
+                self.gs.on_payload(1, ch, &d, &mut self.guest);
+            }
+        }
+    }
+}
+
+fn home(w: &World) -> (i32, i32, i32) {
+    let (x, y, z, _) = w.get_player();
+    (x as i32, y as i32, z as i32)
+}
+
+/// The parent has a house. The child joins. Does the child see the house?
+#[test]
+#[ignore = "#359"]
+fn guest_sees_what_the_host_built_before_they_joined() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, y, z) = home(&host);
+    host.debug_edit(x + 2, y, z + 2, world::BRICK);
+    let mut p = Pair::join(host, new_world(&c));
+    // Control: an edit made AFTER joining does arrive.
+    p.host.debug_edit(x + 3, y, z + 3, world::BRICK);
+    p.pump(60);
+    assert_eq!(p.guest.debug_block_at(x + 3, y, z + 3), world::BRICK, "control");
+    assert_eq!(
+        p.guest.debug_block_at(x + 2, y, z + 2),
+        world::BRICK,
+        "the guest does not see anything built before they joined"
+    );
+}
+
+/// The child joins from inside their own world (J only works in a world), plays, quits.
+/// Their own world is as they left it, with what they built since the last save.
+#[test]
+fn joining_a_friend_does_not_destroy_the_guests_own_world() {
+    let c = registry();
+    let d = std::env::temp_dir().join(format!("bf-guest-{}", std::process::id()));
+    let d = d.to_str().unwrap().to_string();
+    let _ = std::fs::remove_dir_all(&d);
+    let mut own = new_world(&c);
+    own.init_world(777);
+    let (x, y, z) = home(&own);
+    own.debug_edit(x + 2, y, z + 2, world::BRICK);
+    assert!(own.save(&d));
+
+    let mut guest = new_world(&c);
+    assert!(guest.load(&d));
+    assert_eq!(guest.world_seed(), 777);
+    guest.set_save_dir(&d);
+    guest.debug_edit(x + 4, y, z + 2, world::BRICK); // not saved yet
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let mut p = Pair::join(host, guest);
+    p.guest.debug_edit(x + 2, y, z + 2, world::GLOW); // built in the host's world
+    assert!(p.guest.save(&d));
+
+    let mut again = new_world(&c);
+    assert!(again.load(&d));
+    let seed = again.world_seed();
+    let blocks = [2, 4].map(|dx| again.debug_block_at(x + dx, y, z + 2));
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(seed, 777, "the guest's own save now holds the host's world seed");
+    assert_eq!(blocks, [world::BRICK; 2], "saved block, block placed just before joining");
+}
+
+/// If the player's own world cannot be saved, they stay in it and hear about it.
+#[test]
+fn a_player_whose_world_cannot_be_saved_does_not_leave_it() {
+    let c = registry();
+    let file = std::env::temp_dir().join(format!("bf-not-a-folder-{}", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    let mut w = new_world(&c);
+    w.init_world(777);
+    frames(&mut w, 1); // the first frame has its own toast
+    let (x, y, z) = home(&w);
+    w.debug_edit(x + 2, y, z + 2, world::BRICK);
+    w.set_save_dir(file.join("world").to_str().unwrap());
+    let joined = w.join_world(SEED, bf_game_mode::BF_MODE_CREATIVE);
+    let _ = std::fs::remove_file(&file);
+    assert!(!joined);
+    assert_eq!((w.world_seed(), w.debug_block_at(x + 2, y, z + 2)), (777, world::BRICK));
+    let toast = frames(&mut w, 1).hud.achievement_toast;
+    assert!(String::from_utf8_lossy(&toast).contains("could not be saved, so you stayed."));
+}
+
+/// And while they are at home, the two worlds have nothing to do with each other.
+#[test]
+fn a_player_who_could_not_leave_shares_nothing_with_the_host() {
+    let c = registry();
+    let file = std::env::temp_dir().join(format!("bf-stayed-{}", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    let (mut host, mut guest) = (new_world(&c), new_world(&c));
+    host.init_world(SEED);
+    guest.init_world(777);
+    guest.set_save_dir(file.join("world").to_str().unwrap());
+    let (x, _, z) = home(&guest);
+    let mut p = Pair::ask_to_join(host, guest);
+    assert!(!p.gs.joined(), "control: they stayed");
+    p.guest.debug_edit(x + 2, 60, z + 2, world::BRICK);
+    p.host.debug_edit(x + 4, 60, z + 2, world::GLOW);
+    p.pump(60);
+    let _ = std::fs::remove_file(&file);
+    let at = |w: &World| [2, 4].map(|dx| w.debug_block_at(x + dx, 60, z + 2));
+    assert_eq!(at(&p.guest), [world::BRICK, world::AIR], "at home");
+    assert_eq!(at(&p.host), [world::AIR, world::GLOW], "in the host's world");
+    let seen = frames(&mut p.host, 1);
+    let players = unsafe { std::slice::from_raw_parts(seen.entities, seen.entity_count as usize) };
+    assert!(!players.iter().any(|e| e.kind == 100), "the host sees someone who is not there");
+}
+
+/// The same promise through the app's own calls, over a real socket: the world is saved
+/// on joining, and no save after that touches the folder.
+#[test]
+fn nothing_is_written_to_a_guests_folder_while_they_visit() {
+    use bfcore::ffi::*;
+    let d = std::env::temp_dir().join(format!("bf-visit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let content = std::ffi::CString::new(CONTENT).unwrap();
+    let save = std::ffi::CString::new(d.to_str().unwrap()).unwrap();
+    let ip = std::ffi::CString::new("127.0.0.1").unwrap();
+    let cfg = bf_engine_config {
+        abi_version: BF_ABI_VERSION,
+        world_seed: 0,
+        role: bf_session_role::BF_ROLE_SINGLEPLAYER,
+        start_mode: bf_game_mode::BF_MODE_SURVIVAL,
+        render_distance_chunks: 4,
+        memory_budget_bytes: 0,
+        content_dir: content.as_ptr(),
+        save_dir: save.as_ptr(),
+        player_name: ip.as_ptr(),
+    };
+    let folder = || -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let Ok(rd) = std::fs::read_dir(&d) else { return Vec::new() };
+        let mut v: Vec<_> =
+            rd.flatten().map(|e| (e.path(), std::fs::read(e.path()).unwrap())).collect();
+        v.sort();
+        v
+    };
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_nonblocking(true).unwrap();
+    let out: Wire = Default::default();
+    let (mut host, inbox) = endpoint(&out);
+    let input: bf_frame_input = unsafe { std::mem::zeroed() };
+    unsafe {
+        let mut err = bf_result::BF_OK;
+        let e = bf_engine_create(&cfg, &mut err);
+        assert_eq!(bf_world_new(e, 777), bf_result::BF_OK);
+        assert!(folder().is_empty(), "control: nothing saved yet");
+        let port = sock.local_addr().unwrap().port();
+        assert_eq!(bf_net_client_connect(e, ip.as_ptr(), port), bf_result::BF_OK);
+        let mut guest_addr = None;
+        for i in 0..400 {
+            bf_frame_begin(e, &input, 0.016);
+            let mut buf = [0u8; 2048];
+            while let Ok((n, from)) = sock.recv_from(&mut buf) {
+                guest_addr = Some(from);
+                host.on_datagram(&buf[..n]);
+            }
+            for (_, payload) in std::mem::take(&mut *inbox.borrow_mut()) {
+                if payload == 1u16.to_le_bytes() {
+                    let mut welcome = 2u16.to_le_bytes().to_vec();
+                    welcome.extend_from_slice(&SEED.to_le_bytes());
+                    welcome.push(1);
+                    host.send(NetChannel::ReliableOrdered, &welcome);
+                }
+            }
+            host.update(i as f64 * 0.016);
+            for dg in std::mem::take(&mut *out.borrow_mut()) {
+                if let Some(to) = guest_addr {
+                    let _ = sock.send_to(&dg, to);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let own = folder();
+        let saved = bf_world_save(e);
+        let after = folder();
+        bf_engine_destroy(e);
+        let mut back = new_world(Box::leak(Box::new(registry())));
+        let loaded = back.load(d.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(loaded, "the guest's own world was never saved");
+        assert_eq!(back.world_seed(), 777);
+        assert_eq!(saved, bf_result::BF_OK);
+        assert!(own == after, "a save while visiting changed the guest's folder");
+    }
+}
+
+/// Blocks from the guest's own world must not appear inside the host's world.
+#[test]
+fn guests_old_blocks_do_not_leak_into_the_hosts_world() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (hx, hy, hz) = home(&host);
+    let mut guest = new_world(&c);
+    guest.init_world(777);
+    guest.debug_edit(hx + 40, hy + 6, hz + 4, world::BRICK); // same spot, guest's own world
+    let p = Pair::join(host, guest);
+    let (h, g) = (
+        p.host.debug_block_at(hx + 40, hy + 6, hz + 4),
+        p.guest.debug_block_at(hx + 40, hy + 6, hz + 4),
+    );
+    assert_eq!(h, g, "guest still shows a block from its old world (host {h}, guest {g})");
+}
+
+fn solid_count(w: &World, x0: i32, y0: i32, z0: i32) -> i32 {
+    let mut n = 0;
+    for x in 0..16 {
+        for y in 0..16 {
+            for z in 0..16 {
+                n += i32::from(w.debug_block_at(x0 + x, y0 + y, z0 + z) != world::AIR);
+            }
+        }
+    }
+    n
+}
+
+/// Players split up. The guest breaks ONE block where the host has no terrain loaded.
+#[test]
+fn one_block_mined_far_from_the_host_does_not_delete_a_whole_chunk() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    frames(&mut host, 200);
+    let (x, _, z) = home(&host);
+    let mut p = Pair::join(host, new_world(&c));
+    // Next chunk boundary 640 blocks east, the chunk just under the surface.
+    let cx = (x + 640).div_euclid(16) * 16;
+    let cz = z.div_euclid(16) * 16;
+    let s = worldgen::worldgen_surface_height(cx + 8, cz + 8, SEED);
+    let cy = (s - 16).div_euclid(16) * 16;
+    let mut control = new_world(&c);
+    control.init_world(SEED);
+    control.debug_generate_chunk_at(cx + 8, cy + 8, cz + 8);
+    let expect = solid_count(&control, cx, cy, cz);
+
+    p.guest.debug_generate_chunk_at(cx + 8, cy + 8, cz + 8);
+    p.guest.debug_edit(cx + 8, cy + 8, cz + 8, world::AIR);
+    p.pump(60);
+    // Now the host walks over to look.
+    p.host.debug_set_camera(cx as f32 + 8.0, s as f32 + 4.0, cz as f32 + 8.0, 0.0, 0.0);
+    frames(&mut p.host, 400);
+    let got = solid_count(&p.host, cx, cy, cz);
+    assert!(
+        got >= expect - 60,
+        "host has {got} solid blocks in that 16x16x16 chunk, terrain has {expect}"
+    );
+}
+
+/// The same thing on one screen: guest digs a cave 45 blocks from the host.
+#[test]
+fn guest_digging_down_45_blocks_away_does_not_open_a_void_for_the_host() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    frames(&mut host, 1500);
+    let (x, _, z) = home(&host);
+    let mut p = Pair::join(host, new_world(&c));
+    let mut worst = (0, 0, String::new());
+    for (dx, dz) in [(56, 0), (-56, 0), (0, 56), (0, -56), (72, 0), (0, 72)] {
+        let cx = (x + dx).div_euclid(16) * 16;
+        let cz = (z + dz).div_euclid(16) * 16;
+        let s = worldgen::worldgen_surface_height(cx + 8, cz + 8, SEED);
+        for cy in [-16, 0, 16] {
+            if cy + 16 > s - 2 {
+                continue;
+            }
+            let mut control = new_world(&c);
+            control.init_world(SEED);
+            control.debug_generate_chunk_at(cx + 8, cy + 8, cz + 8);
+            let expect = solid_count(&control, cx, cy, cz);
+            p.guest.debug_generate_chunk_at(cx + 8, cy + 8, cz + 8);
+            p.guest.debug_edit(cx + 8, cy + 8, cz + 8, world::AIR);
+            p.pump(20);
+            let got = solid_count(&p.host, cx, cy, cz);
+            println!("probe ({dx},{dz}) y {cy}: surface {s}, terrain {expect}, host {got}");
+            if expect - got > worst.0 - worst.1 {
+                worst = (expect, got, format!("({dx},{dz}) y {cy}..{}", cy + 16));
+            }
+        }
+    }
+    assert!(
+        worst.0 - worst.1 < 60,
+        "one mined block emptied the host's chunk at {}: terrain {} solid, host {}",
+        worst.2, worst.0, worst.1
+    );
+}
+
+/// Put a diamond in a chest for the other player.
+#[test]
+#[ignore = "#359"]
+fn both_players_see_the_same_things_in_a_chest() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, y, z) = home(&host);
+    let mut p = Pair::join(host, new_world(&c));
+    p.host.debug_edit(x + 2, y, z + 2, world::CHEST);
+    p.pump(60);
+    let pos = bfcore::types::IVec3 { x: x + 2, y, z: z + 2 };
+    for i in 0..9 {
+        while p.host.chest_take(pos, i) {}
+    }
+    p.host.debug_clear_inventory();
+    let gem = p.host.debug_item_id("crystal_shard");
+    p.host.debug_give(gem, 5);
+    assert!(p.host.chest_deposit(pos, 0));
+    p.pump(60);
+    let h: Vec<_> = (0..9).map(|i| p.host.debug_chest_slot(x + 2, y, z + 2, i)).collect();
+    let g: Vec<_> = (0..9).map(|i| p.guest.debug_chest_slot(x + 2, y, z + 2, i)).collect();
+    assert_eq!(h, g, "host and guest see different chest contents");
+}
+
+/// The guest leaves and joins again: new UDP port, so the host sees a new peer id.
+/// Nothing in the engine ever calls on_peer_leave (see ffi.rs), so model just that.
+#[test]
+#[ignore = "#359"]
+fn rejoining_does_not_leave_a_frozen_twin_behind() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (mut hs, _ho) = session(NetRole::Host, &mut host);
+    let hello = 1u16.to_le_bytes().to_vec();
+    let mut state = 6u16.to_le_bytes().to_vec();
+    state.extend_from_slice(&0u16.to_le_bytes());
+    for v in [100.0f32, 40.0, 100.0, 0.0] {
+        state.extend_from_slice(&v.to_le_bytes());
+    }
+    state.extend_from_slice(&[1u8; 10]);
+    for peer in [1u16, 2] {
+        hs.on_payload(peer, NetChannel::ReliableOrdered, &hello, &mut host);
+        hs.on_payload(peer, NetChannel::Unreliable, &state, &mut host);
+        // ten minutes with nothing from the other peer
+        for _ in 0..(600 * 20) {
+            hs.update(0.05, &mut host);
+        }
+    }
+    let f = frames(&mut host, 1);
+    let ents = unsafe { std::slice::from_raw_parts(f.entities, f.entity_count as usize) };
+    let avatars = ents.iter().filter(|e| e.kind == 100).count();
+    assert_eq!(avatars, 1, "one sibling is playing but the host shows {avatars} of them");
+    assert_eq!(hs.peer_count(), 1, "the departed peer is still being sent everything");
+}
+
+/// Lid closed on one Mac for a while; the other keeps playing.
+#[test]
+#[ignore = "#359"]
+fn co_op_recovers_after_one_mac_sleeps() {
+    let wire: Wire = Default::default();
+    let back: Wire = Default::default();
+    let (mut a, _) = endpoint(&wire);
+    let (mut b, got) = endpoint(&back);
+    let mut now = 0.0;
+    for i in 0..8300u32 {
+        a.send(NetChannel::ReliableOrdered, &i.to_le_bytes());
+        if i % 50 == 0 {
+            now += 0.016;
+            a.update(now);
+        }
+        wire.borrow_mut().clear(); // asleep: nothing arrives
+    }
+    for _ in 0..2000 {
+        now += 0.016;
+        a.update(now);
+        b.update(now);
+        let w = std::mem::take(&mut *wire.borrow_mut());
+        w.iter().for_each(|d| b.on_datagram(d));
+        let w = std::mem::take(&mut *back.borrow_mut());
+        w.iter().for_each(|d| a.on_datagram(d));
+    }
+    let n = got.borrow().len();
+    assert!(n > 0, "awake for 32 s of frames: {n} of 8300 edits delivered, {} still queued", a.unacked_count());
+}
+
+/// Time the host loses per frame once a guest has gone and edits pile up unacked.
+#[test]
+#[ignore = "#359"]
+fn departed_guest_does_not_cost_the_host_frame_time() {
+    let sent = Rc::new(RefCell::new(0u64));
+    let s = sent.clone();
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = dead.local_addr().unwrap();
+    drop(dead);
+    let mut e = ReliableEndpoint::new(
+        Box::new(move |d| {
+            let _ = sock.send_to(d, to);
+            *s.borrow_mut() += 1;
+        }),
+        1,
+    );
+    for i in 0..8192u32 {
+        e.send(NetChannel::ReliableOrdered, &[(i & 255) as u8; 16]);
+    }
+    *sent.borrow_mut() = 0;
+    let t = std::time::Instant::now();
+    let mut worst = 0.0f64;
+    for i in 1..=120 {
+        let f = std::time::Instant::now();
+        e.update(i as f64 * 0.016 + 1.0);
+        worst = worst.max(f.elapsed().as_secs_f64() * 1000.0);
+    }
+    let total = t.elapsed().as_secs_f64() * 1000.0;
+    println!("120 frames: {} datagrams, {total:.1} ms total, worst frame {worst:.1} ms", sent.borrow());
+    assert!(worst < 8.0, "worst frame spends {worst:.1} ms resending to a player who left");
+}
+
+/// H pressed again (or the host reopens the world and hosts again) while a guest is in.
+#[test]
+#[ignore = "#359"]
+fn hosting_again_does_not_silently_break_a_connected_guest() {
+    let wire: Wire = Default::default();
+    let back: Wire = Default::default();
+    let (mut host1, _) = endpoint(&wire);
+    let (mut guest, guest_got) = endpoint(&back);
+    for i in 0..5u8 {
+        host1.send(NetChannel::ReliableOrdered, &[i]);
+        guest.send(NetChannel::ReliableOrdered, &[i]);
+    }
+    for i in 0..60 {
+        let t = i as f64 * 0.016;
+        guest.update(t);
+        host1.update(t);
+        let w = std::mem::take(&mut *wire.borrow_mut());
+        w.iter().for_each(|d| guest.on_datagram(d));
+        let w = std::mem::take(&mut *back.borrow_mut());
+        w.iter().for_each(|d| host1.on_datagram(d));
+    }
+    assert_eq!((guest.unacked_count(), host1.unacked_count()), (0, 0), "control: settled");
+    let before = guest_got.borrow().len();
+    // wire_net() replaces the transport: same port, brand-new endpoint, guest unchanged.
+    let (mut host2, host_got) = endpoint(&wire);
+    host2.send(NetChannel::ReliableOrdered, b"host edit");
+    guest.send(NetChannel::ReliableOrdered, b"guest edit");
+    let mut now = 1.0;
+    for _ in 0..600 {
+        now += 0.016;
+        host2.update(now);
+        guest.update(now);
+        let w = std::mem::take(&mut *wire.borrow_mut());
+        w.iter().for_each(|d| guest.on_datagram(d));
+        let w = std::mem::take(&mut *back.borrow_mut());
+        w.iter().for_each(|d| host2.on_datagram(d));
+    }
+    let (g, h) = (guest_got.borrow().len() - before, host_got.borrow().len());
+    assert!(g == 1 && h == 1, "after re-hosting: guest got {g} of 1 host edits, host got {h} of 1 guest edits");
+}
+
+/// Anyone else on the Wi-Fi can send a guest a datagram; UdpTransport makes them a peer.
+#[test]
+#[ignore = "#359"]
+fn a_stranger_cannot_restart_the_guests_world() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let mut p = Pair::join(host, new_world(&c));
+    let mut welcome = 2u16.to_le_bytes().to_vec();
+    welcome.extend_from_slice(&999u64.to_le_bytes());
+    welcome.push(1);
+    p.gs.on_payload(2, NetChannel::ReliableOrdered, &welcome, &mut p.guest);
+    assert_eq!(p.guest.world_seed(), SEED, "a packet from peer 2 (not the host) replaced the world");
+}
+
+/// Hostile or newer-version payloads must never panic (release aborts on panic).
+#[test]
+fn odd_payloads_never_panic() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (mut hs, _o) = session(NetRole::Host, &mut host);
+    let hello = 1u16.to_le_bytes().to_vec();
+    hs.on_payload(1, NetChannel::ReliableOrdered, &hello, &mut host);
+    let (x, y, z) = home(&host);
+    let mut edits = vec![
+        (x + 1, y, z, 65535u16),
+        (x + 1, y + 1, z, 900),
+        (x, i32::MAX, z, 3),
+        (x, i32::MIN, z, 3),
+        (i32::MIN, y, i32::MAX, 31),
+        (x, 100_000, z, 6),
+    ];
+    for b in 64..90u16 {
+        edits.push((x + 2, y, z + b as i32 - 64, b));
+    }
+    for (ex, ey, ez, b) in edits {
+        let mut d = 3u16.to_le_bytes().to_vec();
+        for v in [ex, ey, ez] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&b.to_le_bytes());
+        hs.on_payload(1, NetChannel::ReliableOrdered, &d, &mut host);
+    }
+    for bad in [f32::NAN, f32::INFINITY, f32::MIN] {
+        let mut d = 6u16.to_le_bytes().to_vec();
+        d.extend_from_slice(&0u16.to_le_bytes());
+        for _ in 0..4 {
+            d.extend_from_slice(&bad.to_le_bytes());
+        }
+        d.extend_from_slice(&[255u8; 12]);
+        d.extend_from_slice(&bad.to_le_bytes());
+        d.extend_from_slice(&[255, 255]);
+        hs.on_payload(1, NetChannel::Unreliable, &d, &mut host);
+        frames(&mut host, 5);
+    }
+    let mut rng = 88172645463325252u64;
+    let mut e = ReliableEndpoint::new(Box::new(|_| {}), 1);
+    e.set_receiver(Box::new(|_, _| {}));
+    for _ in 0..200_000 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let mut d = vec![0u8; 24 + (rng >> 40) as usize % 24];
+        d[..4].copy_from_slice(b"BFNW");
+        d[4] = 1;
+        d[6] = (rng % 5) as u8;
+        d[7] = (rng >> 8) as u8 & 3;
+        let seq = if rng & 1 == 0 { u32::MAX - (rng >> 50) as u32 % 4 } else { (rng >> 16) as u32 };
+        d[8..12].copy_from_slice(&seq.to_le_bytes());
+        d[12..16].copy_from_slice(&((rng >> 20) as u32).to_le_bytes());
+        d[16..20].copy_from_slice(&(rng as u32).to_le_bytes());
+        d[22] = (rng >> 30) as u8 % 40;
+        e.on_datagram(&d);
+    }
+    e.update(1.0);
+}
+
+/// How fast do edits pile up for a sleeping or departed guest with NOBODY touching
+/// anything? (Regrowth alone.) Measurement, prints only.
+#[test]
+#[ignore = "#359, a measurement"]
+fn measure_idle_edit_rate() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    frames(&mut host, 1500);
+    let (mut hs, out) = session(NetRole::Host, &mut host);
+    let hello = 1u16.to_le_bytes().to_vec();
+    hs.on_payload(1, NetChannel::ReliableOrdered, &hello, &mut host);
+    let mut total = 0;
+    for minute in 1..=10 {
+        for _ in 0..3600 {
+            let input: bf_frame_input = unsafe { std::mem::zeroed() };
+            host.update(&input, 1.0 / 60.0);
+            hs.update(1.0 / 60.0, &mut host);
+        }
+        total += out.borrow_mut().drain(..).filter(|(_, ch, _)| *ch == NetChannel::ReliableOrdered).count();
+        println!("minute {minute}: {total} edits queued for the guest, standing still");
+    }
+}
+
+/// How often are two random worlds' homes close enough that a guest's old terrain
+/// (render distance 24 each) overlaps the host's home? Measurement, prints only.
+#[test]
+#[ignore = "#359, a measurement"]
+fn measure_home_overlap() {
+    let homes: Vec<(f32, f32)> = (1..=120u64)
+        .map(|i| {
+            let seed = i.wrapping_mul(0x9E3779B97F4A7C15);
+            let (_, x, z) = worldgen::worldgen_city_near(0, 0, 4096, seed).unwrap_or((0, 0, 0));
+            (x as f32, z as f32)
+        })
+        .collect();
+    let (mut near, mut n) = (0, 0);
+    for i in 0..homes.len() {
+        for j in 0..i {
+            n += 1;
+            let (dx, dz) = (homes[i].0 - homes[j].0, homes[i].1 - homes[j].1);
+            near += i32::from(dx.abs().max(dz.abs()) < 768.0);
+        }
+    }
+    println!("{near} of {n} random world pairs overlap ({:.0}%)", near as f32 * 100.0 / n as f32);
+}
+
+/// Guest was standing where the host's home is, in its own world, then joins.
+#[test]
+fn guest_gets_the_hosts_terrain_not_a_patchwork() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (hx, hy, hz) = home(&host);
+    frames(&mut host, 300);
+    let mut guest = new_world(&c);
+    guest.init_world(777);
+    guest.debug_set_camera(hx as f32, hy as f32 + 10.0, hz as f32, 0.0, 0.0);
+    frames(&mut guest, 300);
+    let mut p = Pair::join(host, guest);
+    frames(&mut p.guest, 300);
+    let (mut diff, mut n) = (0, 0);
+    for dx in (-48..=48).step_by(4) {
+        for dz in (-48..=48).step_by(4) {
+            let s = worldgen::worldgen_surface_height(hx + dx, hz + dz, SEED);
+            n += 1;
+            diff += i32::from(
+                p.host.debug_collide_solid(hx + dx, s, hz + dz) != p.guest.debug_collide_solid(hx + dx, s, hz + dz)
+                    || p.host.debug_collide_solid(hx + dx, s + 3, hz + dz)
+                        != p.guest.debug_collide_solid(hx + dx, s + 3, hz + dz),
+            );
+        }
+    }
+    assert!(diff * 20 < n, "{diff} of {n} ground columns near the host's home differ on the guest");
+}
+
+/// Control for the sleep test: naps under the 8192-packet cap do recover, in order.
+#[test]
+fn shorter_sleeps_do_recover() {
+    for total in [3000u32, 5000, 8000] {
+        let wire: Wire = Default::default();
+        let back: Wire = Default::default();
+        let (mut a, _) = endpoint(&wire);
+        let (mut b, got) = endpoint(&back);
+        for i in 0..total {
+            a.send(NetChannel::ReliableOrdered, &i.to_le_bytes());
+        }
+        wire.borrow_mut().clear();
+        let mut now = 0.0;
+        for _ in 0..200 {
+            now += 0.016;
+            a.update(now);
+            b.update(now);
+            let w = std::mem::take(&mut *wire.borrow_mut());
+            w.iter().for_each(|d| b.on_datagram(d));
+            let w = std::mem::take(&mut *back.borrow_mut());
+            w.iter().for_each(|d| a.on_datagram(d));
+        }
+        let want: Vec<Vec<u8>> = (0..total).map(|i| i.to_le_bytes().to_vec()).collect();
+        let have: Vec<Vec<u8>> = got.borrow().iter().map(|(_, d)| d.clone()).collect();
+        assert!(have == want, "{total} sent, {} delivered", have.len());
+    }
+}

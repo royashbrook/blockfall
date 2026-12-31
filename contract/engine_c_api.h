@@ -1,8 +1,8 @@
 /* ============================================================================
  * Blockfall — Engine C ABI  (contract/engine_c_api.h)
  * ----------------------------------------------------------------------------
- * FROZEN after Phase 0. This is the ONLY surface across which the Swift app
- * shell (window/event loop/Metal/HUD) talks to the C++ core (`blockcore`).
+ * FROZEN after Phase 0. This is the ONLY surface across which an Apple Swift
+ * shell (window/event loop/Metal/HUD) talks to the Rust core (`bfcore`).
  *
  * RULES (hard):
  *   - Pure C. No C++ types, no STL, no exceptions cross this boundary.
@@ -30,7 +30,7 @@ extern "C" {
 
 /* Bumped on ANY breaking change to this header. App refuses to run on a
  * mismatch (engine reports its compiled-in value via bf_abi_version()). */
-#define BF_ABI_VERSION 30u  /* v30: visible persistent armor (#325) */
+#define BF_ABI_VERSION 31u  /* v31: iPad touch-point world aiming (#352) */
 
 #if defined(_WIN32)
 #  define BF_API __declspec(dllexport)
@@ -73,6 +73,7 @@ typedef enum bf_result {
     BF_ERR_OUT_OF_MEMORY     = 6,
     BF_ERR_NET               = 7,
     BF_ERR_NOT_READY         = 8,   /* called before world loaded           */
+    BF_ERR_BUSY              = 9,   /* another copy of the game has it open */
     BF_ERR_INTERNAL          = 99
 } bf_result;
 
@@ -113,10 +114,33 @@ BF_API void        bf_engine_destroy(bf_engine e);
 BF_API const char* bf_last_error(bf_engine e);
 BF_API const char* bf_last_error_global(void); /* for create() failures      */
 
-/* World lifecycle. [MAIN]. */
+/* World lifecycle. [MAIN]. From the first load or save an engine holds its save folder
+ * until it is destroyed or its process ends. In a folder that another one holds, load and
+ * save return BF_ERR_BUSY and nothing is written there.                      */
 BF_API bf_result   bf_world_new (bf_engine e, uint64_t seed);
-BF_API bf_result   bf_world_load(bf_engine e); /* from cfg.save_dir          */
-BF_API bf_result   bf_world_save(bf_engine e); /* explicit checkpoint        */
+/* From cfg.save_dir; an empty folder starts a new world. A damaged file does not stop
+ * this: what can be read is loaded, and bf_world_lost says what is missing. On failure
+ * there is no world to play or save, the files are untouched, and bf_last_error names
+ * the one that could not be read (BF_ERR_IO), or world.meta, without which there is no
+ * telling which world it is (BF_ERR_CORRUPT_SAVE).                           */
+BF_API bf_result   bf_world_load(bf_engine e);
+/* What the last bf_world_load could not bring back because files were damaged, in words
+ * for the player, one thing per line. "" when it is all there. Valid until the next
+ * load. The next save first keeps each damaged file as "<name>.damaged-<n>". */
+BF_API const char* bf_world_lost(bf_engine e);
+/* Explicit checkpoint, all of it or nothing: after a failure or a crash the folder
+ * still holds the save before it. BF_ERR_NOT_READY when no world is loaded. As a
+ * guest in someone else's world this writes nothing and returns BF_OK: the player's
+ * own world was saved when they joined.                                      */
+BF_API bf_result   bf_world_save(bf_engine e);
+
+/* iPadOS may end an app that holds a file lock while it is suspended, so the iPad app lets
+ * go of the save folder in the background. Until bf_world_take_back returns BF_OK the world
+ * stands still. A bf_world_save in between holds the folder only while it writes. When
+ * another copy has the world open or changed anything in the folder meanwhile, taking it
+ * back gives BF_ERR_BUSY, and this engine never saves that world again. [MAIN] */
+BF_API void        bf_world_let_go(bf_engine e);
+BF_API bf_result   bf_world_take_back(bf_engine e);
 
 /* ==========================================================================
  * 2. FRAME TICK
@@ -174,7 +198,11 @@ typedef enum bf_action_kind {
     BF_ACT_GIVE_ITEM    = 13, /* creative only: arg_i = item id to grant      */
     BF_ACT_SET_TIME_MODE= 14, /* arg_i = 0 auto, 1 always-day, 2 always-night */
     BF_ACT_SET_HYPERSPEED=15, /* v24: arg_i 0/1, creative-only 100x flight (testing) */
-    BF_ACT_EQUIP        = 16  /* v30: arg_i=inventory slot; arg_i<0 unequips arg_j */
+    BF_ACT_EQUIP        = 16, /* v30: arg_i=inventory slot; arg_i<0 unequips arg_j */
+    /* v31: temporary ray direction for touch interaction without moving camera.
+     * arg_i=1 sets it; arg_j/arg_k are camera-right/up tangent offsets * 1e6.
+     * arg_i=0 clears it. App queues set, interaction, clear in that order. */
+    BF_ACT_TOUCH_AIM    = 17
 } bf_action_kind;
 
 typedef struct bf_action {
@@ -388,7 +416,9 @@ typedef struct bf_render_frame {
 } bf_render_frame;
 
 /* ---- Frame-tick functions (defined here so bf_render_frame is complete) -- */
-/* [MAIN] Sample continuous input + advance camera/interp. real_dt seconds.  */
+/* [MAIN] Sample continuous input + advance camera/interp. real_dt seconds.
+ * Also saves the world after every minute of play, writing on another thread, and
+ * reports it with BF_EVT_SAVE_DONE.                                         */
 BF_API bf_result bf_frame_begin(bf_engine e, const bf_frame_input* in, double real_dt);
 /* [MAIN] Fill `out` with a borrowed view of this frame's render data.
  * Pointers inside remain valid until bf_frame_end(). DO NOT free.           */
@@ -459,7 +489,7 @@ typedef enum bf_event_kind {
     BF_EVT_REGION_RESTORED= 6,  /* a Dim region flipped to colour            */
     BF_EVT_PEER_JOINED    = 7,  /* co-op                                      */
     BF_EVT_PEER_LEFT      = 8,
-    BF_EVT_SAVE_DONE      = 9,
+    BF_EVT_SAVE_DONE      = 9,  /* i=0 saved, 1 failed (see bf_last_error)    */
     BF_EVT_ERROR          = 10  /* i=bf_result; non-fatal notice              */
 } bf_event_kind;
 

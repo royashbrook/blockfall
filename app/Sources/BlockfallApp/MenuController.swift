@@ -46,6 +46,12 @@ private final class BlockBackgroundView: NSView {
     private var blocks: [Block] = []
 
     override var isOpaque: Bool { true }
+    var onResize: ((NSSize) -> Void)?
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        onResize?(size)
+    }
 
     override func layout() {
         super.layout()
@@ -163,6 +169,12 @@ private final class RoundButton: NSButton {
 
 // MARK: - WorldRowView
 
+/// Starts at the top. A plain stack counts from the bottom, so the list opened on the
+/// oldest worlds.
+private final class WorldListStack: NSStackView {
+    override var isFlipped: Bool { true }
+}
+
 private protocol WorldRowDelegate: AnyObject {
     func worldRowDidTapPlay(name: String, saveDir: String)
     func worldRowDidTapDelete(name: String, saveDir: String)
@@ -190,6 +202,8 @@ private final class WorldRowView: NSView {
         let nameLabel = NSTextField(labelWithString: info.name)
         nameLabel.font = NSFont.boldSystemFont(ofSize: 17)
         nameLabel.textColor = .white
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(nameLabel)
 
@@ -259,40 +273,8 @@ private final class WorldRowView: NSView {
         delegate?.worldRowDidTapPlay(name: info.name, saveDir: info.saveDir)
     }
 
-    /// UserDefaults key for the "don't ask again" delete preference. When true,
-    /// deleting a world skips the confirmation sheet. Defaults to false (ask).
-    static let skipDeleteConfirmKey = "skipDeleteConfirm"
-
     @objc private func tappedDelete() {
-        // If the player has opted out of the confirmation, delete right away.
-        if UserDefaults.standard.bool(forKey: WorldRowView.skipDeleteConfirmKey) {
-            delegate?.worldRowDidTapDelete(name: info.name, saveDir: info.saveDir)
-            return
-        }
-
-        guard let window = self.window else { return }
-        let alert = NSAlert()
-        alert.messageText = "Delete \"\(info.name)\"?"
-        alert.informativeText = "This will erase the world forever. You can't undo this!"
-        alert.addButton(withTitle: "Delete")
-        alert.addButton(withTitle: "Keep It")
-        alert.alertStyle = .warning
-
-        // A single checkbox that lets the player skip this sheet next time.
-        let skipBox = NSButton(checkboxWithTitle: "Don't ask me again", target: nil, action: nil)
-        skipBox.state = .off
-        alert.accessoryView = skipBox
-
-        alert.beginSheetModal(for: window) { [weak self] resp in
-            if resp == .alertFirstButtonReturn {
-                guard let self = self else { return }
-                // Remember the choice only when the player confirms the delete.
-                if skipBox.state == .on {
-                    UserDefaults.standard.set(true, forKey: WorldRowView.skipDeleteConfirmKey)
-                }
-                self.delegate?.worldRowDidTapDelete(name: self.info.name, saveDir: self.info.saveDir)
-            }
-        }
+        delegate?.worldRowDidTapDelete(name: info.name, saveDir: info.saveDir)
     }
 }
 
@@ -301,6 +283,12 @@ private final class WorldRowView: NSView {
 private final class HowToPlayOverlay: NSView {
 
     var onClose: (() -> Void)?
+    private var onResize: ((NSSize) -> Void)?
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        onResize?(size)
+    }
 
     init() {
         super.init(frame: .zero)
@@ -393,20 +381,32 @@ private final class HowToPlayOverlay: NSView {
         panel.addSubview(stack)
         panel.addSubview(closeBtn)
 
+        let width = panel.widthAnchor.constraint(equalToConstant: 580)
+        width.priority = .init(490)   // below the window's own size, or the window would grow
+        let top = stack.topAnchor.constraint(equalTo: panel.topAnchor)
+        let gap = closeBtn.topAnchor.constraint(equalTo: stack.bottomAnchor)
+        let bottom = closeBtn.bottomAnchor.constraint(equalTo: panel.bottomAnchor)
+        onResize = { size in
+            let short = size.height < 640   // like the menu under it
+            stack.spacing = short ? 3 : 10
+            top.constant = short ? 10 : 28
+            gap.constant = short ? 8 : 22
+            bottom.constant = short ? -10 : -28
+        }
+        onResize?(frame.size)
+
         NSLayoutConstraint.activate([
+            width, top, gap, bottom,
             panel.centerXAnchor.constraint(equalTo: centerXAnchor),
             panel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            panel.widthAnchor.constraint(equalToConstant: 580),
+            panel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -16),
 
-            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 28),
             stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -28),
 
-            closeBtn.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 22),
             closeBtn.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
             closeBtn.widthAnchor.constraint(equalToConstant: 260),
             closeBtn.heightAnchor.constraint(equalToConstant: 50),
-            closeBtn.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -28),
         ])
     }
 
@@ -512,30 +512,20 @@ private final class NewWorldPanel: NSView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            btnRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
     }
 
     @objc private func createTapped() {
         let rawName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let worldName = rawName.isEmpty ? "My World" : rawName
         let seed = seedField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Pick a folder that doesn't already exist, so each new world is distinct
-        // (re-using a name was collapsing the whole list to one world).
-        let fm = FileManager.default
-        var uniqueName = worldName
-        var n = 2
-        while fm.fileExists(atPath: MenuController.worldsRoot.appendingPathComponent(uniqueName).path) {
-            uniqueName = "\(worldName) \(n)"; n += 1
-        }
-        let saveDir = MenuController.worldsRoot.appendingPathComponent(uniqueName).path
         do {
-            try fm.createDirectory(atPath: saveDir, withIntermediateDirectories: true, attributes: nil)
+            let world = try MenuController.makeWorldFolder(named: rawName)
+            delegate?.newWorldDidCreate(name: world.lastPathComponent, seed: seed, saveDir: world.path)
         } catch {
             showError("Couldn't create world folder: \(error.localizedDescription)")
-            return
         }
-        delegate?.newWorldDidCreate(name: uniqueName, seed: seed, saveDir: saveDir)
     }
 
     @objc private func cancelTapped() {
@@ -573,6 +563,21 @@ final class MenuController: NSObject {
     /// Called when the player taps Quit.
     var onQuit: (() -> Void)?
 
+    // The question before a world goes, its way out, and the message if that fails. The
+    // headless checks (--uitest) stand in for these three; which button deletes is not theirs.
+    lazy var present: (NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { [weak self] alert, done in
+        guard let window = self?.rootView.window else { return }
+        alert.beginSheetModal(for: window, completionHandler: done)
+    }
+    var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    var tell: (String) -> Void = { msg in
+        let alert = NSAlert()
+        alert.messageText = "Oops!"
+        alert.informativeText = msg
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
     /// Re-scan the worlds folder and rebuild the world list.
     func refresh() {
         worlds = MenuController.loadWorlds()
@@ -606,19 +611,93 @@ final class MenuController: NSObject {
         try? FileManager.default.createDirectory(at: root,
                                                   withIntermediateDirectories: true,
                                                   attributes: nil)
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-            options: [.skipsHiddenFiles])
-        else { return [] }
-
-        return entries.compactMap { url -> WorldInfo? in
-            var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-            guard isDir.boolValue else { return nil }
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+        return worldFolders(in: root).map { url in
+            let date = (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentModificationDateKey]))?
                             .contentModificationDate
-            return WorldInfo(name: url.lastPathComponent, saveDir: url.path, lastPlayed: date)
+            return WorldInfo(name: worldName(url), saveDir: url.path, lastPlayed: date)
         }.sorted { ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast) }
+    }
+
+    /// What the list calls it: its folder, with a slash if it is inside another one.
+    private static func worldName(_ world: URL) -> String {
+        world.pathComponents.dropFirst(worldsRoot.pathComponents.count).joined(separator: "/")
+    }
+
+    /// Every folder with a save in it. A slash in a name used to put the world in a folder
+    /// inside a folder, where the list never looked: those are found again here. A link to a
+    /// folder counts too, but nothing is looked for behind it: it could lead round in a circle.
+    /// `all` adds what the list leaves out, folders that are hidden or can't be read.
+    private static func worldFolders(in dir: URL, all: Bool = false) -> [URL] {
+        func inside(_ folder: URL) -> [URL]? {
+            try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: all ? [] : [.skipsHiddenFiles])
+        }
+        func isFolder(_ u: URL) -> Bool { (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+        return (inside(dir) ?? []).flatMap { entry -> [URL] in
+            let url = dir.appendingPathComponent(entry.lastPathComponent), real = url.resolvingSymlinksInPath()
+            guard let files = inside(real) else { return all && isFolder(real) ? [url] : [] }   // mostly just a file
+            let found = files.allSatisfy { isFolder($0.resolvingSymlinksInPath()) } ? [] : [url]
+            return isLink(url) ? found : found + worldFolders(in: url, all: all)
+        }
+    }
+
+    private static func isLink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+
+    /// The worlds inside the folder of another one, and where in the worlds folder each can go,
+    /// under a name that is free. The deepest come first, so none is still inside another when
+    /// that one moves.
+    private static func waysOut(of world: URL) -> [(from: URL, to: URL)] {
+        let deepestFirst = worldFolders(in: world, all: true).sorted { $0.pathComponents.count > $1.pathComponents.count }
+        return deepestFirst.reduce(into: []) { ways, inner in
+            ways.append((inner, freeFolder(named: worldName(inner), besides: ways.map(\.to))))
+        }
+    }
+
+    /// It keeps its difficulty, which goes by folder name. An earlier world may have had the new one.
+    private static func move(_ world: URL, to new: URL) throws {
+        try FileManager.default.moveItem(at: world, to: new)
+        let settings = UserDefaults.standard, key = Renderer.difficultyKey(saveDir: new.path)
+        if let level = settings.object(forKey: Renderer.difficultyKey(saveDir: world.path)) {
+            settings.set(level, forKey: key)
+        } else {
+            settings.removeObject(forKey: key)
+        }
+    }
+
+    /// Joined emoji and some scripts need these, though they count as control characters: the
+    /// joiners, and the letters that make up some flags.
+    private static let harmless = CharacterSet(charactersIn: "\u{200C}\u{200D}")
+        .union(CharacterSet(charactersIn: "\u{E0020}"..."\u{E007F}"))
+
+    /// A new, empty folder for a world. A deleted world may have had this name, so its
+    /// difficulty goes.
+    static func makeWorldFolder(named typed: String) throws -> URL {
+        let dir = freeFolder(named: typed)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        UserDefaults.standard.removeObject(forKey: Renderer.difficultyKey(saveDir: dir.path))
+        return dir
+    }
+
+    /// A place in the worlds folder where nothing is yet. The name is what the player typed,
+    /// less what a folder name can't hold: a slash would nest it, a dot in front would hide it.
+    /// `besides` are places that will be taken soon.
+    private static func freeFolder(named typed: String, besides taken: [URL] = []) -> URL {
+        let unsafe = CharacterSet(charactersIn: "/:").union(CharacterSet.controlCharacters.subtracting(harmless))
+        var safe = typed.components(separatedBy: unsafe)
+            .joined(separator: "-")
+            .drop(while: { $0 == "." || $0.isWhitespace })
+            .prefix(48).trimmingCharacters(in: .whitespacesAndNewlines)
+        while safe.utf8.count > 240 { safe.removeLast() }   // the disk allows 255; one emoji can be 25
+        let base = safe.isEmpty ? "My World" : safe
+        // Never an existing folder, so a name used twice gives two worlds.
+        var name = base, n = 2
+        while FileManager.default.fileExists(atPath: worldsRoot.appendingPathComponent(name).path)
+                || taken.contains(where: { $0.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame }) {
+            name = "\(base) \(n)"; n += 1
+        }
+        return worldsRoot.appendingPathComponent(name)
     }
 
     // ── Init ──────────────────────────────────────────────────────────────────
@@ -637,7 +716,7 @@ final class MenuController: NSObject {
 
     // ── View construction ─────────────────────────────────────────────────────
 
-    private func buildMenu(in root: NSView) {
+    private func buildMenu(in root: BlockBackgroundView) {
         root.wantsLayer = true
 
         // ── Title "BLOCKFALL" ──────────────────────────────────────────────
@@ -720,8 +799,33 @@ final class MenuController: NSObject {
         root.addSubview(newWorldPanel)
         root.addSubview(howToPlayOverlay)
 
+        // In a short window everything around the list gets smaller, so at the smallest
+        // size there is still room for worlds.
+        let titleTop = titleLabel.topAnchor.constraint(equalTo: root.topAnchor)
+        let playTop = playBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor)
+        let playHeight = playBtn.heightAnchor.constraint(equalToConstant: 62)
+        let listTop = listPanel.topAnchor.constraint(equalTo: playBtn.bottomAnchor)
+        let listBottom = listPanel.bottomAnchor.constraint(equalTo: bottomRow.topAnchor)
+        let rowBottom = bottomRow.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        let rowHeight = howBtn.heightAnchor.constraint(equalToConstant: 52)
+        let listWidth = listPanel.widthAnchor.constraint(equalToConstant: 0)
+        root.onResize = { size in
+            let short = size.height < 640
+            titleLabel.font = NSFont.boldSystemFont(ofSize: short ? 36 : 72)
+            subtitleLabel.font = NSFont.systemFont(ofSize: short ? 13 : 20, weight: .medium)
+            titleTop.constant = short ? 8 : 48
+            playTop.constant = short ? 6 : 18
+            playHeight.constant = short ? 44 : 62
+            listTop.constant = short ? 10 : 20
+            listBottom.constant = short ? -10 : -24
+            rowBottom.constant = short ? -12 : -32
+            rowHeight.constant = short ? 40 : 52
+            listWidth.constant = max(size.width * 0.72, min(size.width - 32, 600))
+        }
+        root.onResize?(root.frame.size)
+
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 48),
+            titleTop, playTop, playHeight, listTop, listBottom, rowBottom, rowHeight, listWidth,
             titleLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 20),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
@@ -729,21 +833,14 @@ final class MenuController: NSObject {
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             subtitleLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
 
-            playBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 18),
             playBtn.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             playBtn.widthAnchor.constraint(equalToConstant: 340),
-            playBtn.heightAnchor.constraint(equalToConstant: 62),
 
-            listPanel.topAnchor.constraint(equalTo: playBtn.bottomAnchor, constant: 20),
             listPanel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            listPanel.widthAnchor.constraint(equalTo: root.widthAnchor, multiplier: 0.72),
-            listPanel.bottomAnchor.constraint(equalTo: bottomRow.topAnchor, constant: -24),
 
-            bottomRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -32),
             bottomRow.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             bottomRow.widthAnchor.constraint(equalToConstant: 440),
-            howBtn.heightAnchor.constraint(equalToConstant: 52),
-            quitBtn.heightAnchor.constraint(equalToConstant: 52),
+            quitBtn.heightAnchor.constraint(equalTo: howBtn.heightAnchor),
 
             newWorldPanel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             newWorldPanel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
@@ -788,7 +885,7 @@ final class MenuController: NSObject {
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
         // Scrollable world list
-        worldListStack = NSStackView()
+        worldListStack = WorldListStack()
         worldListStack.orientation = .vertical
         worldListStack.alignment = .centerX
         worldListStack.spacing = 8
@@ -815,6 +912,9 @@ final class MenuController: NSObject {
             scrollView.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 12),
             scrollView.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -12),
             scrollView.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -12),
+            worldListStack.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            worldListStack.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            worldListStack.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
         ])
 
         rebuildWorldList()
@@ -858,29 +958,12 @@ final class MenuController: NSObject {
 
     /// One click → a fresh world with a random seed, no form. The fast path for kids.
     @objc private func quickStartTapped() {
-        let fm = FileManager.default
-        var name = "My World"
-        var n = 2
-        while fm.fileExists(atPath: MenuController.worldsRoot.appendingPathComponent(name).path) {
-            name = "My World \(n)"; n += 1
-        }
-        let saveDir = MenuController.worldsRoot.appendingPathComponent(name).path
         do {
-            try fm.createDirectory(atPath: saveDir, withIntermediateDirectories: true, attributes: nil)
+            let world = try MenuController.makeWorldFolder(named: "")
+            onPlayWorld?(world.path, world.lastPathComponent, true, UInt64.random(in: 1...999_999))
         } catch {
-            showError("Couldn't start a new world: \(error.localizedDescription)")
-            return
+            tell("Couldn't start a new world: \(error.localizedDescription)")
         }
-        let seed = UInt64.random(in: 1...999_999)
-        onPlayWorld?(saveDir, name, true, seed)
-    }
-
-    private func showError(_ msg: String) {
-        let alert = NSAlert()
-        alert.messageText = "Oops!"
-        alert.informativeText = msg
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
     }
 
     @objc private func showHowToPlay() {
@@ -904,13 +987,42 @@ extension MenuController: WorldRowDelegate {
         onPlayWorld?(saveDir, name, false, 0)   // existing world → load its save
     }
 
+    /// Always asks. The world goes to the Trash, so a wrong click can be undone. Worlds inside
+    /// its folder are other worlds: they move out first, and if one can't, nothing goes.
     func worldRowDidTapDelete(name: String, saveDir: String) {
-        do {
-            try FileManager.default.removeItem(atPath: saveDir)
-        } catch {
-            // If removal fails, just refresh the list anyway to stay consistent.
+        let world = URL(fileURLWithPath: saveDir), isLink = MenuController.isLink(world)
+        let waysOut = { isLink ? [] : MenuController.waysOut(of: world) }
+        let alert = NSAlert()
+        alert.messageText = "Move \"\(name)\" to the Trash?"
+        alert.informativeText = "It will be gone from this list. A grown-up can get it back from the Trash."
+        if isLink {
+            alert.informativeText = "This world is kept in another folder. Only the shortcut to it goes to the Trash. The world stays where it is."
         }
-        refresh()
+        let others = waysOut().map { "\"\(MenuController.worldName($0.from))\" stays in your list as \"\(MenuController.worldName($0.to))\"." }
+        if !others.isEmpty { alert.informativeText += "\n\n" + others.joined(separator: "\n") }
+        let move = alert.addButton(withTitle: "Move to Trash")
+        alert.addButton(withTitle: "Keep It")
+        alert.alertStyle = .warning
+        // Return keeps the world.
+        alert.buttons[0].hasDestructiveAction = true
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
+        present(alert) { [weak self] pressed in
+            guard let self, pressed.rawValue == move.tag else { return }
+            var moved = ""
+            do {
+                for way in waysOut() {
+                    try MenuController.move(way.from, to: way.to)
+                    moved += "\n\"\(MenuController.worldName(way.from))\" is now called \"\(MenuController.worldName(way.to))\"."
+                }
+                try self.moveToTrash(world)
+            } catch {
+                NSLog("Blockfall: could not trash %@: %@", saveDir, "\(error)")
+                self.tell("\"\(name)\" could not go to the Trash, so it is still here. Ask a grown-up to help."
+                          + (moved.isEmpty ? "" : "\n" + moved))
+            }
+            self.refresh()
+        }
     }
 }
 

@@ -50,6 +50,233 @@ private func writeTexturePNG(_ tex: MTLTexture, to path: String) {
     print("wrote shot: \(path)")
 }
 
+// #336/#337 deterministic material courtyard. This bypasses asynchronous world
+// streaming: the shipping terrain shaders draw nine fixed greedy-style pads from
+// packed BFVertex data. BF_MATERIAL_SET=constructed switches from natural terrain
+// to the shared materials used by village/city/ruin/tower/castle/utility meshes.
+// BF_MATERIAL_LIGHT selects day/dusk/interior/grey; BF_MATERIAL_VIEW selects
+// near/mid/far; BF_MATERIAL_YAW rotates around the same geometry;
+// BF_MATERIAL_STRAFE translates the camera parallel to the pads; BF_CEL selects
+// the look.
+func runTerrainMaterialFixture(savePath: String) -> Bool {
+    guard let device = MTLCreateSystemDefaultDevice(),
+          let queue = device.makeCommandQueue(),
+          let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+        print("material fixture: Metal unavailable or shader compile failed")
+        return false
+    }
+
+    let width = 960, height = 720
+    let colorDesc = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+    colorDesc.usage = [.renderTarget]
+    colorDesc.storageMode = .shared
+    let depthDesc = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .depth32Float, width: width, height: height, mipmapped: false)
+    depthDesc.usage = [.renderTarget]
+    depthDesc.storageMode = .private
+    guard let color = device.makeTexture(descriptor: colorDesc),
+          let depth = device.makeTexture(descriptor: depthDesc) else {
+        print("material fixture: texture allocation failed")
+        return false
+    }
+
+    let pipelineDesc = MTLRenderPipelineDescriptor()
+    pipelineDesc.vertexFunction = lib.makeFunction(name: "vmain")
+    pipelineDesc.fragmentFunction = lib.makeFunction(name: "fmain")
+    pipelineDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+    pipelineDesc.depthAttachmentPixelFormat = .depth32Float
+    guard let pipeline = try? device.makeRenderPipelineState(descriptor: pipelineDesc) else {
+        print("material fixture: terrain pipeline failed")
+        return false
+    }
+    let depthStateDesc = MTLDepthStencilDescriptor()
+    depthStateDesc.depthCompareFunction = .less
+    depthStateDesc.isDepthWriteEnabled = true
+    let depthState = device.makeDepthStencilState(descriptor: depthStateDesc)
+
+    struct PV {
+        var pos: UInt32
+        var normuv: UInt32
+        var material: UInt16
+        var sky: UInt8
+        var block: UInt8
+        var reserved: UInt32
+    }
+    let materialSet = ProcessInfo.processInfo.environment["BF_MATERIAL_SET"] ?? "natural"
+    let lightName = ProcessInfo.processInfo.environment["BF_MATERIAL_LIGHT"] ?? "day"
+    let fixtureSky: UInt8 = lightName == "interior" ? 3 : (lightName == "dusk" ? 8 : 15)
+    let fixtureBlock: UInt8 = lightName == "interior" ? 11 : (lightName == "dusk" ? 3 : 0)
+    func vertex(_ x: Int, _ y: Int, _ z: Int, _ normal: UInt32, _ material: UInt16) -> PV {
+        let pos = UInt32(x & 0x3f)
+            | (UInt32(y & 0x3f) << 6)
+            | (UInt32(z & 0x3f) << 12)
+        return PV(pos: pos, normuv: normal | (3 << 3), material: material,
+                  sky: fixtureSky, block: fixtureBlock, reserved: 0)
+    }
+
+    struct Tile {
+        let left: UInt16
+        let right: UInt16
+        let saturation: Float
+    }
+    let tiles: [Tile] = materialSet == "constructed" ? [
+        Tile(left: 21, right: 22, saturation: 1), // village: oak + birch log
+        Tile(left: 49, right: 4,  saturation: 1), // village roof: pine + oak boards
+        Tile(left: 4,  right: 23, saturation: 1), // floors/roofs: oak + birch boards
+        Tile(left: 3,  right: 10, saturation: 1), // tower: raw stone + laid cobble
+        Tile(left: 8,  right: 24, saturation: 1), // city/castle: stone + clay brick
+        Tile(left: 29, right: 8,  saturation: 1), // ruin: mossy stone + remaining wall
+        Tile(left: 28, right: 52, saturation: 1), // bed/bench: wool + stitched quilt
+        Tile(left: 31, right: 53, saturation: 1), // loot barrel + iron hoops/gates
+        Tile(left: 33, right: 30, saturation: 1), // door + crafting/workstand wood
+    ] : [
+        Tile(left: 1,  right: 1,  saturation: 1),    // grass
+        Tile(left: 2,  right: 2,  saturation: 1),    // dirt
+        Tile(left: 6,  right: 6,  saturation: 1),    // sand
+        Tile(left: 11, right: 11, saturation: 1),    // gravel
+        Tile(left: 14, right: 14, saturation: 1),    // clay
+        Tile(left: 12, right: 12, saturation: 1),    // snow
+        Tile(left: 13, right: 13, saturation: 1),    // ice
+        Tile(left: 2,  right: 14, saturation: 1),    // swamp dirt + clay pockets
+        Tile(left: 15, right: 16, saturation: 0.18), // Grey stone + dirt
+    ]
+
+    var vertices: [PV] = []
+    var indices: [UInt32] = []
+    var ranges: [Range<Int>] = []
+    func quad(_ a: PV, _ b: PV, _ c: PV, _ d: PV) {
+        let base = UInt32(vertices.count)
+        vertices.append(contentsOf: [a, b, c, d])
+        indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+    }
+    for (index, tile) in tiles.enumerated() {
+        let col = index % 3, row = index / 3
+        let x0 = 2 + col * 10, xMid = x0 + 3, x1 = x0 + 7
+        let z0 = 2 + row * 10, z1 = z0 + 7
+        let first = indices.count
+        quad(vertex(x0,   1, z0, 2, tile.left),  vertex(x0,   1, z1, 2, tile.left),
+             vertex(xMid, 1, z1, 2, tile.left),  vertex(xMid, 1, z0, 2, tile.left))
+        quad(vertex(xMid, 1, z0, 2, tile.right), vertex(xMid, 1, z1, 2, tile.right),
+             vertex(x1,   1, z1, 2, tile.right), vertex(x1,   1, z0, 2, tile.right))
+        // Exposed front/right banks exercise side-face and turf-contact language.
+        quad(vertex(x0, 0, z0, 5, tile.left), vertex(x0, 1, z0, 5, tile.left),
+             vertex(x1, 1, z0, 5, tile.left), vertex(x1, 0, z0, 5, tile.left))
+        quad(vertex(x1, 0, z0, 0, tile.right), vertex(x1, 1, z0, 0, tile.right),
+             vertex(x1, 1, z1, 0, tile.right), vertex(x1, 0, z1, 0, tile.right))
+        if materialSet == "constructed" {
+            // A four-block rear wall exposes the upright grain/course language at
+            // structure scale while the courtyard floor keeps top-face boards,
+            // end grain, roof courses, fabric, and wear visible in the same frame.
+            let yTop = 5
+            quad(vertex(x0,   1, z1, 5, tile.left),  vertex(x0,   yTop, z1, 5, tile.left),
+                 vertex(xMid, yTop, z1, 5, tile.left),  vertex(xMid, 1, z1, 5, tile.left))
+            quad(vertex(xMid, 1, z1, 5, tile.right), vertex(xMid, yTop, z1, 5, tile.right),
+                 vertex(x1,   yTop, z1, 5, tile.right), vertex(x1, 1, z1, 5, tile.right))
+        }
+        ranges.append(first..<indices.count)
+    }
+    guard let vertexBuffer = device.makeBuffer(
+              bytes: vertices, length: vertices.count * MemoryLayout<PV>.stride,
+              options: .storageModeShared),
+          let indexBuffer = device.makeBuffer(
+              bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride,
+              options: .storageModeShared) else {
+        print("material fixture: geometry allocation failed")
+        return false
+    }
+
+    func lookView(_ eye: SIMD3<Float>, _ target: SIMD3<Float>) -> simd_float4x4 {
+        let forward = simd_normalize(target - eye)
+        let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
+        let up = simd_cross(right, forward)
+        return simd_float4x4(
+            SIMD4<Float>(right.x, up.x, -forward.x, 0),
+            SIMD4<Float>(right.y, up.y, -forward.y, 0),
+            SIMD4<Float>(right.z, up.z, -forward.z, 0),
+            SIMD4<Float>(-simd_dot(right, eye), -simd_dot(up, eye),
+                         simd_dot(forward, eye), 1))
+    }
+
+    let viewName = ProcessInfo.processInfo.environment["BF_MATERIAL_VIEW"] ?? "near"
+    let distance: Float = viewName == "far" ? 92 : (viewName == "mid" ? 58 : 36)
+    let yawDegrees = Float(ProcessInfo.processInfo.environment["BF_MATERIAL_YAW"] ?? "0") ?? 0
+    let yaw = yawDegrees * .pi / 180
+    let center = SIMD3<Float>(14.5, 0.5, 14.5)
+    let strafe = Float(ProcessInfo.processInfo.environment["BF_MATERIAL_STRAFE"] ?? "0") ?? 0
+    let strafeOffset = SIMD3<Float>(cos(yaw) * strafe, 0, sin(yaw) * strafe)
+    let target = center + strafeOffset
+    let eye = target + SIMD3<Float>(sin(yaw) * distance * 0.62,
+                                    distance * 0.58,
+                                    -cos(yaw) * distance * 0.62)
+    let viewProj = Renderer.perspective(fovy: 0.92, aspect: Float(width) / Float(height),
+                                        near: 0.05, far: 512) * lookView(eye, target)
+    let sunY: Float = lightName == "dusk" ? -0.22 : -1.0
+    let sun = simd_normalize(SIMD3<Float>(-0.45, sunY, 0.38))
+    let clear: MTLClearColor
+    switch lightName {
+    case "dusk":
+        clear = MTLClearColor(red: 0.28, green: 0.17, blue: 0.30, alpha: 1)
+    case "interior":
+        clear = MTLClearColor(red: 0.08, green: 0.07, blue: 0.09, alpha: 1)
+    case "grey":
+        clear = MTLClearColor(red: 0.15, green: 0.16, blue: 0.19, alpha: 1)
+    default:
+        clear = MTLClearColor(red: 0.16, green: 0.24, blue: 0.34, alpha: 1)
+    }
+
+    guard let command = queue.makeCommandBuffer() else { return false }
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = color
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    pass.colorAttachments[0].clearColor = clear
+    pass.depthAttachment.texture = depth
+    pass.depthAttachment.loadAction = .clear
+    pass.depthAttachment.storeAction = .dontCare
+    pass.depthAttachment.clearDepth = 1
+    guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
+    encoder.setRenderPipelineState(pipeline)
+    encoder.setDepthStencilState(depthState)
+    encoder.setCullMode(.none)
+    encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
+    var wind = WindUniforms(wallClockSecs: 0, rainStrength: 0)
+    encoder.setVertexBytes(&wind, length: MemoryLayout<WindUniforms>.stride, index: 3)
+    encoder.setFragmentBytes(&wind, length: MemoryLayout<WindUniforms>.stride, index: 3)
+    var water = WaterUniforms(wallClockSecs: 0, underwater: 0, reflectScale: 0, shadowScale: 0,
+                              cameraPosW: SIMD4<Float>(eye.x, eye.y, eye.z, 0),
+                              sunDirTime: SIMD4<Float>(sun.x, sun.y, sun.z, 0.25))
+    water.celShade = ProcessInfo.processInfo.environment["BF_CEL"] == "1" ? 1 : 0
+    water.pbrStr = 0
+    encoder.setFragmentBytes(&water, length: MemoryLayout<WaterUniforms>.stride, index: 2)
+    for (index, tile) in tiles.enumerated() {
+        let saturation = lightName == "grey" ? 0.18 : tile.saturation
+        var uniforms = Uniforms(
+            viewProj: viewProj,
+            chunkOrigin: SIMD4<Float>(0, 0, 0, saturation),
+            sunDirTime: SIMD4<Float>(sun.x, sun.y, sun.z, 0.25),
+            lightViewProj: matrix_identity_float4x4,
+            dimSatN: SIMD4<Float>(saturation, saturation, saturation, 0))
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        let range = ranges[index]
+        encoder.drawIndexedPrimitives(
+            type: .triangle, indexCount: range.count, indexType: .uint32,
+            indexBuffer: indexBuffer,
+            indexBufferOffset: range.lowerBound * MemoryLayout<UInt32>.stride)
+    }
+    encoder.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    guard command.status == .completed,
+          let image = cgImageFromTexture(color),
+          writeCGImagePNG(image, to: savePath) else {
+        print("material fixture: render or PNG write failed")
+        return false
+    }
+    print("material fixture: set=\(materialSet), light=\(lightName), \(viewName), yaw=\(yawDegrees), strafe=\(strafe), cel=\(water.celShade) -> \(savePath)")
+    return true
+}
+
 // Maximum coherent horizontal/vertical step in the ray-only A/B difference over
 // the sky. The broken #274 shader scored ~0.60 byte levels because one boundary
 // continued for hundreds of pixels; the depth-radial path stays below 0.06 at the
@@ -228,7 +455,7 @@ func harnessUploadShadowVolume(_ device: MTLDevice, _ e: bf_engine,
     return (tex, coarse, origin, dimsV)
 }
 
-private func residentFootprintMB() -> Double {
+func residentFootprintMB() -> Double {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
     let kr = withUnsafeMutablePointer(to: &info) {
@@ -237,6 +464,106 @@ private func residentFootprintMB() -> Double {
         }
     }
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576.0 : 0
+}
+
+/// Is there nothing at `path`, or only an empty folder? Anything that can't be read counts as full.
+private func folderIsFree(_ path: String) -> Bool {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: path) else { return true }
+    guard let names = try? fm.contentsOfDirectory(atPath: path) else { return false }
+    return names.allSatisfy { $0 == ".DS_Store" }
+}
+
+/// #361: how long the view takes to fill after loading a world, what flying flat out costs per
+/// frame, and how far behind the streaming is when the flight ends. `frame` renders one frame
+/// and returns its whole, engine and acquire milliseconds (acquire is all of
+/// bf_frame_acquire_render: remeshing and building the draw lists). `liveBuffers` counts mesh buffers, which
+/// tells when the land itself has all appeared. Lighting and borders go on settling after that.
+/// It draws 60 frames a second, like the game. The engine does a little of the work in each frame,
+/// so drawing them as fast as possible hid that the view needed thousands of them. That is also
+/// why every time comes with its number of frames.
+private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
+                         liveBuffers: () -> Int,
+                         frame: (_ flying: Bool) -> (Double, Double, Double)) -> Bool {
+    struct Phase {
+        var whole: [Double] = [], engine: [Double] = [], acquire: [Double] = [], backlog: [Double] = []
+        var at: [Double] = [], live: [Int] = []
+        /// Until the number of mesh buffers stayed within 1% of its last value.
+        func land() -> (seconds: Double, frames: Int) {
+            guard let start = at.first, let end = live.last else { return (0, 0) }
+            let i = live.lastIndex { abs($0 - end) * 100 > end } ?? 0
+            return (at[i] - start, i + 1)
+        }
+        /// Only the frames of the first seconds. A phase that ends sooner has no quiet tail to
+        /// water down its slow frames, so whole phases can't be compared with each other.
+        func first(_ seconds: Double) -> Phase {
+            guard let start = at.first else { return self }
+            let n = at.firstIndex { $0 - start > seconds } ?? at.count
+            var p = Phase()
+            p.whole = Array(whole.prefix(n)); p.engine = Array(engine.prefix(n))
+            p.acquire = Array(acquire.prefix(n)); p.backlog = Array(backlog.prefix(n))
+            return p
+        }
+        func json() -> String {
+            func stats(_ xs: [Double]) -> String {
+                let s = xs.sorted()
+                guard !s.isEmpty else { return "null" }
+                let worst = s.suffix(max(1, s.count / 100))
+                return String(format: "{ \"median\": %.3f, \"slowest_1pct\": %.3f, \"max\": %.3f, \"mean\": %.3f }",
+                              s[s.count / 2], worst.reduce(0, +) / Double(worst.count), s[s.count - 1],
+                              s.reduce(0, +) / Double(s.count))
+            }
+            return "{ \"frames\": \(whole.count), \"frame_ms\": \(stats(whole)), \"engine_ms\": \(stats(engine)), "
+                + "\"acquire_ms\": \(stats(acquire)), \"backlog\": \(stats(backlog)) }"
+        }
+    }
+    var active: Int32 = 0, target: Int32 = 0, backlog: UInt32 = 0
+    func step(_ phase: inout Phase, flying: Bool) {
+        let next = CACurrentMediaTime() + 1.0 / 60
+        let ms = frame(flying)
+        _ = bf_debug_stream_status(e, &active, &target, &backlog)
+        phase.whole.append(ms.0); phase.engine.append(ms.1); phase.acquire.append(ms.2)
+        phase.backlog.append(Double(backlog))
+        phase.at.append(CACurrentMediaTime()); phase.live.append(liveBuffers())
+        // Not a sleep: macOS can make those 10 ms too long for a program without a window.
+        while CACurrentMediaTime() < next {}
+    }
+    // Full radius and next to nothing left to generate or mesh. Water, footprints and shadows
+    // keep a few chunks busy for ever, so an empty backlog is not the test.
+    // It goes on for at least `least` seconds, full or not.
+    func fill(_ phase: inout Phase, least: Double = 0) -> (seconds: Double, frames: Int)? {
+        let start = CACurrentMediaTime()
+        var filled: (Double, Int)?
+        repeat {
+            step(&phase, flying: false)
+            let now = CACurrentMediaTime() - start
+            if filled == nil && active == target && backlog <= 16 { filled = (now, phase.at.count) }
+            if filled != nil && now >= least { return filled }
+        } while CACurrentMediaTime() - start < 180
+        return nil
+    }
+    var load = Phase(), fly = Phase(), rest = Phase()
+    let loadStart = CACurrentMediaTime()
+    guard bf_world_load(e) == BF_OK else { print("FAIL: perf world did not load"); return false }
+    let loadCall = CACurrentMediaTime() - loadStart
+    guard let filled = fill(&load, least: 10) else {
+        print("FAIL: the view never filled (radius \(active) of \(target), \(backlog) left)")
+        return false
+    }
+    let flyStart = CACurrentMediaTime()
+    while CACurrentMediaTime() - flyStart < seconds { step(&fly, flying: true) }
+    guard let caughtUp = fill(&rest) else { print("FAIL: the view never caught up"); return false }
+    func both(_ name: String, _ x: (seconds: Double, frames: Int)) -> String {
+        "\"\(name)_s\": \(String(format: "%.3f", x.seconds)), \"\(name)_frames\": \(x.frames), "
+    }
+    let json = "{ \"load_call_s\": \(String(format: "%.3f", loadCall)), "
+        + both("fill", filled) + both("land", load.land())
+        + both("catch_up", caughtUp) + both("catch_up_land", rest.land()) + "\"radius\": \(target), "
+        + "\"footprint_mb\": \(String(format: "%.0f", residentFootprintMB())), "
+        + "\"first_10s\": \(load.first(10).json()), \"filling\": \(load.json()), \"flying\": \(fly.json()), \"catching_up\": \(rest.json()) }"
+    print("FILLPERF \(json)")
+    if let path = jsonPath { try? json.write(toFile: path, atomically: true, encoding: .utf8) }
+    return true
 }
 
 func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) -> Bool {
@@ -318,7 +645,21 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     var cfg = bf_engine_config()
     cfg.abi_version = BF_ABI_VERSION; cfg.role = BF_ROLE_SINGLEPLAYER; cfg.start_mode = BF_MODE_SURVIVAL
     cfg.render_distance_chunks = 24                      // match the game (async gen + culling, #25/#5)
-    let perfSaveDir = ProcessInfo.processInfo.environment["BF_PERF_SAVE_DIR"] ?? (NSTemporaryDirectory() + "bf_perf")
+    // #361 BF_PERF_FILL=1: make a new world, save it and load it again, time how long the view
+    // takes to fill, then fly flat out for the given seconds and time how long it takes to
+    // catch up.
+    let fillMode = shotPath == nil && ProcessInfo.processInfo.environment["BF_PERF_FILL"] == "1"
+    if fillMode { cfg.start_mode = BF_MODE_CREATIVE }
+    // Every run makes a new world, and saves it: at once in fill mode, or when the engine saves
+    // by itself after a minute. So a folder named here must be empty, or a real world in it
+    // would be written over.
+    let namedSaveDir = ProcessInfo.processInfo.environment["BF_PERF_SAVE_DIR"]
+    if let dir = namedSaveDir, !folderIsFree(dir) {
+        print("FAIL: BF_PERF_SAVE_DIR is not empty, and this run would write over what is in it: \(dir)")
+        return false
+    }
+    let perfSaveDir = namedSaveDir
+        ?? (NSTemporaryDirectory() + (fillMode ? "bf_perf_fill_\(UUID().uuidString)" : "bf_perf"))
     cfg.content_dir = persistentCString("."); cfg.save_dir = persistentCString(perfSaveDir)
     cfg.player_name = persistentCString("perf")
     var err = BF_OK
@@ -350,6 +691,12 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         } else {
             print("WARN: BF_PERF_CAMERA expected x,y,z,yaw,pitch")
         }
+    }
+
+    if fillMode {
+        // Clear of every hill, looking slightly down, the way a player flies.
+        bf_debug_set_camera(e, 8.5, 90, 8.5, 0.6, -0.25)
+        guard bf_world_save(e) == BF_OK else { print("FAIL: perf world did not save"); return false }
     }
 
     // ---- Render targets (full size; shadow map at the live 2048) ----------
@@ -432,6 +779,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     // #179: accumulated look-yaw so a shot can aim at an ABSOLUTE heading
     // (BF_SHOT_SETYAW) — the engine spawns procedural worlds at yaw 0.6.
     var yawAccum: Float = 0
+    var sprinting = false
     @discardableResult
     func renderOneFrame(pitch: Float = 0, yaw: Float = 0.004, forward: Float = 1) -> PerfFrameStats {
         let frameStart = CACurrentMediaTime()
@@ -449,6 +797,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         // dedicated entity stress comparison stays on the fixed view above.
         var input = bf_frame_input(); input.move_forward = appliedForward; input.look_yaw_delta = appliedYaw
         input.look_pitch_delta = pitch   // #52 shot mode tilts down to frame ground props
+        input.sprint = sprinting ? 1 : 0
         let engineStart = CACurrentMediaTime()
         _ = bf_frame_begin(e, &input, dt)
         let updateMs = (CACurrentMediaTime() - engineStart) * 1000.0
@@ -965,6 +1314,15 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
             entityTriangles: UInt64(entR.lastBodyTriangles))
     }
 
+    if fillMode {
+        return runFillPerf(e, seconds: seconds, jsonPath: jsonPath,
+                           liveBuffers: { registry.stats().liveBuffers }) { flying in
+            sprinting = flying
+            let s = renderOneFrame(yaw: 0, forward: flying ? 1 : 0)
+            return (s.frameMs, s.engineMs, s.acquireMs)
+        }
+    }
+
     // Warm up: stream the world in for ~3 s before measuring.
     while CACurrentMediaTime() - start < 3.0 { renderOneFrame() }
 
@@ -1198,7 +1556,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
                  fpsSamples.count, seconds, median, low1, frameMsMedian, encodeMsMedian,
                  gpuMsMedian, drawsMedian, indicesMedian, entitiesMedian, entityPartsMedian,
                  entityTrianglesMedian, peakMem,
-                 (passFps && passMem) ? "PASS (dev box)" : "below gate"))
+                 (passFps && passMem) ? "meets the 60/30 FPS target" : "BELOW the 60/30 FPS target"))
     print(String(format: "HITCH: frame p99 %.2f ms max %.2f ms (%d >=33.3ms); engine p99 %.2f ms max %.2f ms",
                  frameMsP99, frameMsMax, hitchFrames, engineMsP99, engineMsMax))
     print(String(format: "ENGINE PHASES: update p99 %.2f ms max %.2f ms; acquire/remesh p99 %.2f ms max %.2f ms",
@@ -2115,10 +2473,11 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     alloc.user = Unmanaged.passUnretained(registry).toOpaque()
     alloc.alloc = allocTrampoline; alloc.free_ = freeTrampoline
     _ = bf_set_gpu_allocator(e, &alloc)
-    // #183: seed 99, not 2026. The latitude bands (#181) turned seed 2026's fixed test
-    // region into water/sand with zero verifiable ground points, and the inconclusive-skip
-    // (#145) silently ate the coverage. Seed 99 gives ~1020 ground points with ~98 shadowed.
-    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 99
+    // The region has to hold open ground with shadows on it, and that moves when world
+    // generation changes: 2026 turned into water (#183) and later 99 did too. Seed 7 has
+    // about 800 ground points with 400 of them in shadow. Too few is a failure below, so
+    // the next such change asks for a new seed instead of switching the check off.
+    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 7
     _ = bf_world_new(e, seed)
 
     let W = 640, H = 480
@@ -2137,10 +2496,12 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     // resident (draw_count healthy for several consecutive frames) before sampling. Async streaming
     // timing varies across process runs, so a fixed frame budget occasionally sampled an
     // under-streamed world and reported 0 ground points (a false RED). (#145)
+    // The chunks load on other threads, so the limit is time: a fast machine ran through
+    // any number of frames before the first chunk was there.
     // #197: turn to a CANONICAL heading before the walk so the sampled region does
     // not move when the gameplay spawn facing changes (spawn now faces north). Probe
-    // the spawn yaw, then steer to the historical 0.6 heading that gives this seed
-    // its shadowed test region (~1020 points, ~98 shadowed).
+    // the spawn yaw, then steer to the historical 0.6 heading the test
+    // region was picked with.
     do {
         registry.currentFrame = 5000
         var probe = bf_frame_input()
@@ -2157,8 +2518,8 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     }
     var streamHealthy = 0
     var sf = 0
-    let maxStreamFrames = 500
-    while sf < maxStreamFrames {
+    let streamUntil = CACurrentMediaTime() + 60
+    while CACurrentMediaTime() < streamUntil {
         registry.currentFrame = sf
         var input = bf_frame_input()
         input.move_forward = (sf < walkFrames) ? 1 : 0
@@ -2170,6 +2531,7 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
         if sf >= walkFrames {
             if dc > 150 { streamHealthy += 1 } else { streamHealthy = 0 }
             if streamHealthy >= 20 { break }
+            usleep(4000)
         }
         sf += 1
     }
@@ -2422,11 +2784,9 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
 
     if strict {
         if counted < 30 {
-            // Too few points means the region did not stream in for this run (async timing), which
-            // is no data, not a shadow regression. Skip as inconclusive instead of false-failing
-            // the gate; the warm-up above already waits for residency so this is now rare. (#145)
-            print("WORLD-FIXED: SKIP (inconclusive) - only \(counted) verifiable ground points; region under-streamed this run")
-            return true
+            // No data is not a pass. (Without a GPU the test already ended above, as SKIP.)
+            print("WORLD-FIXED FAIL: the check did not run, only \(counted) ground points to compare. If world generation changed, pick another seed.")
+            return false
         }
         // The scene must actually contain shadows, or the test proves nothing.
         if shadowedPts < 5 {

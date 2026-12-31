@@ -1,0 +1,810 @@
+// ============================================================================
+// Blockfall — headless checks of the menus, panels and keys (#360)
+// `--uitest [folder]` works the real views without ever showing a window, and
+// saves pictures of them when given a folder. ci/check.sh runs it on a copy of
+// the app that has its own preferences and home folder, so it can never touch
+// a player's worlds or settings. It refuses to run any other way.
+// ============================================================================
+import AppKit
+import CBlockcore
+import Metal
+
+final class UITests: NSObject {
+    private var failures = 0
+    private let shots: String?
+    private var section = ""
+
+    init(shots: String?) { self.shots = shots }
+
+    func run() -> Bool {
+        let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] ?? ""
+        let root = MenuController.worldsRoot.resolvingSymlinksInPath().path
+        guard !home.isEmpty, Bundle.main.bundleIdentifier != "com.blockfall.game",
+              root.hasPrefix(URL(fileURLWithPath: home).resolvingSymlinksInPath().path + "/") else {
+            print("UITEST FAIL: run this through ci/check.sh, it needs its own preferences and home folder")
+            return false
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+
+        deletingAWorld()
+        worldsInsideAWorld()
+        linkedWorlds()
+        theWorldList()
+        if let device = MTLCreateSystemDefaultDevice() {
+            GameView.movesCursor = false
+            playingAWorld(device)
+            movedWorldOpens(device)
+            heldKeys(device)
+            onePress(device)
+            pauseMenu(device)
+            characterEditor(device)
+            anotherApp(device)
+            aDamagedWorld(device)
+            leavingWithoutASave(device)
+            openTwice(device)
+            minimapArrow()
+            loadedInTheBackground(device)
+            leftAlone(device)
+        } else {
+            print("SKIP: the checks that play a world (no Metal device)")
+        }
+
+        print(failures == 0 ? "UITEST OK" : "UITEST FAIL: \(failures) problem(s)")
+        return failures == 0
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    private func begin(_ name: String) { section = name; print("uitest: \(name)") }
+
+    private func check(_ ok: Bool, _ what: @autoclosure () -> String) {
+        if !ok { failures += 1; print("  FAIL (\(section)): \(what())") }
+    }
+
+    private func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
+        v.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + v.subviews.flatMap { all(type, in: $0) }
+    }
+
+    private func button(_ title: String, in v: NSView) -> NSButton? {
+        all(NSButton.self, in: v).first { $0.title == title || $0.attributedTitle.string == title }
+    }
+
+    /// Lay a view out at a size and, when pictures were asked for, save one.
+    private func shot(_ v: NSView, _ size: NSSize, _ name: String) {
+        v.frame = NSRect(origin: .zero, size: size)
+        v.layoutSubtreeIfNeeded()
+        check(v.frame.size == size, "\(name) can't get as small as \(size), it became \(v.frame.size)")
+        guard let shots, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?
+            .write(to: URL(fileURLWithPath: shots).appendingPathComponent(name + ".png"))
+    }
+
+    /// An empty worlds folder holding these worlds, the first one played last.
+    private func makeWorlds(_ names: [String]) {
+        let fm = FileManager.default, root = MenuController.worldsRoot
+        try? fm.removeItem(at: root)
+        for (i, name) in names.enumerated() {
+            let dir = root.appendingPathComponent(name)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? Data(name.utf8).write(to: dir.appendingPathComponent("world.meta"))   // to know it again
+            try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400 * Double(i + 1))],
+                                  ofItemAtPath: dir.path)
+        }
+    }
+
+    // ---- the menu ----------------------------------------------------------
+
+    private func deletingAWorld() {
+        begin("deleting a world")
+        makeWorlds(["Castle"])
+        let castle = MenuController.worldsRoot.appendingPathComponent("Castle")
+        UserDefaults.standard.set(true, forKey: "skipDeleteConfirm")   // what 0.1.0 may have left behind
+        let menu = MenuController()
+        var asked: [NSAlert] = [], said: [String] = [], press = "Keep It", trashWorks = true
+        let bin = FileManager.default.temporaryDirectory.appendingPathComponent("bf-uitest-bin-\(getpid())")
+        defer { try? FileManager.default.removeItem(at: bin) }
+        menu.present = { [self] alert, done in asked.append(alert); answer(alert, press, done) }
+        menu.tell = { said.append($0) }
+        menu.moveToTrash = {
+            guard trashWorks else { throw CocoaError(.fileWriteNoPermission) }
+            try FileManager.default.moveItem(at: $0, to: bin)
+        }
+        func delete() { button("🗑", in: menu.rootView)?.performClick(nil) }
+
+        // Everything that is not a click on "Move to Trash" keeps the world.
+        for way in ["Esc", "Return", "Keep It"] {
+            press = way
+            delete()
+            check(FileManager.default.fileExists(atPath: castle.path), "\(way) must keep the world")
+        }
+        check(asked.count == 3, "it must always ask, even with the old \"don't ask again\" set")
+        check(asked.first?.messageText.contains("Castle") == true, "the question must name the world")
+        check(asked.first?.accessoryView == nil, "there must be no way to switch the question off")
+
+        press = "Move to Trash"; trashWorks = false
+        delete()
+        check(FileManager.default.fileExists(atPath: castle.appendingPathComponent("world.meta").path),
+              "a world that can't go to the Trash must stay")
+        check(said.count == 1 && said[0].contains("Castle"), "it must say the world is still here")
+        check(button("🗑", in: menu.rootView) != nil, "and it must stay in the list")
+
+        trashWorks = true
+        delete()
+        check(!FileManager.default.fileExists(atPath: castle.path), "the world must leave the worlds folder")
+        check(FileManager.default.fileExists(atPath: bin.appendingPathComponent("world.meta").path),
+              "the world must be in the Trash, whole")
+        check(button("🗑", in: menu.rootView) == nil, "and it must leave the list")
+    }
+
+    /// What NSAlert answers when this button is clicked, or when this key is pressed.
+    private func answer(_ alert: NSAlert, _ press: String, _ done: (NSApplication.ModalResponse) -> Void) {
+        alert.layout()
+        var pressed = alert.buttons.first { $0.title == press }
+        if let (code, text) = ["Esc": (53, "\u{1b}"), "Return": (36, "\r")][press] {
+            // The real alert decides which button a key means. Only its clicks go to us.
+            for b in alert.buttons { b.target = self; b.action = #selector(keyPressed(_:)) }
+            keyed = nil
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                        windowNumber: alert.window.windowNumber, context: nil, characters: text,
+                                        charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code)) {
+                _ = alert.window.performKeyEquivalent(with: e)
+            }
+            pressed = keyed
+            if pressed == nil { return }   // the key means nothing here and the question stays
+        }
+        guard let pressed else { check(false, "no button \(press)"); return }
+        done(NSApplication.ModalResponse(rawValue: pressed.tag))   // NSAlert's own numbering
+    }
+    private var keyed: NSButton?
+    @objc private func keyPressed(_ b: NSButton) { keyed = b }
+
+    /// Deleting `Cats` must not take `Cats/Dogs` with it, which only sits in its folder.
+    private func worldsInsideAWorld() {
+        begin("worlds inside a world")
+        let fm = FileManager.default, root = MenuController.worldsRoot
+        makeWorlds(["Cats", "Cats/Dogs", "Zoo", "Cats-Dogs", "Cats/Dogs/Fish", "Cats/.hidden"])
+        UserDefaults.standard.set(0, forKey: "difficulty.Dogs")
+        // Fish has no difficulty of its own. An earlier world with its new name had.
+        UserDefaults.standard.removeObject(forKey: "difficulty.Fish")
+        UserDefaults.standard.set(2, forKey: "difficulty.Cats-Dogs-Fish")
+        // What a repaired world keeps beside its files, and another copy of the game playing Dogs.
+        for name in ["Cats", "Cats/Dogs"] {
+            for copy in ["map.dat.damaged-1", "world.meta.damaged-2"] {
+                try? Data("BF".utf8).write(to: root.appendingPathComponent(name).appendingPathComponent(copy))
+            }
+        }
+        let played = Darwin.open(root.appendingPathComponent("Cats/Dogs").path, O_RDONLY)
+        defer { close(played) }
+        check(flock(played, LOCK_EX | LOCK_NB) == 0, "control: Dogs is locked")
+        let menu = MenuController()
+        var question = "", said: [String] = [], binned: [String] = []
+        menu.present = { [self] alert, done in
+            question = alert.informativeText
+            answer(alert, "Move to Trash", done)
+        }
+        menu.tell = { said.append($0) }
+        menu.moveToTrash = { url in
+            // Everything that would go: the worlds in it, by what their files say.
+            let files = fm.enumerator(at: url, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+            binned += files.filter { $0.lastPathComponent == "world.meta" }.compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+            try fm.removeItem(at: url)
+        }
+        func delete(_ name: String) {
+            all(NSButton.self, in: menu.rootView).first { del in
+                del.title == "🗑" && all(NSTextField.self, in: del.superview!).contains { $0.stringValue == name }
+            }?.performClick(nil)
+        }
+        /// Every world in the list: what it is called now, and which one it was.
+        func listed() -> [String: String] {
+            var worlds: [String: String] = [:]
+            menu.onPlayWorld = { dir, name, _, _ in
+                worlds[name] = (try? String(contentsOfFile: dir + "/world.meta", encoding: .utf8)) ?? "nothing"
+            }
+            all(NSButton.self, in: menu.rootView).filter { $0.title == "▶  Play" }.forEach { $0.performClick(nil) }
+            return worlds
+        }
+
+        // They can't be moved out: nothing at all may go.
+        try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        delete("Cats")
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        check(binned.isEmpty, "a world inside could not move out, but these went to the Trash: \(binned)")
+        check(said.count == 1 && said.first?.contains("Cats") == true, "it must say that Cats is still here")
+        check(listed()["Cats"] == "Cats" && listed()["Cats/Dogs"] == "Cats/Dogs", "both must still be there, not \(listed())")
+
+        delete("Cats")
+        check(question.contains("Cats/Dogs"), "the question must say what happens to Cats/Dogs, it says: \(question)")
+        check(!question.contains("damaged"), "a kept copy of a file is not a world: \(question)")
+        check(binned == ["Cats"], "only Cats may go to the Trash, not \(binned.sorted())")
+        let now = listed()
+        check(now.values.sorted() == ["Cats-Dogs", "Cats/.hidden", "Cats/Dogs", "Cats/Dogs/Fish", "Zoo"],
+              "every other world must be in the list and be itself, not \(now)")
+        check(now["Zoo"] == "Zoo" && now["Cats-Dogs"] == "Cats-Dogs", "a world that was there may not be written over")
+        if let dogs = now.first(where: { $0.value == "Cats/Dogs" })?.key {
+            check(!dogs.contains("/"), "Cats/Dogs must be at the top now, not at \(dogs)")
+            check(UserDefaults.standard.object(forKey: "difficulty." + dogs) as? Int == 0, "it must keep its difficulty")
+            check(fm.fileExists(atPath: root.appendingPathComponent(dogs + "/map.dat.damaged-1").path), "and all its files")
+        }
+        for (name, was) in now where was.hasPrefix("Cats/") {
+            check(question.contains("\"\(was)\" stays in your list as \"\(name)\"."), "\(was) is \(name) now, the question said: \(question)")
+        }
+        check(now["Cats-Dogs-Fish"] == "Cats/Dogs/Fish", "control: Fish got the name of the earlier world")
+        check(UserDefaults.standard.object(forKey: "difficulty.Cats-Dogs-Fish") == nil, "Fish must not get the difficulty of an earlier world")
+
+        // The first one moves out, the second one can't.
+        makeWorlds(["Cats", "Cats/Dogs", "Cats/Dogs/Fish"])
+        menu.refresh()
+        said = []; binned = []
+        try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.appendingPathComponent("Cats").path)
+        delete("Cats")
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Cats").path)
+        check(binned.isEmpty, "Dogs could not move out, but these went to the Trash: \(binned)")
+        check(listed() == ["Cats": "Cats", "Cats/Dogs": "Cats/Dogs", "Cats-Dogs-Fish": "Cats/Dogs/Fish"], "control: only Fish moved, \(listed())")
+        check(said.first?.contains("\"Cats/Dogs/Fish\" is now called \"Cats-Dogs-Fish\".") == true, "it must say what moved already, it said \(said)")
+        check(said.first?.contains("\"Cats/Dogs\" is now") == false, "and not that Dogs did, it said \(said)")
+    }
+
+    /// A world folder that is a link to somewhere else.
+    private func linkedWorlds() {
+        begin("a linked world")
+        let fm = FileManager.default, root = MenuController.worldsRoot
+        makeWorlds(["Here"])
+        let away = root.deletingLastPathComponent().appendingPathComponent("elsewhere"), link = root.appendingPathComponent("Far")
+        try? fm.removeItem(at: away)
+        try? fm.createDirectory(at: away.appendingPathComponent("Deep"), withIntermediateDirectories: true)
+        for dir in [away, away.appendingPathComponent("Deep")] { try? Data("Far".utf8).write(to: dir.appendingPathComponent("world.meta")) }
+        try? fm.createSymbolicLink(at: link, withDestinationURL: away)
+        try? fm.createSymbolicLink(at: root.appendingPathComponent("Round"), withDestinationURL: root)
+        let menu = MenuController()
+        check(names(in: menu).sorted() == ["Far", "Here"], "the linked world must be listed, the list is \(names(in: menu))")
+        var question = "", gone: [URL] = []
+        menu.present = { [self] alert, done in question = alert.informativeText; answer(alert, "Move to Trash", done) }
+        menu.moveToTrash = { gone.append($0); try fm.removeItem(at: $0) }
+        all(NSButton.self, in: menu.rootView).first { del in
+            del.title == "🗑" && all(NSTextField.self, in: del.superview!).contains { $0.stringValue == "Far" }
+        }?.performClick(nil)
+        check(gone.map(\.path) == [link.path], "only the link may go, not \(gone.map(\.path))")
+        check(question.contains("shortcut"), "the question must say it is only a shortcut, it says: \(question)")
+        check(fm.fileExists(atPath: away.appendingPathComponent("world.meta").path)
+              && fm.fileExists(atPath: away.appendingPathComponent("Deep/world.meta").path), "the world behind the link must stay")
+        check(names(in: menu) == ["Here"], "and the link must leave the list")
+        try? fm.removeItem(at: away)
+    }
+
+    private func theWorldList() {
+        begin("the world list")
+        makeWorlds((1...12).map { "World \($0)" })
+        let menu = MenuController()
+        for (w, h) in [(560, 440), (900, 600), (1280, 800)] {
+            shot(menu.rootView, NSSize(width: w, height: h), "menu-\(w)x\(h)")
+            guard let scroll = all(NSScrollView.self, in: menu.rootView).first,
+                  let first = button("🗑", in: scroll)?.superview else { check(false, "no list"); return }
+            let row = first.convert(first.bounds, to: scroll), view = scroll.bounds
+            check(view.insetBy(dx: -1, dy: -1).contains(row), "the first world is not in view at \(w)x\(h)")
+            check(names(in: menu).first == "World 1", "the world played last must come first")
+            check(row.width > view.width - 30, "a row must be as wide as the list at \(w)x\(h)")
+        }
+
+        for (w, h) in [(560, 440), (1280, 800)] {
+            button("❓ How to Play", in: menu.rootView)?.performClick(nil)
+            shot(menu.rootView, NSSize(width: w, height: h), "howto-\(w)x\(h)")
+            if let got = button("Got it! Let's play! 🚀", in: menu.rootView) {
+                let r = got.convert(got.bounds, to: menu.rootView)
+                check(menu.rootView.bounds.contains(r), "How to Play must fit at \(w)x\(h)")
+            }
+            button("Got it! Let's play! 🚀", in: menu.rootView)?.performClick(nil)
+            button("+ New World", in: menu.rootView)?.performClick(nil)
+            shot(menu.rootView, NSSize(width: w, height: h), "newworld-\(w)x\(h)")
+            button("← Back", in: menu.rootView)?.performClick(nil)
+        }
+
+        // Names a folder can't have, typed into the real form.
+        makeWorlds(["Old"])
+        let root = MenuController.worldsRoot
+        let families = String(repeating: "👨‍👩‍👧‍👦", count: 48)
+        // A second "Old" becomes "Old 2". An earlier world with that name was on hard.
+        UserDefaults.standard.set(2, forKey: "difficulty.Old 2")
+        for typed in ["Cats/Dogs", "../../Outside", "..", ".hidden", "a:b", "/", "", "Old", "👨‍👩‍👧‍👦 house", "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+                      "tab\u{7}\u{202E}bell", families] {
+            var made: String?
+            menu.onPlayWorld = { dir, _, _, _ in made = dir }
+            all(NSTextField.self, in: menu.rootView).first { $0.placeholderString == "My World" }?.stringValue = typed
+            button("🌱 Create & Play!", in: menu.rootView)?.performClick(nil)
+            guard let made else { check(false, "no world was made for \"\(typed)\""); continue }
+            let dir = URL(fileURLWithPath: made).standardizedFileURL
+            check(dir.deletingLastPathComponent().path == root.standardizedFileURL.path,
+                  "\"\(typed)\" must stay in the worlds folder, it went to \(dir.path)")
+            try? Data("save".utf8).write(to: dir.appendingPathComponent("world.meta"))
+            menu.refresh()
+            check(names(in: menu).contains(dir.lastPathComponent), "\"\(typed)\" must be in the list")
+            if ["👨‍👩‍👧‍👦 house", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"].contains(typed) {
+                check(dir.lastPathComponent == typed, "\(typed) became \(dir.lastPathComponent)")
+            }
+            check(!dir.lastPathComponent.unicodeScalars.contains { $0 == "\u{7}" || $0 == "\u{202E}" },
+                  "control characters must not get into a folder name")
+        }
+        check(names(in: menu).count == 13, "every name must give its own world")
+        check(UserDefaults.standard.object(forKey: "difficulty.Old 2") == nil, "a new world must not get the difficulty of an earlier one")
+
+        // A world 0.1.0 made from a name with a slash sits one folder too deep.
+        makeWorlds(["Plain", "Cats/Dogs"])
+        menu.refresh()
+        check(names(in: menu).sorted() == ["Cats/Dogs", "Plain"], "a world lost to a slash must be found again")
+    }
+
+    private func names(in menu: MenuController) -> [String] {
+        all(NSButton.self, in: menu.rootView).filter { $0.title == "🗑" }.compactMap { del in
+            del.superview.flatMap { all(NSTextField.self, in: $0).first { !$0.stringValue.hasPrefix("Last played") }?.stringValue }
+        }
+    }
+
+    // ---- in the game -------------------------------------------------------
+
+    /// The whole app on a new world, in a window that is never shown.
+    private func startGame(saveDir: String, device: MTLDevice) -> AppDelegate {
+        let app = AppDelegate()
+        app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        app.window.isReleasedWhenClosed = false
+        app.device = device
+        app.startGame(saveDir: saveDir, fresh: true, seed: 24)
+        return app
+    }
+
+    private func playingAWorld(_ device: MTLDevice) {
+        begin("playing a world")
+        makeWorlds(["Newer", "Older"])
+        let older = MenuController.worldsRoot.appendingPathComponent("Older")
+        let app = startGame(saveDir: older.path, device: device)
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -864_000)],
+                                               ofItemAtPath: older.path)
+        app.quitToMenu()
+        check(names(in: app.menu) == ["Older", "Newer"], "a world that was just played must come first")
+    }
+
+    /// A real world inside Cats is still the same world after Cats is deleted.
+    private func movedWorldOpens(_ device: MTLDevice) {
+        begin("opening a world that was moved out")
+        makeWorlds(["Cats"])
+        let root = MenuController.worldsRoot
+        let app = startGame(saveDir: root.appendingPathComponent("Cats/Dogs").path, device: device)
+        func home(_ r: Renderer?) -> String {
+            r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
+        }
+        let before = home(app.renderer)
+        app.quitToMenu()
+        app.menu.present = { [self] alert, done in answer(alert, "Move to Trash", done) }
+        app.menu.moveToTrash = { try FileManager.default.removeItem(at: $0) }
+        all(NSButton.self, in: app.menu.rootView).first { del in
+            del.title == "🗑" && all(NSTextField.self, in: del.superview!).contains { $0.stringValue == "Cats" }
+        }?.performClick(nil)
+        guard let left = names(in: app.menu).first, names(in: app.menu).count == 1 else {
+            check(false, "one world must be left, not \(names(in: app.menu))"); return
+        }
+        let again = Renderer(view: GameView(frame: NSRect(x: 0, y: 0, width: 640, height: 400), device: device),
+                             device: device, saveDir: root.appendingPathComponent(left).path, audio: app.audio,
+                             fresh: false, seed: 0)
+        check(again.loadFailure == nil, "\(left) must open: \(again.loadFailure ?? "")")
+        check(home(again) == before && before != "no home", "it must be the same world, home was \(before) and is \(home(again))")
+        again.shutdown()
+    }
+
+    /// A key or modifier event, sent to whatever has the keyboard in the app's window.
+    private func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
+                      again: Bool = false, to app: AppDelegate) {
+        guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                                       windowNumber: app.window.windowNumber, context: nil, characters: "",
+                                       charactersIgnoringModifiers: "", isARepeat: again, keyCode: code),
+              let target = app.window.firstResponder else { check(false, "no event or nobody to send it to"); return }
+        switch type {
+        case .keyDown: target.keyDown(with: e)
+        case .keyUp: target.keyUp(with: e)
+        default: target.flagsChanged(with: e)
+        }
+    }
+
+    private let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
+
+    /// A game that is past its loading screen.
+    private func newGame(_ device: MTLDevice) -> AppDelegate {
+        makeWorlds(["Test"])
+        let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
+        app.loadingOverlay?.removeFromSuperview()
+        app.loadingOverlay = nil
+        return app
+    }
+
+    private func heldKeys(_ device: MTLDevice) {
+        begin("held keys")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView else { check(false, "no game"); return }
+        func moving() -> Bool {
+            let i = game.makeFrameInput()
+            return i.move_forward != 0 || i.sneak != 0
+        }
+        // Walk and sneak into each panel, let the keys go while it is up, and come back.
+        let panels: [(String, () -> Void, () -> Void)] = [
+            ("the map", { self.send(.keyDown, self.M, to: app) }, { self.send(.keyDown, self.esc, to: app) }),
+            ("the trade panel", { app.openTrade(npcId: 4) }, { app.tradeOverlay?.onClose?() }),
+            // The Guide is a window of its own. All the game sees of it is that its window
+            // no longer has the keyboard.
+            ("the Guide", { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: app.window) }, {}),
+            ("the pause menu", { self.send(.keyDown, self.esc, to: app) }, { self.send(.keyDown, self.esc, to: app) }),
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }, { self.send(.keyDown, self.E, to: app) }),
+            ("the quest log", { self.send(.keyDown, self.L, to: app) }, { self.send(.keyDown, self.L, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }, { game.setChestPanel(open: false) }),
+        ]
+        for (name, open, close) in panels {
+            game.grabMouse()
+            send(.keyDown, W, to: app)
+            send(.flagsChanged, shift, .shift, to: app)
+            check(moving(), "W and Shift must move the player before \(name)")
+            _ = game.drainActions()
+            open()
+            check(!moving(), "still moving after \(name) opened")
+            check(game.drainActions().contains { $0.kind == BF_ACT_MINE_STOP }, "still mining after \(name) opened")
+            close()
+            check(!moving(), "still moving after \(name) closed, with the keys let go")
+        }
+        check(app.mapOverlay == nil && app.tradeOverlay == nil && app.pauseOverlay == nil, "every panel must be closed again")
+
+        // No keyUp comes while Command is down.
+        send(.keyDown, W, to: app)
+        send(.flagsChanged, 55, .command, to: app)
+        send(.flagsChanged, 55, to: app)
+        check(!moving(), "still moving after W was let go under Command")
+    }
+
+    private func onePress(_ device: MTLDevice) {
+        begin("one press, one action")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView else { check(false, "no game"); return }
+        var hosted = 0, joined = 0
+        game.onHost = { hosted += 1 }
+        game.onJoin = { joined += 1 }
+        /// How often a key acts: actions for the engine, games hosted and joined, panels.
+        func acts(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], held: Bool) -> Int {
+            _ = game.drainActions(); hosted = 0; joined = 0
+            send(.keyDown, code, flags, again: held, to: app)
+            let panel = app.mapOverlay != nil || app.pauseOverlay != nil
+            app.mapOverlay?.onClose?()
+            if app.pauseOverlay != nil { send(.keyDown, esc, to: app) }
+            return game.drainActions().filter { $0.kind != BF_ACT_MINE_STOP }.count + hosted + joined
+                + (panel ? 1 : 0) + (game.consumeScreenshotRequest() ? 1 : 0)
+        }
+        let keys: [(String, UInt16)] = [("C", 8), ("H", 4), ("J", 38), ("Q", 12), ("T", 17), ("M", 46),
+                                        ("Esc", 53), ("backslash", 42), ("E", 14), ("E", 14), ("1", 18)]
+        for (name, code) in keys {
+            check(acts(code, held: false) == 1, "\(name) must act once when it is pressed")
+            check(acts(code, held: true) == 0, "\(name) must not act again while it is held")
+            check(acts(code, .command, held: false) == 0, "\(name) must not act with Command")
+        }
+        send(.keyDown, M, to: app)
+        send(.keyDown, M, again: true, to: app)
+        check(app.mapOverlay != nil, "holding M must not close the map again")
+        app.mapOverlay?.onClose?()
+        app.openTrade(npcId: 4)
+        send(.keyDown, esc, again: true, to: app)
+        check(app.tradeOverlay != nil, "an Esc held from before must not close the trade panel")
+        app.tradeOverlay?.onClose?()
+    }
+
+    // ---- the pause menu ----------------------------------------------------
+
+    /// The WCAG contrast between the most common colour in a picture and the one furthest from it.
+    private func contrast(in rep: NSBitmapImageRep, _ area: NSRect) -> Double {
+        var count: [UInt32: Int] = [:]
+        for y in Int(area.minY)..<Int(area.maxY) {
+            for x in Int(area.minX)..<Int(area.maxX) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let rgb = [c.redComponent, c.greenComponent, c.blueComponent].map { UInt32(($0 * 255).rounded()) }
+                count[rgb[0] << 16 | rgb[1] << 8 | rgb[2], default: 0] += 1
+            }
+        }
+        func luminance(_ rgb: UInt32) -> Double {
+            let l = [16, 8, 0].map { shift -> Double in
+                let v = Double((rgb >> UInt32(shift)) & 255) / 255
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        guard let back = count.max(by: { $0.value < $1.value })?.key else { return 0 }
+        let b = luminance(back)
+        return count.keys.map { (max(luminance($0), b) + 0.05) / (min(luminance($0), b) + 0.05) }.max() ?? 0
+    }
+
+    private func pauseMenu(_ device: MTLDevice) {
+        begin("the pause menu")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let root = app.window.contentView else { check(false, "no game"); return }
+        send(.keyDown, esc, to: app)
+        for (look, text) in [(NSAppearance.Name.aqua, 1.0), (.darkAqua, 1.0), (.aqua, 2.0)] {
+            root.appearance = NSAppearance(named: look)
+            app.hud?.hudScale = text
+            for size in [NSSize(width: 1280, height: 800), NSSize(width: 560, height: 440)] {
+                let name = "pause-\(Int(size.width))-\(look == .aqua ? "light" : "dark")\(text > 1 ? "-big" : "")"
+                shot(root, size, name)
+                // The app lays the menu out again after a resize.
+                send(.keyDown, esc, to: app); send(.keyDown, esc, to: app)
+                shot(root, size, name)
+                guard let menu = app.pauseOverlay else { check(false, "no pause menu"); return }
+                // At the small size the options scroll, so bring each one into view.
+                for chosen in ["Easy", "Normal", "Hard"] {
+                    guard let b = all(NSButton.self, in: menu).first(where: { $0.title.hasSuffix(chosen) }) else {
+                        check(false, "no \(chosen) button"); continue
+                    }
+                    b.performClick(nil)
+                    check(app.renderer?.difficulty == Int32(b.tag), "\(chosen) must set the difficulty")
+                    for level in ["Easy", "Normal", "Hard"] { readable(level, in: menu, "\(name), \(chosen) chosen") }
+                }
+                for box in ["Show HUD", "VSync", "Music"] { readable(box, in: menu, name) }
+            }
+        }
+    }
+
+    private func readable(_ title: String, in menu: NSView, _ place: String) {
+        guard let b = all(NSButton.self, in: menu).first(where: { $0.title.hasSuffix(title) }) else {
+            check(false, "no \(title) button"); return
+        }
+        b.scrollToVisible(b.bounds)
+        menu.layoutSubtreeIfNeeded()
+        // The whole menu is drawn, so what is behind the button counts.
+        guard let rep = menu.bitmapImageRepForCachingDisplay(in: menu.bounds) else { return }
+        menu.cacheDisplay(in: menu.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / menu.bounds.width
+        var r = b.convert(b.bounds, to: menu)
+        if !menu.isFlipped { r.origin.y = menu.bounds.height - r.maxY }
+        check(r.minX >= 0 && r.maxX <= menu.bounds.width, "\(title) runs off the menu (\(place))")
+        // The words only: a check box has its box on the left, a button its rounded edge.
+        let words = NSRect(x: r.minX + 20, y: r.minY + 5, width: r.width - 28, height: r.height - 10)
+        let ratio = contrast(in: rep, words.applying(CGAffineTransform(scaleX: scale, y: scale)))
+        check(ratio >= 4.5, "\(title) has a contrast of only \(String(format: "%.1f", ratio)) (\(place))")
+    }
+
+    private func characterEditor(_ device: MTLDevice) {
+        begin("the character editor")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let root = app.window.contentView else { check(false, "no game"); return }
+        func open() {
+            button("Customize Character", in: root)?.performClick(nil)
+            check(app.charEditorOverlay != nil, "the editor must open")
+        }
+        func press(_ title: String) { app.charEditorOverlay.flatMap { button(title, in: $0) }?.performClick(nil) }
+        send(.keyDown, esc, to: app)
+        open()
+        for size in [NSSize(width: 1280, height: 800), NSSize(width: 700, height: 500), NSSize(width: 560, height: 440)] {
+            shot(root, size, "character-\(Int(size.width))")
+            app.rebuildPauseOverlayDeferred()   // what a resize does
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            for title in ["Randomize", "Save", "Cancel"] {
+                guard let editor = app.charEditorOverlay, let b = button(title, in: editor) else {
+                    check(false, "no \(title) button"); continue
+                }
+                let middle = b.convert(NSPoint(x: b.bounds.midX, y: b.bounds.midY), to: root.superview)
+                check(root.bounds.contains(b.convert(b.bounds, to: root)) && root.hitTest(middle) === b,
+                      "\(title) can't be clicked at \(Int(size.width))x\(Int(size.height))")
+            }
+        }
+        let before = CharacterAppearance.load()
+        press("Randomize")
+        send(.keyDown, esc, to: app)
+        check(app.charEditorOverlay == nil, "Esc must leave the editor")
+        check(app.pauseOverlay != nil && app.gameView?.worldIsPaused == true, "the game must stay paused after Esc")
+        check(CharacterAppearance.load() == before, "Esc must not keep the new look")
+        open()
+        press("Randomize"); press("Randomize")
+        press("Save")
+        check(app.charEditorOverlay == nil && app.pauseOverlay != nil, "Save must go back to the pause menu")
+        check(CharacterAppearance.load() != before, "Save must keep the new look")
+    }
+
+    private func openTwice(_ device: MTLDevice) {
+        begin("one world in two copies of the game")
+        let first = newGame(device), world = MenuController.worldsRoot.appendingPathComponent("Test")
+        let second = AppDelegate()
+        second.window = first.window
+        second.device = device
+        for fresh in [false, true] {
+            var said: [(title: String, text: String)] = []
+            second.tell = { said.append(($0, $1)) }
+            second.startGame(saveDir: world.path, fresh: fresh)
+            check(second.renderer == nil, "the second one must stay out")
+            check(said.count == 1 && said[0].title == Renderer.loadFailureTitle && said[0].text.contains("already open"),
+                  "it must say the world is open already, it said \(said)")
+        }
+        first.quitToMenu()
+        second.startGame(saveDir: world.path)
+        check(second.renderer != nil, "it must open when the first one is gone")
+        second.quitToMenu()
+    }
+
+    private func leavingWithoutASave(_ device: MTLDevice) {
+        begin("leaving when the world can't be saved")
+        let world = MenuController.worldsRoot.appendingPathComponent("Test")
+        func writable(_ yes: Bool) {
+            try? FileManager.default.setAttributes([.posixPermissions: yes ? 0o755 : 0o555], ofItemAtPath: world.path)
+        }
+        let ways: [(String, (AppDelegate) -> Void)] = [
+            ("to the menu", { $0.quitToMenu() }),
+            ("quitting", {
+                self.check($0.applicationShouldTerminate(NSApp) == .terminateNow, "the app must quit in the end")
+                $0.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            }),
+        ]
+        for (name, leave) in ways {
+            var asked: [String] = []
+            // The third try works.
+            var app = newGame(device)
+            app.askToSaveAgain = { [unowned app] why in
+                asked.append(why)
+                self.check(app.gameView?.worldIsPaused == true, "the game must wait for the answer (\(name))")
+                if asked.count == 2 { writable(true) }
+                return true
+            }
+            writable(false)
+            leave(app)
+            check(asked.count == 2, "it must ask until the world is saved, it asked \(asked.count) times (\(name))")
+            check(asked.first?.contains("since the last save is lost") == true, "it must say what is at stake (\(name))")
+            // Leave anyway.
+            asked = []
+            app = newGame(device)
+            app.askToSaveAgain = { asked.append($0); return false }
+            writable(false)
+            leave(app)
+            writable(true)
+            check(asked.count == 1, "it must ask once and then go, it asked \(asked.count) times (\(name))")
+            // And no question when all is well.
+            asked = []
+            app = newGame(device)
+            app.askToSaveAgain = { asked.append($0); return false }
+            leave(app)
+            check(asked.isEmpty, "a world that was saved needs no question (\(name))")
+        }
+    }
+
+    private func aDamagedWorld(_ device: MTLDevice) {
+        begin("a damaged world")
+        let app = newGame(device)
+        var said: [(title: String, text: String)] = []
+        app.tell = { said.append(($0, $1)) }
+        let world = MenuController.worldsRoot.appendingPathComponent("Test")
+        func openAgain(cutting file: String) {
+            app.quitToMenu()
+            try? Data("BF".utf8).write(to: world.appendingPathComponent(file))
+            said = []
+            app.startGame(saveDir: world.path)
+        }
+        openAgain(cutting: "map.dat")
+        check(app.renderer != nil, "a world with a damaged map must open")
+        check(said.count == 1 && said[0].title == Renderer.lostTitle, "it must say so once, it said \(said)")
+        check(said.first?.text.contains("• your map\n") == true, "it must say what is missing, it said \(said)")
+        app.quitToMenu()
+        check(names(in: app.menu) == ["Test"], "the kept file must not look like a world, the list is \(names(in: app.menu))")
+        said = []
+        app.startGame(saveDir: world.path)
+        check(app.renderer != nil && said.isEmpty, "after a save there is nothing more to say, it said \(said)")
+        openAgain(cutting: "world.meta")
+        check(app.renderer == nil && said.first?.title == Renderer.loadFailureTitle, "without world.meta it must not open, it said \(said)")
+    }
+
+    private func anotherApp(_ device: MTLDevice) {
+        begin("switching to another app")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let root = app.window.contentView else { check(false, "no game"); return }
+        func leave() { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) }
+        app.dialogue.load()
+        // From play and from everything that can be open over it.
+        let from: [(String, () -> Void)] = [
+            ("play", {}),
+            ("a chat", { app.dialogue.show(npcId: 4, in: root) }),
+            ("the trade panel", { app.openTrade(npcId: 4) }),
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }),
+        ]
+        for (name, open) in from {
+            game.grabMouse()
+            open()
+            check(name != "a chat" || app.dialogue.isOpen, "the chat must open")
+            app.withOthers = { true }
+            leave()
+            check(!game.worldIsPaused && app.pauseOverlay == nil, "a game with others must go on (from \(name))")
+            app.withOthers = { false }
+            leave()
+            check(game.worldIsPaused && app.pauseOverlay != nil, "the game must pause and show the menu (from \(name))")
+            check(!game.isCaptured, "the pointer must be free (from \(name))")
+            check(!app.dialogue.isOpen && app.tradeOverlay == nil, "nothing may be left under the menu (from \(name))")
+            leave()
+            check(root.subviews.filter { $0 === app.pauseOverlay }.count == 1 && app.pauseOverlay != nil, "leaving twice must keep one menu")
+            send(.keyDown, esc, to: app)
+            check(!game.worldIsPaused && app.pauseOverlay == nil, "one Esc must go on playing (from \(name))")
+            check(game.isCaptured == !["the backpack", "a barrel"].contains(name),
+                  "the pointer must be caught for play, and free for an open panel (from \(name))")
+            // Close what is still open.
+            if name == "the backpack" { send(.keyDown, E, to: app) }
+            game.setChestPanel(open: false)
+        }
+        send(.keyDown, M, to: app)
+        leave()
+        check(app.mapOverlay != nil && app.pauseOverlay == nil, "the map already pauses, it stays as it is")
+        app.mapOverlay?.onClose?()
+    }
+
+    /// The minimap has north up, so the arrow points up when the player looks north.
+    private func minimapArrow() {
+        begin("the minimap arrow")
+        for (name, x, z) in [("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0)] as [(String, Float, Float)] {
+            let map = MinimapView(frame: NSRect(x: 0, y: 0, width: 176, height: 176))
+            map.debugPreview(markers: [], playerX: 0, playerZ: 0, facing: atan2(x, z), period: 32768)
+            guard let rep = map.bitmapImageRepForCachingDisplay(in: map.bounds) else { continue }
+            map.cacheDisplay(in: map.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / 176
+            /// How bright it is this far ahead of the middle. Pictures count down, as z does.
+            func bright(_ ahead: CGFloat) -> CGFloat {
+                rep.colorAt(x: Int((88 + CGFloat(x) * ahead) * scale), y: Int((88 + CGFloat(z) * ahead) * scale))?
+                    .usingColorSpace(.sRGB)?.brightnessComponent ?? 0
+            }
+            // White from the middle to near the tip, and a notch behind.
+            check(bright(4) > 0.9 && bright(-6) < 0.6, "looking \(name), the arrow must point \(name): \(bright(4)) ahead, \(bright(-6)) behind")
+        }
+    }
+
+    /// The world is ready while the player is in another app.
+    private func loadedInTheBackground(_ device: MTLDevice) {
+        begin("loading in the background")
+        for away in [true, false] {
+            makeWorlds(["Test"])
+            let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
+            app.appIsActive = { !away }
+            app.hideLoadingOverlay()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))   // it fades out first
+            check(app.loadingOverlay == nil, "the loading screen must go")
+            check((app.pauseOverlay != nil) == away && app.gameView?.worldIsPaused == away,
+                  away ? "it must wait paused" : "it must not pause for a player who is there")
+            app.quitToMenu()
+        }
+    }
+
+    /// With the engine's own count of who is here: a guest counts its host at once, and
+    /// nobody after it has left. Nothing has to answer for that.
+    private func leftAlone(_ device: MTLDevice) {
+        begin("playing together, then alone")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let renderer = app.renderer, let engine = renderer.engine else {
+            check(false, "no game"); return
+        }
+        func join() { check("127.0.0.1".withCString { bf_net_client_connect(engine, $0, 9) } == BF_OK, "could not join") }
+        func leave() { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) }
+        /// A real frame of the game. Only the picture is never shown.
+        func frame() { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        var active = true
+        app.appIsActive = { active }
+
+        join()
+        frame()
+        active = false
+        leave()
+        frame()
+        check(!game.worldIsPaused, "a game with someone in it must go on while the player is away")
+        bf_net_stop(engine)
+        frame()
+        check(game.worldIsPaused && app.pauseOverlay != nil, "nobody is left and the player is away: it must pause")
+
+        // The same with the player there.
+        send(.keyDown, esc, to: app)
+        active = true
+        join()
+        frame()
+        bf_net_stop(engine)
+        frame()
+        check(!game.worldIsPaused, "it must not pause under a player who is there")
+        leave()
+        check(game.worldIsPaused, "alone again, leaving the app must pause")
+    }
+}

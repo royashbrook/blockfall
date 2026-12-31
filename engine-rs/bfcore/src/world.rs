@@ -56,6 +56,7 @@ mod regions;
 mod regrowth;
 mod render_frame;
 mod roads;
+mod save_files;
 mod shadows;
 mod streaming;
 mod time;
@@ -74,7 +75,7 @@ use self::quests::K_ACHIEVEMENT_COUNT;
 use self::regions::RegionKey;
 use self::roads::RoadRoute;
 use self::shadows::ShadowVol;
-use self::villages::VillageState;
+use self::villages::{FortressGateAnimation, VillageState};
 
 // M1 block ids (engine/include/blockcore/world.hpp enum M1Block).
 pub const AIR: BlockId = 0;
@@ -96,6 +97,7 @@ pub const TRODDEN_SNOW: BlockId = 54;
 // fixed per-chest slot count. A small fixed number keeps the panel kid-simple and
 // avoids a generic container framework (ponytail). 9 slots = one panel row.
 pub const CHEST: BlockId = 31;
+pub const BED: BlockId = 52;
 pub const CHEST_SLOTS: usize = 9;
 
 const KCHUNK_DIM: i32 = CHUNK_DIM as i32;
@@ -234,6 +236,21 @@ impl mesher::Chunk for PaletteChunk {
     fn is_uniform(&self) -> bool {
         PaletteChunk::is_uniform(self)
     }
+    fn may_hold(&self, id: BlockId) -> bool {
+        self.palette().contains(&id)
+    }
+    fn packed_light(&self, x: usize, y: usize, z: usize) -> u8 {
+        self.light_row(y, z).map_or(mesher::OPEN_SKY, |row| row[x])
+    }
+    fn read_row(&self, y: usize, z: usize, out: &mut [BlockId; 16]) {
+        PaletteChunk::read_row(self, y, z, out);
+    }
+    fn read_light_row(&self, y: usize, z: usize, out: &mut [u8; 16]) {
+        match self.light_row(y, z) {
+            Some(row) => *out = *row,
+            None => out.fill(mesher::OPEN_SKY),
+        }
+    }
 }
 
 impl mesher::ChunkStore for ChunkStore {
@@ -267,6 +284,15 @@ impl mesher::ChunkStore for SnapStore {
             c.z * KCHUNK_DIM + z as i32,
         ))
     }
+}
+
+// Where the player was and looked when a batch of chunks was chosen for meshing, and how many
+// frames it has been used since.
+#[derive(Clone, Copy, Default)]
+struct MeshBatchView {
+    chunk: ChunkCoord,
+    forward: V3,
+    frames: u32,
 }
 
 // A chunk generated on a worker, handed back to the frame thread to insert.
@@ -317,6 +343,9 @@ struct Creature {
     npc_id: i32,
     home_x: i32,
     home_z: i32,
+    // Dedicated fortress guards use stable posts 0..3. Transient with the
+    // resident roster, which is deterministically rebuilt after load.
+    guard_post: u8,
     // Set for hostiles spawned at a procedural danger site. These ignore the
     // night/quest gate and are capped separately so they never overwhelm the world.
     from_ruin: bool,
@@ -418,6 +447,8 @@ struct VillagerSocial {
     cooldown: f32,
     sequence: u32,
     target_y: i32,
+    target_x: i32,
+    target_z: i32,
     partner: u64,
     initialized: bool,
     arrived: bool,
@@ -432,6 +463,8 @@ impl Default for VillagerSocial {
             cooldown: 0.0,
             sequence: 0,
             target_y: NO_FLOOR,
+            target_x: 0,
+            target_z: 0,
             partner: 0,
             initialized: false,
             arrived: false,
@@ -445,7 +478,11 @@ impl VillagerSocial {
     }
 
     fn visible_action(&self) -> u32 {
-        if matches!(self.action, 8..=10) && !self.arrived { 2 } else { self.action }
+        if (matches!(self.action, 8..=10) || self.action == 12) && !self.arrived {
+            2
+        } else {
+            self.action
+        }
     }
 }
 
@@ -473,6 +510,7 @@ impl Default for Creature {
             npc_id: 0,
             home_x: 0,
             home_z: 0,
+            guard_post: 0,
             from_ruin: false,
             from_assault: false,
             assault_goal: IVec3 {
@@ -565,6 +603,15 @@ const CY_MIN: i32 = floor_div_const(WORLD_Y_MIN_BLOCK, KCHUNK_DIM);
 const CY_MAX: i32 = floor_div_const(WORLD_Y_MAX_BLOCK, KCHUNK_DIM);
 const GEN_BUDGET: i32 = 6;
 const MESH_BUDGET: usize = 12;
+/// Main-thread time one frame may give to streaming in live play: taking in generated chunks,
+/// uploading finished meshes, lighting, and handing out the next jobs. These were counts of
+/// chunks, which a slower machine paid for with longer frames. Now it does fewer chunks a frame
+/// instead, down to STREAM_FLOOR (#361). Player edits come first and are never held back; their
+/// time comes out of this too.
+const STREAM_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
+/// Meshes shown and jobs handed out in every frame that has them, even with no time left, so that
+/// a slow machine still fills the view.
+const STREAM_FLOOR: usize = 8;
 const NO_FLOOR: i32 = -1000000;
 const VILLAGER_IDLE_SECONDS: f32 = 3.0;
 const VILLAGER_TRAVEL_SECONDS: f32 = 24.0;
@@ -604,6 +651,21 @@ pub struct World<'c> {
     last_center: ChunkCoord,
     first_stream: bool,
     seed: u64,
+    // The folder this world is saved in. None until it is made or loaded, and for a guest.
+    save_dir: Option<String>,
+    // The world on screen belongs to the host this player joined: never save it here.
+    guest: bool,
+    // Edited chunks that `saved_in` does not have yet. Everything else is in there, so
+    // a save only writes these and the few small files.
+    unsaved: HashSet<ChunkCoord>,
+    saved_in: Option<String>,
+    // A save still being written on its own thread, and the chunks it holds.
+    saving: Option<(std::thread::JoinHandle<std::io::Result<()>>, Vec<ChunkCoord>)>,
+    since_autosave: f64,
+    // Files the last load found damaged, as they were, until a save has put them aside.
+    // And what the player lost with them.
+    damaged: save_files::SaveFiles,
+    lost: Vec<&'static str>,
 
     pos: V3,
     yaw: f32,
@@ -668,6 +730,7 @@ pub struct World<'c> {
     // Living-villages (#95): per-settlement upgrade progress keyed by the settlement
     // anchor (ax, az). Player progress, persisted to villages.dat. See VillageState.
     villages: HashMap<(i32, i32), VillageState>,
+    fortress_gate_animation: Option<FortressGateAnimation>,
     // #255 roads are derived from seed + persisted settlement tiers. They are never
     // saved independently and are applied only as chunks become resident.
     road_routes: Vec<RoadRoute>,
@@ -713,6 +776,9 @@ pub struct World<'c> {
     has_target: bool,
     target: IVec3,
     place: IVec3,
+    // #352 iPad touch interaction ray. These are camera-right/up tangent
+    // offsets, so touch can target the visible point without rotating the camera.
+    touch_aim: Option<(f32, f32)>,
 
     // Streaming.
     stream_r: i32,
@@ -739,6 +805,11 @@ pub struct World<'c> {
     // so the frame thread buffers a small batch and consumes nearest-first.
     pending_gen_results: Vec<GenResult>,
     pending_mesh_results: Vec<MeshJobResult>,
+    // The next chunks to mesh, best last, and what they were chosen for.
+    mesh_batch: Vec<ChunkCoord>,
+    mesh_batch_view: MeshBatchView,
+    // What streaming took from this frame before meshing: it comes out of STREAM_BUDGET.
+    stream_spent: std::time::Duration,
     // Far chunks can be meshed once without frame-thread lighting, then promoted
     // to a fully lit mesh when the player approaches.
     unlit_far_meshes: HashSet<ChunkCoord>,

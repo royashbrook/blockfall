@@ -45,6 +45,17 @@ selected hotbar slot, **game mode**, **health/hunger**, and **active +
 completed quest state**. This satisfies the spec's "persists world edits,
 player inventory, position, mode, health, quest + region-restoration progress."
 
+`save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
+was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`
+length, bytes. It holds complete new versions of the files a save replaces. A loader
+that finds it uses those versions in place of the files of the same name; the next save
+puts them there first (#358).
+
+A damaged file does not keep a world shut. What comes before the damage counts, a damaged
+chunk is made again from the seed, and only a `world.meta` without a seed stops a load. The
+next save keeps what was in each damaged file beside it, as `<name>.damaged-1`, `-2` and so
+on, and never over an earlier copy. No loader reads those names (#358).
+
 Region file body: directory of present chunk coords → file offsets, then the
 chunk blobs (§1). Only edited/generated-then-touched chunks are stored; pure
 procedural chunks regenerate from seed (saves space, verified by determinism

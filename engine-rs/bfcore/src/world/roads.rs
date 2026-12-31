@@ -486,7 +486,7 @@ impl RoadRoute {
         }
     }
 
-    fn may_touch_chunk(&self, cc: ChunkCoord) -> bool {
+    pub(super) fn may_touch_chunk(&self, cc: ChunkCoord) -> bool {
         let x0_canonical = cc.x * KCHUNK_DIM;
         let z0_canonical = cc.z * KCHUNK_DIM;
         let x0 = self.from.0 + nearest_delta(x0_canonical - self.from.0);

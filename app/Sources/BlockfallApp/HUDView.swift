@@ -269,24 +269,10 @@ final class HUDView: NSView {
         let changed = x.rounded() != playerX.rounded()
             || y.rounded() != playerY.rounded()
             || z.rounded() != playerZ.rounded()
-            || cardinal(from: facing) != cardinal(from: playerFacing)
+            || compassName(facing) != compassName(playerFacing)
         playerX = x; playerY = y; playerZ = z; playerFacing = facing
         // Don't fight the inventory's own repaints; in-world readout only.
         if changed && hud.inventory_open == 0 { needsDisplay = true }
-    }
-
-    // Map a yaw (radians, from atan2(forward.x, forward.z)) to an 8-way compass
-    // label. We bucket into 8 sectors of 45°. atan2(x,z): +z forward = 0,
-    // +x (east) = +90°. Normalize to [0,360) then divide into octants.
-    private func cardinal(from yaw: Float) -> String {
-        let names = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"]
-        // yaw=0 points toward +z. We label +z as South and +x as East so the
-        // compass reads naturally on the standard right-handed world layout.
-        var deg = Double(yaw) * 180.0 / .pi
-        deg = deg.truncatingRemainder(dividingBy: 360)
-        if deg < 0 { deg += 360 }
-        let idx = Int((deg / 45.0).rounded()) % 8
-        return names[idx]
     }
 
     // #30: Renderer pushes the world time-of-day each frame, pre-converted by
@@ -844,7 +830,7 @@ final class HUDView: NSView {
             let xi = Int(playerX.rounded())
             let yi = Int(playerY.rounded())
             let zi = Int(playerZ.rounded())
-            let dir = cardinal(from: playerFacing)
+            let dir = compassName(playerFacing)
             let coordStr = "X: \(xi)   Y: \(yi)   Z: \(zi)"
             let facingStr = "Facing: \(dir)"
             // Anchor just below the quest panel (its bottom edge), else top-left.

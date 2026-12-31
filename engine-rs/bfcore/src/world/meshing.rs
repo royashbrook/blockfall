@@ -1,4 +1,22 @@
 use super::*;
+use std::cell::RefCell;
+use std::time::Instant;
+
+thread_local! {
+    // One mesher per worker thread, used again for every job. It goes when the thread does.
+    static MESHER: RefCell<GreedyMesher> = RefCell::new(GreedyMesher::new());
+}
+
+/// Jobs handed out and not yet uploaded. Enough to keep every worker busy for a frame.
+const MESH_INFLIGHT_CAP: usize = 64;
+/// A chunk near enough to be lit first takes over 20 times as long to hand out as a far one, so
+/// it counts as this many of STREAM_FLOOR.
+const LIT_JOB: usize = 4;
+/// Choosing the next chunks looks at every one that waits, thousands while the view fills. So it
+/// chooses this many at once and uses them for a few frames. New land nearer by waits that long
+/// at most.
+const MESH_BATCH: usize = 2 * MESH_INFLIGHT_CAP;
+const MESH_BATCH_FRAMES: u32 = 8;
 
 impl<'c> World<'c> {
     pub(super) fn gpu_alloc(&self, bytes: u32) -> bf_gpu_buffer {
@@ -24,6 +42,9 @@ impl<'c> World<'c> {
             Some(c) => c,
             None => return props,
         };
+        if !ch.palette().iter().any(|&b| Self::is_prop_block(b) || Self::is_tree_block(b)) {
+            return props;
+        }
         let sat = self.region_sat(cc);
         let bx = cc.x * KCHUNK_DIM;
         let by = cc.y * KCHUNK_DIM;
@@ -164,6 +185,9 @@ impl<'c> World<'c> {
             Some(c) => c,
             None => return false,
         };
+        if !ch.palette().contains(&WATER) {
+            return false;
+        }
         for lz in 0..KCHUNK_DIM {
             for ly in 0..KCHUNK_DIM {
                 for lx in 0..KCHUNK_DIM {
@@ -184,37 +208,24 @@ impl<'c> World<'c> {
         if async_mode {
             self.ensure_pool();
         }
-        let bulk = self.bulk_fill();
-        let catchup = self.catchup_fill();
+        let start = Instant::now();
+        let budget = STREAM_BUDGET.saturating_sub(self.stream_spent);
 
         if async_mode {
-            let upload_budget = if bulk {
-                8
-            } else if catchup {
-                6
-            } else {
-                4
-            };
-            let upload_drain = upload_budget * 4;
             if let Some(rx) = self.mesh_rx.as_ref() {
-                while self.pending_mesh_results.len() < upload_drain {
-                    match rx.try_recv() {
-                        Ok(r) => self.pending_mesh_results.push(r),
-                        Err(_) => break,
-                    }
-                }
+                self.pending_mesh_results.extend(rx.try_iter());
             }
             self.pending_mesh_results.sort_by(|a, b| {
                 Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
             });
-            let mut uploaded = 0;
-            while uploaded < upload_budget {
-                let Some(r) = self.pending_mesh_results.pop() else {
-                    break;
-                };
+            // Half the time at most, so that the workers get their next jobs too.
+            let mut shown = 0;
+            while let Some(r) = self.pending_mesh_results.pop() {
                 self.mesh_inflight.remove(&r.cc);
-                self.upload_mesh_result(r);
-                uploaded += 1;
+                shown += self.upload_mesh_result(r) as usize;
+                if shown >= STREAM_FLOOR && start.elapsed() >= budget / 2 {
+                    break;
+                }
             }
         }
 
@@ -271,80 +282,33 @@ impl<'c> World<'c> {
             return;
         }
 
-        let mut todo: Vec<ChunkCoord> = self.dirty.iter().copied().collect();
-        let cam_fwd = self.forward_dir();
-        let pos = self.pos;
-        let meshes = &self.meshes;
-        let score = |a: ChunkCoord| -> f64 {
-            let ctr = V3::new(
-                (a.x as f32 + 0.5) * KCHUNK_DIM as f32,
-                (a.y as f32 + 0.5) * KCHUNK_DIM as f32,
-                (a.z as f32 + 0.5) * KCHUNK_DIM as f32,
-            );
-            let to = V3::new(
-                Self::wrap_signed_f(ctr.x - pos.x),
-                ctr.y - pos.y,
-                Self::wrap_signed_f(ctr.z - pos.z),
-            );
-            let d2 = dot(to, to);
-            let facing = dot(to, cam_fwd) / (d2.sqrt() + 0.001);
-            let mut s = d2 as f64 * (if facing > 0.2 { 1.0 } else { 4.0 });
-            if meshes.contains_key(&a) {
-                s += 1e15;
-            }
-            s
-        };
-        let mesh_budget = if !async_mode {
-            MESH_BUDGET
-        } else if bulk {
-            12
-        } else if catchup {
-            10
+        // Synchronous streaming (tests, tools) keeps fixed counts, so that it is repeatable.
+        let kremesh_cap = if self.bulk_fill() { 6 } else { 3 };
+        let mut order = if async_mode {
+            self.take_mesh_batch()
         } else {
-            8
+            self.choose_meshes(MESH_BUDGET * 4)
         };
-        let kremesh_cap = if bulk { 6 } else { 3 };
-        let mesh_inflight_cap = if bulk {
-            48
-        } else if catchup {
-            40
-        } else {
-            32
-        };
-        // Top-k selection instead of a full sort: the dirty set can hold thousands of
-        // chunks during fill and only ~mesh_budget of them are dispatched per tick, so
-        // sorting all of them every frame was measurable main-thread time (profiled).
-        // Keep 4x budget so the skip conditions below (inflight, remesh cap) still find
-        // enough candidates, then order just that head.
-        let keep = (mesh_budget * 4).min(todo.len());
-        if todo.len() > keep {
-            todo.select_nth_unstable_by(keep - 1, |a, b| {
-                score(*a)
-                    .partial_cmp(&score(*b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            todo.truncate(keep);
-        }
-        todo.sort_by(|a, b| {
-            score(*a)
-                .partial_cmp(&score(*b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
         let mut done = 0;
+        let mut handed_out = 0;
         let mut remeshes = 0;
-        let order: Vec<ChunkCoord> = todo;
-        for cc in order {
-            if done >= mesh_budget {
+        while let Some(cc) = order.pop() {
+            if async_mode {
+                if self.mesh_inflight.len() >= MESH_INFLIGHT_CAP
+                    || (handed_out >= STREAM_FLOOR && start.elapsed() >= budget)
+                {
+                    order.push(cc);
+                    break;
+                }
+                // Meshed for an edit, dropped, or on its way since the batch was chosen.
+                if !self.dirty.contains(&cc) || self.mesh_inflight.contains(&cc) {
+                    continue;
+                }
+            } else if done >= MESH_BUDGET {
                 break;
             }
-            if async_mode
-                && (self.mesh_inflight.contains(&cc)
-                    || self.mesh_inflight.len() >= mesh_inflight_cap)
-            {
-                continue;
-            }
             let fresh = !self.meshes.contains_key(&cc);
-            if !fresh && remeshes >= kremesh_cap {
+            if !async_mode && !fresh && remeshes >= kremesh_cap {
                 continue;
             }
             if !self.store.is_resident(cc) {
@@ -360,8 +324,10 @@ impl<'c> World<'c> {
             if async_mode && far_lod && (fresh || self.unlit_far_meshes.contains(&cc)) {
                 self.unlit_far_meshes.insert(cc);
                 self.submit_mesh_job(cc);
+                handed_out += 1;
                 continue;
             }
+            handed_out += LIT_JOB;
             let faces = lighting::light_chunk(&mut self.store, cc);
             self.unlit_far_meshes.remove(&cc);
             if faces != 0 {
@@ -392,6 +358,63 @@ impl<'c> World<'c> {
                 self.remesh_one(cc);
             }
         }
+        if async_mode {
+            self.mesh_batch = order;
+        }
+    }
+
+    /// What is left of the chosen batch, or a new one when that has run out, is a few frames old,
+    /// or was chosen for another place or direction: after a turn or a teleport the old one would
+    /// send chunks nobody is looking at first.
+    fn take_mesh_batch(&mut self) -> Vec<ChunkCoord> {
+        let chunk = Self::to_chunk(self.player_voxel());
+        let forward = self.forward_dir();
+        let view = &mut self.mesh_batch_view;
+        view.frames += 1;
+        // The dot product is the cosine of the turn: 0.97 is about 14 degrees.
+        if self.mesh_batch.is_empty()
+            || view.frames > MESH_BATCH_FRAMES
+            || view.chunk != chunk
+            || dot(view.forward, forward) < 0.97
+        {
+            *view = MeshBatchView { chunk, forward, frames: 1 };
+            self.mesh_batch = self.choose_meshes(MESH_BATCH);
+        }
+        std::mem::take(&mut self.mesh_batch)
+    }
+
+    /// The `count` waiting chunks to mesh first, best last: those with nothing on screen yet
+    /// before the rest, then near ones and ones in front of the player.
+    fn choose_meshes(&self, count: usize) -> Vec<ChunkCoord> {
+        let cam_fwd = self.forward_dir();
+        let pos = self.pos;
+        let score = |a: ChunkCoord| -> f64 {
+            let ctr = V3::new(
+                (a.x as f32 + 0.5) * KCHUNK_DIM as f32,
+                (a.y as f32 + 0.5) * KCHUNK_DIM as f32,
+                (a.z as f32 + 0.5) * KCHUNK_DIM as f32,
+            );
+            let to = V3::new(
+                Self::wrap_signed_f(ctr.x - pos.x),
+                ctr.y - pos.y,
+                Self::wrap_signed_f(ctr.z - pos.z),
+            );
+            let d2 = dot(to, to);
+            let facing = dot(to, cam_fwd) / (d2.sqrt() + 0.001);
+            let mut s = d2 as f64 * (if facing > 0.2 { 1.0 } else { 4.0 });
+            if self.meshes.contains_key(&a) {
+                s += 1e15;
+            }
+            s
+        };
+        // Score each chunk once, pick the best few, and only sort those.
+        let mut all: Vec<(f64, ChunkCoord)> = self.dirty.iter().map(|&c| (score(c), c)).collect();
+        if all.len() > count {
+            all.select_nth_unstable_by(count - 1, |a, b| a.0.total_cmp(&b.0));
+            all.truncate(count);
+        }
+        all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        all.into_iter().map(|(_, c)| c).collect()
     }
 
     fn mesh_snapshot(&self, cc: ChunkCoord) -> SnapStore {
@@ -438,7 +461,7 @@ impl<'c> World<'c> {
             add(&mut chunks, d);
         }
         let mut filled_loot_barrels = HashSet::new();
-        if let Some(chunk) = chunks.get(&cc) {
+        if let Some(chunk) = chunks.get(&cc).filter(|ch| ch.palette().contains(&CHEST)) {
             for z in 0..KCHUNK_DIM as usize {
                 for y in 0..KCHUNK_DIM as usize {
                     for x in 0..KCHUNK_DIM as usize {
@@ -474,9 +497,8 @@ impl<'c> World<'c> {
         }
         let version = self.mesh_version(cc);
         self.mesh_inflight.insert(cc);
-        let mesher = GreedyMesher::new();
         let job = move || {
-            let (mr, vbytes, ibytes) = mesher.mesh(cc, &snap, false);
+            let (mr, vbytes, ibytes) = MESHER.with_borrow_mut(|m| m.mesh(cc, &snap, false));
             let empty = mr.empty || mr.index_count == 0;
             let _ = tx.send(MeshJobResult {
                 cc,
@@ -490,13 +512,19 @@ impl<'c> World<'c> {
         self.pool.as_ref().unwrap().submit(job);
     }
 
-    fn upload_mesh_result(&mut self, r: MeshJobResult) {
+    /// Put a finished mesh on screen. False when it was out of date and thrown away.
+    fn upload_mesh_result(&mut self, r: MeshJobResult) -> bool {
         if !self.store.is_resident(r.cc) {
-            return;
+            return false;
         }
         if r.version != self.mesh_version(r.cc) {
+            // Mostly a neighbour arrived meanwhile. Land that isn't on screen yet is worth
+            // showing now, borders or not. Anything drawn since, a player's edit above all,
+            // is newer than this.
             self.dirty.insert(r.cc);
-            return;
+            if self.meshes.contains_key(&r.cc) {
+                return false;
+            }
         }
         let props = self.scan_chunk_props(r.cc);
         let has_water = self.chunk_has_water(r.cc);
@@ -512,7 +540,7 @@ impl<'c> World<'c> {
         rec.has_buffers = false;
         if r.empty {
             rec.index_count = 0;
-            return;
+            return true;
         }
         let vbytes_len = r.vbytes.len() as u32;
         let ibytes_len = r.ibytes.len() as u32;
@@ -534,7 +562,7 @@ impl<'c> World<'c> {
             }
             let rec = self.meshes.get_mut(&r.cc).unwrap();
             rec.index_count = 0;
-            return;
+            return true;
         }
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -553,6 +581,7 @@ impl<'c> World<'c> {
         rec.ibuf = ib;
         rec.index_count = r.index_count;
         rec.has_buffers = true;
+        true
     }
 
     fn remesh_one(&mut self, cc: ChunkCoord) {
@@ -604,6 +633,163 @@ impl<'c> World<'c> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" fn alloc(_user: *mut std::os::raw::c_void, bytes: u32) -> bf_gpu_buffer {
+        let p = Box::leak(vec![0u8; bytes as usize].into_boxed_slice()).as_mut_ptr();
+        bf_gpu_buffer { handle: p as bf_handle, contents: p.cast(), bytes }
+    }
+
+    /// A live world with one block in each of `n` chunks in a row.
+    fn live_world(n: i32) -> World<'static> {
+        let mut world = World::new(None);
+        world.set_allocator(bf_gpu_allocator {
+            user: std::ptr::null_mut(),
+            alloc: Some(alloc),
+            free_: None,
+        });
+        for x in 0..n {
+            let cc = ChunkCoord { x, y: 0, z: 0 };
+            world.store.get_or_create(cc).set(8, 7, 8, GRASS);
+            world.mark_dirty(cc);
+        }
+        world
+    }
+
+    fn result(cc: ChunkCoord, version: u64, index_count: u32) -> MeshJobResult {
+        MeshJobResult { cc, version, vbytes: vec![0; 64], ibytes: vec![0; 24], index_count, empty: false }
+    }
+
+    /// A live world with thousands of chunks waiting, all too far off to be lit first, and a
+    /// frame that never has any time left.
+    fn crowded_world() -> World<'static> {
+        let mut world = live_world(0);
+        let c = World::to_chunk(world.player_voxel());
+        for x in -50..50 {
+            for z in 14..94 {
+                let cc = World::canon_chunk(ChunkCoord { x: c.x + x, y: c.y, z: c.z + z });
+                world.store.get_or_create(cc).set(8, 7, 8, GRASS);
+                world.mark_dirty(cc);
+            }
+        }
+        world.stream_spent = STREAM_BUDGET * 100;
+        world
+    }
+
+    /// One frame, and then every job it handed out is done. Returns the chunks it handed out.
+    fn frame(world: &mut World) -> Vec<ChunkCoord> {
+        let before = world.dirty.clone();
+        world.remesh_dirty();
+        let rx = world.mesh_rx.as_ref().unwrap();
+        while world.pending_mesh_results.len() < world.mesh_inflight.len() {
+            world.pending_mesh_results.push(rx.recv().unwrap());
+        }
+        before.difference(&world.dirty).copied().collect()
+    }
+
+    /// However many chunks wait and however slow the machine is, the workers get several jobs in
+    /// every frame, and as many meshes are shown. It was one of each once choosing among the
+    /// waiting chunks had used up the time, and a full view took minutes.
+    #[test]
+    fn thousands_waiting_do_not_starve_the_workers() {
+        let mut world = crowded_world();
+        assert_eq!(world.dirty.len(), 8000);
+        let jobs: usize = (0..30).map(|_| frame(&mut world).len()).sum();
+        assert!(jobs >= 30 * 6, "{jobs} jobs in 30 frames");
+        assert!(world.meshes.len() >= 29 * 6, "{} meshes shown", world.meshes.len());
+    }
+
+    /// Looking at everything that waits is the cost that grows, so it happens once in a while.
+    #[test]
+    fn a_batch_is_chosen_once_for_several_frames() {
+        let mut world = crowded_world();
+        let mut chosen = 0;
+        for _ in 0..3 * MESH_BATCH_FRAMES {
+            frame(&mut world);
+            chosen += (world.mesh_batch_view.frames == 1) as u32;
+        }
+        assert_eq!(chosen, 3);
+    }
+
+    #[test]
+    fn a_turn_or_a_teleport_drops_the_batch() {
+        let mut world = crowded_world();
+        let far = |world: &World, c: &ChunkCoord| world.chunk_center_distance_from(*c, world.pos);
+        let nearest = |world: &World| {
+            world.dirty.iter().map(|c| far(world, c)).fold(f32::MAX, f32::min)
+        };
+        frame(&mut world);
+        assert!(!world.mesh_batch.is_empty());
+
+        // To the other end of the waiting land.
+        world.pos.z += 100.0 * KCHUNK_DIM as f32;
+        let near = nearest(&world);
+        for c in frame(&mut world) {
+            assert!(far(&world, &c) < near + 32.0, "{c:?} was chosen for the old place");
+        }
+
+        // To the middle of it, where there is land on every side, and then right round.
+        world.pos.z -= 46.0 * KCHUNK_DIM as f32;
+        for yaw in [0.0, std::f32::consts::PI] {
+            world.yaw = yaw;
+            world.pitch = 0.0;
+            let forward = world.forward_dir();
+            for c in frame(&mut world) {
+                let dz = (c.z as f32 + 0.5) * KCHUNK_DIM as f32 - world.pos.z;
+                let dx = (c.x as f32 + 0.5) * KCHUNK_DIM as f32 - world.pos.x;
+                let ahead = World::wrap_signed_f(dx) * forward.x + World::wrap_signed_f(dz) * forward.z;
+                assert!(ahead > -1.5 * KCHUNK_DIM as f32, "{c:?} is behind the player");
+            }
+        }
+    }
+
+    #[test]
+    fn near_land_that_arrives_later_does_not_wait_for_the_queue() {
+        let mut world = crowded_world();
+        frame(&mut world);
+        let c = World::to_chunk(world.player_voxel());
+        let near = World::canon_chunk(ChunkCoord { x: c.x, y: c.y, z: c.z + 13 });
+        world.store.get_or_create(near).set(8, 7, 8, GRASS);
+        world.mark_dirty(near);
+        let waited = (1..).take_while(|_| !frame(&mut world).contains(&near)).count() as u32;
+        assert!(waited < MESH_BATCH_FRAMES, "{waited} frames");
+    }
+
+    #[test]
+    fn a_frame_with_no_time_left_still_does_some_jobs_and_every_edit() {
+        let mut world = live_world(12);
+        let edited = [ChunkCoord { x: 9, y: 0, z: 0 }, ChunkCoord { x: 10, y: 0, z: 0 }];
+        world.urgent_dirty.extend(edited);
+        world.stream_spent = STREAM_BUDGET * 100;
+
+        world.remesh_dirty();
+
+        for cc in edited {
+            assert!(world.meshes[&cc].has_buffers, "an edit is on screen the same frame");
+        }
+        assert_eq!(world.mesh_inflight.len(), STREAM_FLOOR / LIT_JOB, "and streaming still moves on");
+    }
+
+    #[test]
+    fn an_out_of_date_mesh_is_shown_only_where_there_is_nothing_yet() {
+        let mut world = live_world(1);
+        let cc = ChunkCoord { x: 0, y: 0, z: 0 };
+        world.dirty.clear();
+        let old = world.mesh_version(cc);
+        world.mark_dirty(cc); // a neighbour arrived while the job ran
+        world.dirty.clear();
+
+        assert!(world.upload_mesh_result(result(cc, old, 6)));
+        assert_eq!(world.meshes[&cc].index_count, 6, "land shows as soon as there is a mesh");
+        assert!(world.dirty.contains(&cc), "and is put right afterwards");
+
+        // The player breaks a block: that mesh is drawn at once and nothing older replaces it.
+        world.urgent_dirty.insert(cc);
+        world.remesh_dirty();
+        let edited = world.meshes[&cc].index_count;
+        assert_ne!(edited, 6);
+        assert!(!world.upload_mesh_result(result(cc, old, 6)));
+        assert_eq!(world.meshes[&cc].index_count, edited);
+    }
 
     #[test]
     fn urgent_remesh_does_not_wait_for_stale_inflight_job() {

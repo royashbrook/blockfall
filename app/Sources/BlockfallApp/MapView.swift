@@ -651,6 +651,7 @@ final class MapView: NSView {
     }
 
     override func keyDown(with e: NSEvent) {
+        guard e.isOnePress else { return }
         // M (46) or Esc (53) closes. Esc also cancels a selection chip first.
         if e.keyCode == 53 || e.keyCode == 46 {
             if chargeStart > 0 { return }   // committed; let the warp finish

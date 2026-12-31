@@ -412,6 +412,49 @@ fn doors_open_close() {
     );
 }
 
+#[test]
+fn interacting_with_either_bed_half_passes_the_night() {
+    let mut w = World::new(Some(TerrainGen::new()));
+    w.debug_set_sync_streaming(true);
+    w.set_allocator(allocator());
+    w.set_mode(bf_game_mode::BF_MODE_CREATIVE);
+    w.init_world(11);
+    let zero: bf_frame_input = unsafe { std::mem::zeroed() };
+    let (bx, by, bz) = (100, 145, 100);
+    w.debug_edit(bx, by, bz, world::BED);
+    w.debug_edit(bx + 1, by, bz, world::BED);
+    let use_bed = bf_action {
+        kind: bf_action_kind::BF_ACT_INTERACT,
+        arg_i: 0,
+        arg_j: 0,
+        arg_k: 0,
+    };
+
+    for x in [bx, bx + 1] {
+        w.debug_set_day_time(0.75);
+        w.debug_set_camera(
+            x as f32 + 0.5,
+            by as f32 + 5.0,
+            bz as f32 + 0.5,
+            0.0,
+            -1.5707,
+        );
+        w.update(&zero, 0.016);
+        assert!(w.debug_has_target(), "aimed at bed half x={x}");
+        w.action(&use_bed);
+        assert!(
+            (w.debug_day_time() - 0.02).abs() < 1e-4,
+            "bed half x={x} advances to dawn"
+        );
+        assert_eq!(w.debug_ach_toast(), "You sleep until morning.");
+    }
+
+    w.debug_set_day_time(0.25);
+    w.action(&use_bed);
+    assert!((w.debug_day_time() - 0.25).abs() < 1e-4);
+    assert_eq!(w.debug_ach_toast(), "You can only sleep at night.");
+}
+
 // ============================================================================
 // test_quest.cpp — quest engine: complete + chain, target compass, platypus ach.
 // ============================================================================
@@ -2422,6 +2465,62 @@ fn villager_social_loop_is_visible_home_bound_and_cancels_failed_prop_paths() {
 }
 
 #[test]
+fn villagers_use_real_beds_at_night_and_wake_at_dawn() {
+    let mut w = World::new(None);
+    w.debug_set_sync_streaming(true);
+    w.set_allocator(allocator());
+    w.generate_test_world();
+    w.debug_set_camera(8.5, 12.0, 8.5, 0.0, 0.0);
+    w.debug_edit(10, 8, 8, world::BED);
+    w.debug_edit(11, 8, 8, world::BED);
+
+    let elder = w.debug_spawn_villager_role(8, 8, 1);
+    w.debug_set_creature_pos(elder, 10.5, 8.0, 7.5);
+    w.debug_set_day_time(0.75);
+    w.debug_update_creatures(0.05);
+    assert_eq!(
+        w.debug_villager_social_action(elder),
+        12,
+        "civilian settles into the sleep pose"
+    );
+
+    let mut frame = empty_frame();
+    let mut draws = Vec::new();
+    let mut shadows = Vec::new();
+    let mut props = Vec::new();
+    w.build_frame(&mut frame, &mut draws, &mut shadows, &mut props, 0.0);
+    let elder_draw_index = w
+        .entity_role_actions()
+        .iter()
+        .position(|entry| entry.role == 1)
+        .expect("elder sidecar entry");
+    assert_eq!(w.entity_role_actions()[elder_draw_index].action, 12);
+    let entities =
+        unsafe { std::slice::from_raw_parts(frame.entities, frame.entity_count as usize) };
+    let sleeping = &entities[elder_draw_index];
+    assert!((sleeping.position.x - 11.0).abs() < 0.01);
+    assert!((sleeping.position.y - 8.82).abs() < 0.01);
+    assert!((sleeping.position.z - 8.5).abs() < 0.01);
+
+    let guard = w.debug_spawn_villager_role(8, 8, 7);
+    w.debug_set_creature_pos(guard, 9.5, 8.0, 7.5);
+    w.debug_update_creatures(0.05);
+    assert_ne!(
+        w.debug_villager_social_action(guard),
+        12,
+        "dedicated fortress guards remain awake"
+    );
+
+    w.debug_set_day_time(0.25);
+    w.debug_update_creatures(0.05);
+    assert_ne!(
+        w.debug_villager_social_action(elder),
+        12,
+        "villager wakes after dawn"
+    );
+}
+
+#[test]
 fn dialogue_holds_only_the_addressed_villager_until_close() {
     let mut w = World::new(None);
     w.debug_set_sync_streaming(true);
@@ -3076,6 +3175,13 @@ fn mason_dialogue_accepts_all_stone_materials_without_a_camera_target() {
 #[test]
 fn village_blacksmith_adds_iron_gate_tier3() {
     let (mut w, (ax, az)) = village_world(11);
+    // This made-up village site has a pond where its gate goes.
+    for dx in [0, 1] {
+        let surf = worldgen::worldgen_surface_height(ax + dx, az + 8, 11);
+        for dy in 1..=4 {
+            w.debug_edit(ax + dx, surf + dy, az + 8, 0);
+        }
+    }
     let bs = w.debug_spawn_villager_role(ax, az, 6);
     let iron = w.debug_item_id("iron_ingot");
     assert_ne!(iron, 0, "content has iron_ingot");
@@ -3188,28 +3294,71 @@ fn city_blacksmith_builds_persistent_full_footprint_fortress_sanctuary() {
             let wx = ax + dx;
             let wz = az + dz;
             let surf = worldgen::worldgen_surface_height(wx, wz, 11);
-            let gate = (dx.abs() == r && dz.abs() <= 1)
-                || (dz.abs() == r && dx.abs() <= 1);
+            let gate = (dx.abs() == r && dz.abs() <= 2)
+                || (dz.abs() == r && dx.abs() <= 2);
             assert_eq!(
                 w.debug_block_at(wx, surf + 1, wz),
                 if gate { 53 } else { 8 },
                 "fortress ring gap at offset ({dx}, {dz})"
             );
+            if !gate {
+                assert_eq!(
+                    w.debug_block_at(wx, surf + 5, wz),
+                    8,
+                    "wall is five blocks tall"
+                );
+            }
         }
     }
     assert!(w.debug_village_protects(ax + r - 1, az + r - 1));
     assert!(!w.debug_village_protects(ax + r + 1, az));
 
-    // The three-wide south portcullis raises and lowers as one gate.
-    let gate_x = ax;
-    let gate_z = az + r;
-    let gate_y = worldgen::worldgen_surface_height(gate_x, gate_z, 11);
-    assert_eq!(w.debug_block_at(gate_x, gate_y + 1, gate_z), 53);
-    assert!(w.debug_toggle_fortress_gate(gate_x, gate_y + 1, gate_z));
-    assert_eq!(w.debug_block_at(gate_x, gate_y + 1, gate_z), 0);
-    assert_eq!(w.debug_block_at(gate_x, gate_y + 4, gate_z), 53);
-    assert!(w.debug_toggle_fortress_gate(gate_x, gate_y + 4, gate_z));
-    assert_eq!(w.debug_block_at(gate_x, gate_y + 1, gate_z), 53);
+    // Every five-wide gate can be operated by its stone frame. Bars visibly
+    // travel one row at a time, then leave five blocks of walking headroom.
+    for &(ox, oz, frame_ox, frame_oz) in &[
+        (0, -r, 3, -r),
+        (0, r, 3, r),
+        (-r, 0, -r, 3),
+        (r, 0, r, 3),
+    ] {
+        let gate_x = ax + ox;
+        let gate_z = az + oz;
+        let gate_y = worldgen::worldgen_surface_height(gate_x, gate_z, 11);
+        let frame_x = ax + frame_ox;
+        let frame_z = az + frame_oz;
+        let frame_y = worldgen::worldgen_surface_height(frame_x, frame_z, 11);
+        assert_eq!(w.debug_block_at(gate_x, gate_y + 1, gate_z), 53);
+        assert!(w.debug_toggle_fortress_gate(frame_x, frame_y + 2, frame_z));
+        w.debug_update_fortress_gate(0.09);
+        assert_eq!(
+            w.debug_block_at(gate_x, gate_y + 1, gate_z),
+            0,
+            "gate begins rising"
+        );
+        assert_eq!(
+            w.debug_block_at(gate_x, gate_y + 2, gate_z),
+            53,
+            "gate moves one row"
+        );
+        for _ in 0..5 {
+            w.debug_update_fortress_gate(0.09);
+        }
+        assert_eq!(
+            w.debug_block_at(gate_x, gate_y + 5, gate_z),
+            0,
+            "open gate has headroom"
+        );
+        assert_eq!(
+            w.debug_block_at(gate_x, gate_y + 7, gate_z),
+            53,
+            "raised gate stays visible"
+        );
+        assert!(w.debug_toggle_fortress_gate(frame_x, frame_y + 2, frame_z));
+        for _ in 0..6 {
+            w.debug_update_fortress_gate(0.09);
+        }
+        assert_eq!(w.debug_block_at(gate_x, gate_y + 1, gate_z), 53);
+    }
 
     // The garrison is visible behavior: four working professions take one gate
     // each and walk a night watch even before an assault reaches the wall.
@@ -3222,6 +3371,26 @@ fn city_blacksmith_builds_persistent_full_footprint_fortress_sanctuary() {
     let patrol_now = w.debug_creature_pos(mason);
     let patrol_move = (patrol_now.0 - patrol_start.0).abs() + (patrol_now.2 - patrol_start.2).abs();
     assert!(patrol_move > 0.25, "fortress guard did not begin its night patrol");
+
+    // Dedicated guards are visible on duty during the day; they do not borrow a
+    // profession or wait for an assault/night cycle before taking a post.
+    w.debug_set_day_time(0.50);
+    let guard = w.debug_spawn_villager_role(ax, az, 7);
+    assert!(
+        !w.debug_begin_villager_dialogue(guard),
+        "guards must not open profession dialogue"
+    );
+    let guard_start = w.debug_creature_pos(guard);
+    for _ in 0..30 {
+        w.debug_update_creatures(0.05);
+    }
+    let guard_now = w.debug_creature_pos(guard);
+    let guard_move =
+        (guard_now.0 - guard_start.0).abs() + (guard_now.2 - guard_start.2).abs();
+    assert!(
+        guard_move > 0.25,
+        "dedicated fortress guard did not begin its daylight patrol"
+    );
 
     // A hostile introduced inside by any exceptional path is removed before AI.
     let hostile_y = worldgen::worldgen_surface_height(ax, az, 11) as f32 + 1.0;
@@ -3373,6 +3542,11 @@ fn artisan_growth_preserves_player_blocks_through_promotion_and_load() {
     let _ = world.debug_generate_chunk_at(player.0, player.1, player.2);
     let _ = world.debug_generate_chunk_at(clean.0, clean.1, clean.2);
     world.debug_edit(player.0, player.1, player.2, world::BRICK);
+    // A player block in the clean plot's chunk too, and all of it saved once: the shops
+    // that grow into those chunks after that have to reach the next save.
+    let beside = clean.2 + if clean.2.rem_euclid(16) == 15 { -1 } else { 1 };
+    world.debug_edit(clean.0, clean.1, beside, world::BRICK);
+    assert!(world.save(&path));
 
     world.debug_set_village_tier(ax, az, 2);
     assert_eq!(

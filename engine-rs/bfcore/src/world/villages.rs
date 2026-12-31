@@ -11,6 +11,17 @@ pub(super) struct VillageState {
     pub(super) fortified: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FortressGateAnimation {
+    ax: i32,
+    az: i32,
+    x_gate: bool,
+    side: i32,
+    step: i32,
+    opening: bool,
+    elapsed: f32,
+}
+
 /// #256: player-facing settlement size is derived, never separately saved.
 /// Procedural cities are complete from birth; upgraded villages keep their raw
 /// tier and original role order while growing through the same three classes.
@@ -44,16 +55,21 @@ impl<'c> World<'c> {
     pub(super) const PALISADE_R: i32 = 8;
     /// One block beyond the complete procedural City footprint (houses included).
     pub(super) const FORTRESS_R: i32 = 52;
+    const FORTRESS_WALL_HEIGHT: i32 = 5;
+    const FORTRESS_GATE_HALF_WIDTH: i32 = 2;
+    const FORTRESS_GATE_TRAVEL: i32 = 6;
+    const FORTRESS_GATE_STEP_SECONDS: f32 = 0.08;
     const PALISADE_CELLS: i32 = 8 * Self::PALISADE_R - 2;
     const WALL_WOOD: BlockId = 21; // oak_log
     const WALL_STONE: BlockId = 8; // stone_brick
     const IRON_GATE: BlockId = 53; // iron_bars
     const LAMP: BlockId = 35; // crystal_lamp
     const WOOD_BEAM: BlockId = 51;
-    const VILLAGER_GLOBAL_CAP: i32 = 6;
+    const VILLAGER_GLOBAL_CAP: i32 = 10;
     const VILLAGE_VILLAGERS: i32 = 3;
     const TOWN_VILLAGERS: i32 = 5;
     const CITY_VILLAGERS: i32 = 6;
+    const FORTRESS_GUARDS: i32 = 4;
     pub(super) const VILLAGE_WARD_LIGHTS: u8 = 8;
     const FORTRESS_IRON_NEEDED: i32 = 32;
 
@@ -282,66 +298,70 @@ impl<'c> World<'c> {
         }
     }
 
-    fn fortress_gate_cell(dx: i32, dz: i32) -> bool {
+    /// The columns of the outer wall, as offsets from the city's centre.
+    fn fortress_ring() -> impl Iterator<Item = (i32, i32)> {
         let r = Self::FORTRESS_R;
-        (dx.abs() == r && dz.abs() <= 1) || (dz.abs() == r && dx.abs() <= 1)
+        (-r..=r)
+            .flat_map(move |dz| (-r..=r).map(move |dx| (dx, dz)))
+            .filter(move |&(dx, dz)| dx.abs().max(dz.abs()) == r)
+    }
+
+    /// What stands in one column of the wall, from the first block above the ground up.
+    fn fortress_column(dx: i32, dz: i32) -> Vec<BlockId> {
+        let height = Self::FORTRESS_WALL_HEIGHT as usize;
+        // How far along the wall from the middle of its gate.
+        let along = dx.abs().min(dz.abs());
+        if along <= Self::FORTRESS_GATE_HALF_WIDTH {
+            // A stone lintel and tall posts make each five-wide opening read as a
+            // gatehouse. The raised bars remain visible above the lintel.
+            let mut column = vec![Self::IRON_GATE; height];
+            column.push(Self::WALL_STONE);
+            column
+        } else if along == Self::FORTRESS_GATE_HALF_WIDTH + 1 {
+            // Lamps flank all four gatehouses.
+            let mut column = vec![Self::WALL_STONE; 8];
+            column.push(Self::LAMP);
+            column
+        } else {
+            let battlement = usize::from((dx + dz).rem_euclid(2) == 0);
+            vec![Self::WALL_STONE; height + battlement]
+        }
+    }
+
+    /// The same column as #327 (released in 0.1.0) built it: walls three high, gates
+    /// three wide that opened by lifting the bars. None: it put nothing there.
+    fn legacy_fortress_column(dx: i32, dz: i32, open: bool) -> [Option<BlockId>; 6] {
+        let along = dx.abs().min(dz.abs());
+        let bars = Some(Self::IRON_GATE);
+        let stone = Some(Self::WALL_STONE);
+        if along <= 1 && open {
+            [None, None, None, bars, bars, bars]
+        } else if along <= 1 {
+            [bars, bars, bars, None, None, None]
+        } else {
+            let battlement = stone.filter(|_| (dx + dz).rem_euclid(2) == 0);
+            let lamp = Some(Self::LAMP).filter(|_| along == 2);
+            [stone, stone, stone, battlement, lamp, None]
+        }
+    }
+
+    /// The first block above the ground of a wall column.
+    fn fortress_foot(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> IVec3 {
+        let x = Self::wrap_block(cx + dx);
+        let z = Self::wrap_block(cz + dz);
+        IVec3 { x, y: worldgen::worldgen_surface_height(x, z, self.seed) + 1, z }
+    }
+
+    fn stamp_fortress_column(&mut self, cx: i32, cz: i32, dx: i32, dz: i32) {
+        let foot = self.fortress_foot(cx, cz, dx, dz);
+        for (y, b) in (foot.y..).zip(Self::fortress_column(dx, dz)) {
+            self.set_block_internal(IVec3 { y, ..foot }, b);
+        }
     }
 
     fn stamp_fortress(&mut self, cx: i32, cz: i32) {
-        let r = Self::FORTRESS_R;
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx.abs() != r && dz.abs() != r {
-                    continue;
-                }
-                let wx = Self::wrap_block(cx + dx);
-                let wz = Self::wrap_block(cz + dz);
-                let surf = worldgen::worldgen_surface_height(wx, wz, self.seed);
-                let gate = Self::fortress_gate_cell(dx, dz);
-                for dy in 1..=3 {
-                    self.set_block_internal(
-                        IVec3 {
-                            x: wx,
-                            y: surf + dy,
-                            z: wz,
-                        },
-                        if gate { Self::IRON_GATE } else { Self::WALL_STONE },
-                    );
-                }
-                if !gate && (dx + dz).rem_euclid(2) == 0 {
-                    self.set_block_internal(
-                        IVec3 {
-                            x: wx,
-                            y: surf + 4,
-                            z: wz,
-                        },
-                        Self::WALL_STONE,
-                    );
-                }
-            }
-        }
-        // Lamps flank all four three-wide portcullises.
-        for &(dx, dz) in &[
-            (-2, -r),
-            (2, -r),
-            (-2, r),
-            (2, r),
-            (-r, -2),
-            (-r, 2),
-            (r, -2),
-            (r, 2),
-        ] {
-            let wx = Self::wrap_block(cx + dx);
-            let wz = Self::wrap_block(cz + dz);
-            let surf = worldgen::worldgen_surface_height(wx, wz, self.seed);
-            self.set_block_internal(
-                IVec3 {
-                    x: wx,
-                    y: surf + 5,
-                    z: wz,
-                },
-                Self::LAMP,
-            );
+        for (dx, dz) in Self::fortress_ring() {
+            self.stamp_fortress_column(cx, cz, dx, dz);
         }
     }
 
@@ -360,28 +380,14 @@ impl<'c> World<'c> {
         }
     }
 
-    /// Toggle the complete three-wide portcullis containing `target`.
-    /// Closed bars occupy walking height; open bars lift overhead.
-    pub(super) fn toggle_fortress_gate(&mut self, target: IVec3) -> bool {
-        let gate = self.villages.iter().find_map(|(&(ax, az), state)| {
-            if !state.fortified {
-                return None;
-            }
-            let dx = Self::wrap_signed_block(target.x - ax);
-            let dz = Self::wrap_signed_block(target.z - az);
-            let r = Self::FORTRESS_R;
-            if dx.abs() == r && dz.abs() <= 1 {
-                Some((ax, az, true, dx.signum()))
-            } else if dz.abs() == r && dx.abs() <= 1 {
-                Some((ax, az, false, dz.signum()))
-            } else {
-                None
-            }
-        });
-        let Some((ax, az, x_gate, side)) = gate else {
-            return false;
-        };
-        let columns: Vec<(i32, i32, i32)> = (-1..=1)
+    fn fortress_gate_columns(
+        &self,
+        ax: i32,
+        az: i32,
+        x_gate: bool,
+        side: i32,
+    ) -> Vec<(i32, i32, i32)> {
+        (-Self::FORTRESS_GATE_HALF_WIDTH..=Self::FORTRESS_GATE_HALF_WIDTH)
             .map(|offset| {
                 let (x, z) = if x_gate {
                     (ax + side * Self::FORTRESS_R, az + offset)
@@ -392,21 +398,96 @@ impl<'c> World<'c> {
                 let z = Self::wrap_block(z);
                 (x, z, worldgen::worldgen_surface_height(x, z, self.seed))
             })
-            .collect();
-        let closed = columns.iter().any(|&(x, z, surf)| {
-            (1..=3).any(|dy| self.block_at(IVec3 { x, y: surf + dy, z }) == Self::IRON_GATE)
-        });
-        for &(x, z, surf) in &columns {
-            for dy in 1..=6 {
-                let p = IVec3 { x, y: surf + dy, z };
+            .collect()
+    }
+
+    fn apply_fortress_gate_step(&mut self, gate: FortressGateAnimation) {
+        for (x, z, surf) in
+            self.fortress_gate_columns(gate.ax, gate.az, gate.x_gate, gate.side)
+        {
+            for dy in 1..=(Self::FORTRESS_WALL_HEIGHT + Self::FORTRESS_GATE_TRAVEL) {
+                let p = IVec3 {
+                    x,
+                    y: surf + dy,
+                    z,
+                };
                 if self.block_at(p) == Self::IRON_GATE {
                     self.set_block_internal(p, AIR);
                 }
             }
-            for dy in if closed { 4..=6 } else { 1..=3 } {
-                self.set_block_internal(IVec3 { x, y: surf + dy, z }, Self::IRON_GATE);
+            let low = 1 + gate.step;
+            for dy in low..(low + Self::FORTRESS_WALL_HEIGHT) {
+                self.set_block_internal(
+                    IVec3 {
+                        x,
+                        y: surf + dy,
+                        z,
+                    },
+                    Self::IRON_GATE,
+                );
             }
         }
+    }
+
+    fn fortress_gate_occupied(&self, gate: FortressGateAnimation) -> bool {
+        let occupied = |x: f32, z: f32| {
+            let dx = Self::wrap_signed_f(x - gate.ax as f32);
+            let dz = Self::wrap_signed_f(z - gate.az as f32);
+            if gate.x_gate {
+                (dx - gate.side as f32 * Self::FORTRESS_R as f32).abs() < 1.1
+                    && dz.abs() < Self::FORTRESS_GATE_HALF_WIDTH as f32 + 0.8
+            } else {
+                (dz - gate.side as f32 * Self::FORTRESS_R as f32).abs() < 1.1
+                    && dx.abs() < Self::FORTRESS_GATE_HALF_WIDTH as f32 + 0.8
+            }
+        };
+        occupied(self.pos.x, self.pos.z)
+            || self.creatures.iter().any(|c| occupied(c.pos.x, c.pos.z))
+    }
+
+    /// Start moving the complete five-wide portcullis containing `target`.
+    /// The target may be a bar, lintel, or either gatepost, avoiding pixel hunting.
+    pub(super) fn toggle_fortress_gate(&mut self, target: IVec3) -> bool {
+        if self.fortress_gate_animation.is_some() {
+            return false;
+        }
+        let gate = self.villages.iter().find_map(|(&(ax, az), state)| {
+            if !state.fortified {
+                return None;
+            }
+            let dx = Self::wrap_signed_block(target.x - ax);
+            let dz = Self::wrap_signed_block(target.z - az);
+            let r = Self::FORTRESS_R;
+            let frame = Self::FORTRESS_GATE_HALF_WIDTH + 1;
+            if dx.abs() == r && dz.abs() <= frame {
+                Some((ax, az, true, dx.signum()))
+            } else if dz.abs() == r && dx.abs() <= frame {
+                Some((ax, az, false, dz.signum()))
+            } else {
+                None
+            }
+        });
+        let Some((ax, az, x_gate, side)) = gate else {
+            return false;
+        };
+        let columns = self.fortress_gate_columns(ax, az, x_gate, side);
+        let closed = columns.iter().any(|&(x, z, surf)| {
+            (1..=Self::FORTRESS_WALL_HEIGHT)
+                .any(|dy| self.block_at(IVec3 { x, y: surf + dy, z }) == Self::IRON_GATE)
+        });
+        self.fortress_gate_animation = Some(FortressGateAnimation {
+            ax,
+            az,
+            x_gate,
+            side,
+            step: if closed {
+                0
+            } else {
+                Self::FORTRESS_GATE_TRAVEL
+            },
+            opening: closed,
+            elapsed: 0.0,
+        });
         self.fx(1, target, 0);
         self.toast(if closed {
             "The fortress portcullis rises."
@@ -414,6 +495,67 @@ impl<'c> World<'c> {
             "The fortress portcullis lowers."
         });
         true
+    }
+
+    pub(super) fn update_fortress_gate_animation(&mut self, dt: f32) {
+        let Some(mut gate) = self.fortress_gate_animation.take() else {
+            return;
+        };
+        if !gate.opening && self.fortress_gate_occupied(gate) {
+            gate.opening = true;
+        }
+        gate.elapsed += dt;
+        while gate.elapsed >= Self::FORTRESS_GATE_STEP_SECONDS {
+            gate.elapsed -= Self::FORTRESS_GATE_STEP_SECONDS;
+            gate.step += if gate.opening { 1 } else { -1 };
+            gate.step = gate.step.clamp(0, Self::FORTRESS_GATE_TRAVEL);
+            self.apply_fortress_gate_step(gate);
+            if (gate.opening && gate.step == Self::FORTRESS_GATE_TRAVEL)
+                || (!gate.opening && gate.step == 0)
+            {
+                return;
+            }
+        }
+        self.fortress_gate_animation = Some(gate);
+    }
+
+    /// Raise a fortress from #327 to today's size, once. Only columns that still are
+    /// exactly as they were built: a player's doorway, window or lookout stays.
+    pub(super) fn repair_legacy_fortresses(&mut self) {
+        let forts: Vec<(i32, i32)> = self
+            .villages
+            .iter()
+            .filter_map(|(&(ax, az), state)| state.fortified.then_some((ax, az)))
+            .collect();
+        for (ax, az) in forts {
+            // The lamps tell which one it is. #327 hung them five up, right beside its
+            // narrow gates. They are now nine up, on the posts.
+            let lamp = |along: i32, dy: i32| {
+                Self::fortress_ring()
+                    .filter(|&(dx, dz)| dx.abs().min(dz.abs()) == along)
+                    .map(|(dx, dz)| self.fortress_foot(ax, az, dx, dz))
+                    .any(|foot| self.block_at(IVec3 { y: foot.y + dy - 1, ..foot }) == Self::LAMP)
+            };
+            if !lamp(2, 5) || lamp(3, 9) {
+                continue;
+            }
+            for (dx, dz) in Self::fortress_ring() {
+                let foot = self.fortress_foot(ax, az, dx, dz);
+                let as_built = [false, true].iter().any(|&open| {
+                    let old = Self::legacy_fortress_column(dx, dz, open);
+                    (0..Self::fortress_column(dx, dz).len()).all(|i| {
+                        let here = self.block_at(IVec3 { y: foot.y + i as i32, ..foot });
+                        match old.get(i).copied().flatten() {
+                            Some(b) => here == b,
+                            None => here == AIR || here == WATER,
+                        }
+                    })
+                });
+                if as_built {
+                    self.stamp_fortress_column(ax, az, dx, dz);
+                }
+            }
+        }
     }
 
     /// One-time old-save repair for the pre-#319 portcullis, which occupied the
@@ -699,6 +841,9 @@ impl<'c> World<'c> {
                 };
                 if self.apply_settlement_growth_to_chunk(cc, &mut chunk) {
                     self.store.insert(chunk);
+                    if self.edited.contains(&cc) {
+                        self.unsaved.insert(cc);
+                    }
                     self.dirty_chunk_and_resident_neighbours(cc);
                     self.shadow.refill_cols.insert((cc.x, cc.z));
                 }
@@ -965,6 +1110,7 @@ impl<'c> World<'c> {
                         let state = self.village_state_mut(ax, az);
                         state.fortified = true;
                         state.progress = 0;
+                        self.villager_timer = 0.0;
                         self.toast("Blacksmith: fortress complete! Four gates, a full outer wall, and a garrison now guard every city street.");
                     } else {
                         self.stamp_iron_gate_and_lamps(ax, az);
@@ -1088,6 +1234,10 @@ impl<'c> World<'c> {
         self.toggle_fortress_gate(IVec3 { x, y, z })
     }
 
+    pub fn debug_update_fortress_gate(&mut self, dt: f32) {
+        self.update_fortress_gate_animation(dt);
+    }
+
     pub fn debug_settlement_class(&self, ax: i32, az: i32) -> i32 {
         match self.settlement_class_at(ax, az) {
             SettlementClass::Village => 0,
@@ -1180,7 +1330,14 @@ impl<'c> World<'c> {
         let target = match class {
             SettlementClass::Village => Self::VILLAGE_VILLAGERS,
             SettlementClass::Town => Self::TOWN_VILLAGERS,
-            SettlementClass::City => Self::CITY_VILLAGERS,
+            SettlementClass::City => {
+                Self::CITY_VILLAGERS
+                    + if self.city_is_fortified(ax, az) {
+                        Self::FORTRESS_GUARDS
+                    } else {
+                        0
+                    }
+            }
         };
         (target - at_home)
             .min(Self::VILLAGER_GLOBAL_CAP - have)
@@ -1206,6 +1363,7 @@ impl<'c> World<'c> {
             4 => "Woodcutter",
             5 => "Stone Mason",
             6 => "Blacksmith",
+            7 => "Guard",
             _ => "",
         }
     }
@@ -1235,9 +1393,9 @@ impl<'c> World<'c> {
         let village_order = [4, 1, 5, 2, 6, 3];
         let order = if is_city { &city_order } else { &village_order };
         let i = if idx < 0 { 0 } else { idx as usize };
-        // Beyond the roster (a settlement bigger than 6 villagers) we cycle, which only
-        // ever repeats roles whose prerequisites are already present, so the prefix
-        // property still holds.
+        if i >= Self::CITY_VILLAGERS as usize {
+            return 7;
+        }
         order[i % order.len()]
     }
 
@@ -1294,6 +1452,7 @@ impl<'c> World<'c> {
             c.model = d.model;
             let vidx = idx_in_settlement;
             c.npc_id = Self::villager_npc_for_index(is_city, idx_in_settlement);
+            c.guard_post = (idx_in_settlement - Self::CITY_VILLAGERS).clamp(0, 3) as u8;
             c.home_x = Self::wrap_block(ax);
             c.home_z = Self::wrap_block(az);
             c.name = d.name.clone();
@@ -1440,6 +1599,7 @@ mod tests {
             let mut c = Creature::default();
             c.model = 20;
             c.npc_id = World::villager_npc_for_index(is_city, i);
+            c.guard_post = (i - World::CITY_VILLAGERS).clamp(0, 3) as u8;
             c.home_x = World::wrap_block(ax);
             c.home_z = World::wrap_block(az);
             w.creatures.push(c);
@@ -1480,11 +1640,40 @@ mod tests {
             "city fills the complete deterministic profession chain"
         );
 
+        city.villages.insert(
+            (
+                World::wrap_block(seam_home.0),
+                World::wrap_block(seam_home.1),
+            ),
+            VillageState {
+                tier: 3,
+                fortified: true,
+                ..VillageState::default()
+            },
+        );
+        assert_eq!(
+            city.villager_roster_budget(SettlementClass::City, seam_home.0, seam_home.1),
+            4,
+            "fortification adds four guards without replacing professions"
+        );
+        add_residents(&mut city, true, seam_home.0, seam_home.1, 4);
+        assert_eq!(
+            city.creatures.iter().map(|c| c.npc_id).collect::<Vec<_>>(),
+            vec![4, 5, 6, 1, 2, 3, 7, 7, 7, 7]
+        );
+        assert_eq!(
+            city.creatures[6..]
+                .iter()
+                .map(|c| c.guard_post)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+
         city.creatures.clear(); // load clears transient residents
         assert_eq!(
             city.villager_roster_budget(SettlementClass::City, seam_home.0, seam_home.1),
-            6,
-            "a loaded city refills its roster"
+            10,
+            "a loaded fortress refills professions and guards"
         );
 
         let mut village = World::new(None);

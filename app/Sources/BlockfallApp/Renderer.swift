@@ -16,6 +16,13 @@
 import MetalKit
 import simd
 import CBlockcore
+#if os(macOS)
+import AppKit
+typealias BlockfallColor = NSColor
+#else
+import UIKit
+typealias BlockfallColor = UIColor
+#endif
 #if canImport(MetalFX)
 import MetalFX
 #endif
@@ -118,10 +125,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     // the terrain is) and (b) a cheap stylized CAST contact-shadow blob on the ground under each
     // entity, offset/stretched along the sun direction. Daylight-gated. Defaults ON.
     var gfxCharShadows = UserDefaults.standard.object(forKey: "gfxCharShadows") as? Bool ?? true
-    // #130 cel-shade: bold outlines + banded toon lighting + punchier palette. This is the
-    // new intended look so it defaults ON; OFF cleanly restores the prior smooth render for
-    // A/B comparison. Drives both the terrain banding (fmain) and the composite ink/edge pass.
-    var gfxCelShade = UserDefaults.standard.object(forKey: "gfxCelShade") as? Bool ?? true
+    // #338 cel-shade remains an optional bold-outline treatment, while the softer
+    // whimsical render is the primary look. Preserve an explicit saved preference,
+    // but keep the first-run/default presentation free of the cel post-process.
+    var gfxCelShade = UserDefaults.standard.object(forKey: "gfxCelShade") as? Bool ?? false
     // #136 per-effect intensity (0..1) for the effects that have a meaningful strength
     // knob, each beside its on/off checkbox in the pause menu and persisted alongside its
     // toggle. The fraction multiplies that effect's shader strength:
@@ -223,7 +230,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var entityRenderer: EntityRenderer!
     private var particles: ParticleSystem!
     // Engine state
-    private var engine: OpaquePointer?
+    private(set) var engine: OpaquePointer?
     private var lastTime: CFTimeInterval = CACurrentMediaTime()
     // #127 cosmetic animation clock. Drives grass sway, creature/leaf wiggle, pollen,
     // ambient sprites, and precipitation. It accumulates frame dt ONLY when the world is
@@ -434,11 +441,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // ---- MetalFX spatial upscaler (optional — macOS 13+, Apple GPU) ---------
     // compositeLowRes: ACES composite writes here at sceneSize (LDR bgra8Unorm).
-    // spatialScaler:   upscales compositeLowRes → full drawable texture.
+    // spatialOutput:   private full-resolution MetalFX output; copied to drawable.
+    // spatialScaler:   upscales compositeLowRes → spatialOutput.
     // If MetalFX is unavailable the composite writes straight to the drawable (bilinear fallback).
     private var compositeLowRes: MTLTexture?
+    private var spatialOutput: MTLTexture?
 #if canImport(MetalFX)
-    @available(macOS 13.0, *)
+    @available(macOS 13.0, iOS 16.0, *)
     private var _spatialScaler: MTLFXSpatialScaler?
 #endif
     // True when the scaler was successfully created and can be used this frame.
@@ -524,7 +533,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         super.init()
         view.depthStencilPixelFormat = .depth32Float
 #if canImport(MetalFX)
-        if #available(macOS 13.0, *) {
+        if #available(macOS 13.0, iOS 16.0, *) {
             // MTLFXSpatialScaler writes to the drawable via a compute kernel that
             // requires MTLTextureUsageShaderWrite. MTKView's default framebufferOnly=true
             // restricts drawable textures to renderTarget-only usage, blocking the
@@ -968,12 +977,15 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---- MetalFX spatial upscaler setup ---------------------------------
         // compositeLowRes is the ACES composite output at sceneSize (LDR bgra8Unorm).
-        // MetalFX requires its input texture to have .shaderRead + .renderTarget usage.
-        // The scaler then writes to the full-resolution drawable texture.
+        // MetalFX reports the usage flags its input and output require. Its output must
+        // use private storage, which a physical iPad CAMetalDrawable does not, so the
+        // scaler writes to spatialOutput and a blit copies that image to the drawable.
         metalFXEnabled = false
         compositeLowRes = nil
+        spatialOutput = nil
 #if canImport(MetalFX)
-        if #available(macOS 13.0, *) {
+        if #available(macOS 13.0, iOS 16.0, *) {
+            _spatialScaler = nil
             // Only build the scaler when the scene is actually smaller than the drawable
             // (if already 1:1 the spatial scaler would be a no-op but still costs memory).
             let needsUpscale = SW < DW || SH < DH
@@ -991,13 +1003,18 @@ final class Renderer: NSObject, MTKViewDelegate {
 
                 if let scaler = scalerDesc.makeSpatialScaler(device: device) {
                     _spatialScaler = scaler
-                    // compositeLowRes: MetalFX input — needs .shaderRead for the scaler to read it.
-                    let td = MTLTextureDescriptor.texture2DDescriptor(
+                    let inputDesc = MTLTextureDescriptor.texture2DDescriptor(
                         pixelFormat: .bgra8Unorm, width: SW, height: SH, mipmapped: false)
-                    td.usage        = [.renderTarget, .shaderRead]
-                    td.storageMode  = .private
-                    compositeLowRes = device.makeTexture(descriptor: td)
-                    if compositeLowRes != nil {
+                    inputDesc.usage = scaler.colorTextureUsage.union(.renderTarget)
+                    inputDesc.storageMode = .private
+                    compositeLowRes = device.makeTexture(descriptor: inputDesc)
+
+                    let outputDesc = MTLTextureDescriptor.texture2DDescriptor(
+                        pixelFormat: .bgra8Unorm, width: DW, height: DH, mipmapped: false)
+                    outputDesc.usage = scaler.outputTextureUsage
+                    outputDesc.storageMode = .private
+                    spatialOutput = device.makeTexture(descriptor: outputDesc)
+                    if compositeLowRes != nil && spatialOutput != nil {
                         metalFXEnabled = true
                     }
                 }
@@ -1008,15 +1025,30 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: Engine create
 
+    static let loadFailureTitle = "This world can't be opened"
+    /// Why the world did not load, in words for the player. Known as soon as init
+    /// returns: the app shows it and does not enter the world.
+    private(set) var loadFailure: String?
+    static let lostTitle = "Part of this world got broken"
+    /// What is missing from a world that did load, for the app to show before play starts.
+    private(set) var lostNote: String?
+
     private func createEngine() {
         var cfg = bf_engine_config()
         cfg.abi_version = BF_ABI_VERSION
         cfg.role = BF_ROLE_SINGLEPLAYER
         cfg.start_mode = BF_MODE_SURVIVAL
         // #85 streaming radius (chunks), persisted + adjustable via the pause-menu slider.
-        let rd = UserDefaults.standard.object(forKey: "gfxRenderDist") as? Int ?? 24
+        #if os(iOS)
+        let defaultRenderDistance = 16
+        let memoryBudget: UInt64 = 3 * 1024 * 1024 * 1024
+        #else
+        let defaultRenderDistance = 24
+        let memoryBudget: UInt64 = 10 * 1024 * 1024 * 1024
+        #endif
+        let rd = UserDefaults.standard.object(forKey: "gfxRenderDist") as? Int ?? defaultRenderDistance
         cfg.render_distance_chunks = UInt32(max(8, min(40, rd)))
-        cfg.memory_budget_bytes = 10 * 1024 * 1024 * 1024
+        cfg.memory_budget_bytes = memoryBudget
         // Content is bundled at Resources/content (build.sh copies it there).
         // The registry loads <dir>/blocks, <dir>/items, … so point at that folder,
         // not Resources itself — otherwise NO blocks/items/recipes load and there
@@ -1044,9 +1076,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         // an existing world loads its save.
         if freshWorld {
             _ = bf_world_new(e, worldSeed)
-            _ = bf_world_save(e)          // write an initial save so the world persists immediately
+        }
+        // A new world gets an initial save, so it persists immediately.
+        let result = freshWorld ? bf_world_save(e) : bf_world_load(e)
+        if result == BF_ERR_BUSY {
+            loadFailure = "It is already open in another Blockfall. Close that one first, then try again."
+        } else if !freshWorld, result != BF_OK {
+            loadFailure = "Its save could not be read (\(String(cString: bf_last_error(e)))). "
+                + "Nothing was changed, so what is in the folder is still there. "
+                + "Ask a grown-up to help."
         } else {
-            _ = bf_world_load(e)
+            let lost = String(cString: bf_world_lost(e)).split(separator: "\n").map { "• \($0)" }
+            if !lost.isEmpty {
+                lostNote = "Some of its files were damaged. This did not all come back:\n\n"
+                    + lost.joined(separator: "\n")
+                    + "\n\nThe rest is here and you can play. The broken files are kept in the "
+                    + "world's folder, so a grown-up can look at them."
+            }
         }
         // #238: difficulty is engine-runtime-only; re-apply this world's saved pick.
         bf_set_difficulty(e, difficulty)
@@ -1054,7 +1100,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // #238 difficulty (0 easy = no bad guys, 1 normal, 2 hard), persisted PER
     // WORLD so a kid's gentle world stays gentle while a sibling's world is hard.
-    private var difficultyKey: String { "difficulty." + (saveDir as NSString).lastPathComponent }
+    static func difficultyKey(saveDir: String) -> String { "difficulty." + (saveDir as NSString).lastPathComponent }
+    private var difficultyKey: String { Renderer.difficultyKey(saveDir: saveDir) }
     var difficulty: Int32 {
         Int32(UserDefaults.standard.object(forKey: difficultyKey) as? Int ?? 1)
     }
@@ -1084,6 +1131,11 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     var onDialogue: ((Int) -> Void)?   // #82 villager dialogue hook (npc_id), wired by the app
     func handleEvent(_ ev: bf_event) {
+        // Every failed save ends up here, the engine's own ones too. The player gets a
+        // message from the engine; the reason goes in the log.
+        if ev.kind == BF_EVT_SAVE_DONE, ev.i != 0, let e = engine {
+            NSLog("Blockfall: the world was not saved: %@", String(cString: bf_last_error(e)))
+        }
         guard ev.kind == BF_EVT_SFX else { return }
         switch ev.i {
         case 0:                                    // packed: (blockId<<4 | soundClass)
@@ -1111,8 +1163,45 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func spawnBreakParticles(_ pos: bf_ivec3, blockId: Int = 0) { particles.spawn(at: pos, blockId: blockId) }
 
+    /// Someone else is in this world, as its host or as a guest.
+    var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
+    private var hadOthers = false
+    var onAloneAgain: (() -> Void)?
+    /// Each frame: tell the app when the last other player has gone.
+    func noticeWhoIsHere() {
+        let others = othersConnected
+        if hadOthers && !others, let tell = onAloneAgain { DispatchQueue.main.async(execute: tell) }
+        hadOthers = others
+    }
+
+    /// Write an explicit checkpoint without tearing down the renderer. iPadOS
+    /// calls this before the scene becomes inactive because the process may be
+    /// suspended without receiving a later termination callback.
+    @discardableResult
+    func saveWorld() -> Bool {
+        guard let e = engine else { return false }
+        return bf_world_save(e) == BF_OK
+    }
+
+    /// For the iPad in the background, see bf_world_let_go. False when the world was opened or
+    /// changed by another copy of the game meanwhile: this one can only be left.
+    func letGoOfWorld() { bf_world_let_go(engine) }
+    func takeWorldBack() -> Bool { engine == nil || bf_world_take_back(engine) == BF_OK }
+    static let takenNote = "Another Blockfall opened or changed it while you were away. "
+        + "So nothing gets mixed up, this game stops here. You can open the world again from the list."
+
+    static let saveFailureTitle = "Your world was not saved"
+    /// After saveWorld fails on the way out: why, and what leaving now would mean.
+    var saveFailureNote: String {
+        let why = String(cString: bf_last_error(engine))
+        return (why.contains("No space left") ? "The disk is full. Ask a grown-up to make some room, then try again."
+                    : "The game could not write it (\(why)). Ask a grown-up to help.")
+            + "\n\nIf you leave now, what you did since the last save is lost."
+    }
+
     func shutdown() {
         guard let e = engine else { return }
+        if loadFailure == nil { saveWorld() }
         engine = nil   // stop draw(in:) from touching the engine from here on
         // The frame loop only waitUntilScheduled()s before present, so the GPU may
         // still be reading chunk mesh buffers that bf_engine_destroy is about to
@@ -1121,7 +1210,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // when quitting to the menu mid-frame).
         let fence = queue.makeCommandBuffer()
         fence?.commit(); fence?.waitUntilCompleted()
-        _ = bf_world_save(e); bf_engine_destroy(e)
+        bf_engine_destroy(e)
     }
     deinit { shutdown() }
 
@@ -1143,7 +1232,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         registry.collect()
 
         // Lazy texture init / resize check
-        let dSize = view.drawableSize
+        // The drawable is authoritative. During rotation, view.drawableSize can briefly
+        // describe the next drawable while currentDrawable still has the prior size.
+        let dSize = CGSize(width: drawable.texture.width, height: drawable.texture.height)
         if currentDrawableSize != dSize { rebuildHDRTextures(size: dSize) }
         guard let hdrColor = hdrColor, let hdrDepth = hdrDepth,
               let bloomBright = bloomBright, let bloomBlurA = bloomBlurA else { return }
@@ -1153,8 +1244,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         // #77 world pause: when you are alone and the pause menu is up, freeze the sim by
         // ticking with dt = 0 (creatures, day/night, physics all hold). In multiplayer
         // (any peer connected) never pause the shared world, so dt stays real.
-        let worldPaused = (gameView?.worldIsPaused ?? false) && bf_net_peer_count(e) == 0
+        let worldPaused = (gameView?.worldIsPaused ?? false) && !othersConnected
         _ = bf_frame_begin(e, &input, worldPaused ? 0.0 : dt)
+        noticeWhoIsHere()
         // #127 advance the cosmetic animation clock only while NOT paused, so grass sway,
         // creature/leaf wiggle, pollen, ambient sprites, and precipitation all freeze on
         // pause and resume from the same value on unpause (no jump). It tracks the same
@@ -1791,8 +1883,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         // =====================================================================
 #if canImport(MetalFX)
         let useMetalFX: Bool
-        if #available(macOS 13.0, *) {
-            useMetalFX = metalFXEnabled && _spatialScaler != nil && compositeLowRes != nil
+        if #available(macOS 13.0, iOS 16.0, *) {
+            useMetalFX = metalFXEnabled
+                && _spatialScaler != nil
+                && compositeLowRes != nil
+                && spatialOutput?.width == drawable.texture.width
+                && spatialOutput?.height == drawable.texture.height
         } else {
             useMetalFX = false
         }
@@ -1800,7 +1896,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let useMetalFX = false
 #endif
 
-        if useMetalFX, let lowResTarget = compositeLowRes {
+        if useMetalFX,
+           let lowResTarget = compositeLowRes,
+           let upscaledTarget = spatialOutput {
             // --- Composite to the low-res intermediate ---
             let lowResRP = MTLRenderPassDescriptor()
             lowResRP.colorAttachments[0].texture    = lowResTarget
@@ -1821,10 +1919,29 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
 #if canImport(MetalFX)
             // --- PASS 4b: MetalFX spatial upscale → drawable ---
-            if #available(macOS 13.0, *), let scaler = _spatialScaler {
+            if #available(macOS 13.0, iOS 16.0, *), let scaler = _spatialScaler {
                 scaler.colorTexture  = lowResTarget
-                scaler.outputTexture = drawable.texture
+                scaler.inputContentWidth = lowResTarget.width
+                scaler.inputContentHeight = lowResTarget.height
+                scaler.outputTexture = upscaledTarget
                 scaler.encode(commandBuffer: cmd)
+
+                if let blit = cmd.makeBlitCommandEncoder() {
+                    blit.copy(
+                        from: upscaledTarget,
+                        sourceSlice: 0,
+                        sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                        sourceSize: MTLSize(
+                            width: upscaledTarget.width,
+                            height: upscaledTarget.height,
+                            depth: 1),
+                        to: drawable.texture,
+                        destinationSlice: 0,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                    blit.endEncoding()
+                }
             }
 #endif
         } else {
@@ -1855,6 +1972,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // real frame, not an approximation. The HUD overlay is added on the CPU after
         // the GPU finishes (see captureScreenshot). Needs no Screen Recording
         // permission and uses no deprecated API.
+        #if os(macOS)
         let wantShot = gameView?.consumeScreenshotRequest() ?? false
         if wantShot {
             let rb = screenshotTexture(width: drawable.texture.width, height: drawable.texture.height)
@@ -1878,6 +1996,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
         }
+        #else
+        let wantShot = false
+        #endif
 
         // Present inside the Core Animation transaction so the AppKit HUD overlay
         // (hotbar, hearts, inventory) composites ON TOP of the Metal layer. With
@@ -1901,10 +2022,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Finish the screenshot once the GPU has produced the readback texture. We
         // only block on completion for the (rare) screenshot frame, so normal frames
         // keep their async-present timing.
+        #if os(macOS)
         if wantShot, let rb = screenshotReadback {
             cmd.waitUntilCompleted()
             captureScreenshot(gameTexture: rb, meta: shotMetaString(frame.camera, frame.hud))
         }
+        #endif
 
         // Audio: drive day/evening music + splash when entering water.
         audio?.setTimeOfDay(Renderer.clockPhase(frame.camera.time_of_day))
@@ -1968,6 +2091,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
+    #if os(macOS)
     // ---- In-game screenshot (backslash key) ---------------------------------
     // Directory every screenshot is written to. A stable absolute path under the
     // user's home directory (~/blockfall-shots) so it is the same no matter how the
@@ -1998,14 +2122,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     // CGContext at the drawable's pixel size and encoded with writeCGImagePNG.
     // Build a filename-safe metadata tag (coords, compass facing, day/night phase,
     // biome) so the screenshot filename alone carries the context, no need to read the
-    // HUD text off the image. Mirrors HUDView.cardinal()/timePhase() so it matches the
+    // HUD text off the image. Mirrors HUDView.timePhase() so it matches the
     // on-screen readout.
     private func shotMetaString(_ cam: bf_camera, _ hud: bf_hud_state) -> String {
         let x = Int(cam.position.x.rounded()), y = Int(cam.position.y.rounded()), z = Int(cam.position.z.rounded())
-        let names = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"]
-        var deg = Double(atan2(cam.forward.x, cam.forward.z)) * 180.0 / .pi
-        deg = deg.truncatingRemainder(dividingBy: 360); if deg < 0 { deg += 360 }
-        let face = names[Int((deg / 45.0).rounded()) % 8]
+        let face = compassName(atan2(cam.forward.x, cam.forward.z))
         let phase: String
         switch Renderer.clockPhase(cam.time_of_day) {
         case 0.23..<0.30: phase = "dawn"
@@ -2074,6 +2195,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             NSLog("Blockfall: screenshot failed to encode PNG at %@", path)
         }
     }
+    #endif
 
     // ---- #13: Multiplayer compass builder -----------------------------------
     // Scans frame.entities for remote players (kind == 100). For each it decides
@@ -2110,7 +2232,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // inside the viewport, else an off-screen edge-arrow direction. Edge direction
         // uses raw right/up dot products (not w-divided clip) so it stays stable when
         // the target is behind the camera.
-        func marker(at worldPos: SIMD3<Float>, color: NSColor, label: String) -> HUDView.PeerMarker {
+        func marker(at worldPos: SIMD3<Float>, color: BlockfallColor, label: String) -> HUDView.PeerMarker {
             let to = worldPos - camPos
             let distM = Int(simd_length(to).rounded())
             let clip = viewProj * SIMD4<Float>(worldPos.x, worldPos.y, worldPos.z, 1)
@@ -2144,9 +2266,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             let e = ents[i]
             guard e.kind == 100 else { continue }
             let head = SIMD3<Float>(e.position.x, e.position.y + e.scale * 0.9, e.position.z)
-            let color = NSColor(srgbRed: CGFloat(max(0, min(1, e.color.x))),
-                                green:   CGFloat(max(0, min(1, e.color.y))),
-                                blue:    CGFloat(max(0, min(1, e.color.z))), alpha: 1)
+            let color = BlockfallColor(red: CGFloat(max(0, min(1, e.color.x))),
+                                       green: CGFloat(max(0, min(1, e.color.y))),
+                                       blue: CGFloat(max(0, min(1, e.color.z))), alpha: 1)
             markers.append(marker(at: head, color: color, label: "Player"))
         }
 
@@ -2157,8 +2279,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             if bf_quest_target_get(e, &qt) == 1 && qt.active == 1 {
                 let pos = SIMD3<Float>(qt.position.x, qt.position.y + 1.0, qt.position.z)
                 let color = qt.is_boss == 1
-                    ? NSColor(srgbRed: 0.95, green: 0.25, blue: 0.20, alpha: 1)   // fight
-                    : NSColor(srgbRed: 1.0,  green: 0.80, blue: 0.20, alpha: 1)   // befriend
+                    ? BlockfallColor(red: 0.95, green: 0.25, blue: 0.20, alpha: 1)   // fight
+                    : BlockfallColor(red: 1.0,  green: 0.80, blue: 0.20, alpha: 1)   // befriend
                 let label = withUnsafeBytes(of: qt.label) { raw in
                     String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
                 }

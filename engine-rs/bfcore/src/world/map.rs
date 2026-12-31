@@ -345,7 +345,7 @@ impl<'c> World<'c> {
 
     /// ensure_clear_spawn without touching self.spawn: make the CURRENT
     /// position collision-free by generating the local column and nudging up.
-    fn ensure_clear_spawn_at_pos(&mut self) {
+    pub(super) fn ensure_clear_spawn_at_pos(&mut self) {
         if self.gen.is_none() {
             return;
         }
@@ -375,8 +375,7 @@ impl<'c> World<'c> {
 
     // ---- persistence (map.dat) ----------------------------------------------
 
-    pub(super) fn save_map_dat(&self, dir: &str) -> bool {
-        use std::io::Write;
+    pub(super) fn map_dat(&self) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::with_capacity(MAP_EXPLORED_BYTES + 256);
         buf.extend_from_slice(b"BFMD");
         buf.extend_from_slice(&(MAP_EXPLORED_BYTES as u32).to_le_bytes());
@@ -411,36 +410,17 @@ impl<'c> World<'c> {
             buf.push(state.stock_to);
             buf.push(0);
         }
-        let path = format!("{}/map.dat", dir);
-        let mut f = match std::fs::File::create(&path) {
-            Ok(f) => f,
-            Err(_) => return false,
-        };
-        f.write_all(&buf).is_ok()
+        buf
     }
 
-    pub(super) fn load_map_dat(&mut self, dir: &str) {
-        self.explored = vec![0u8; MAP_EXPLORED_BYTES];
-        self.totems.clear();
-        self.visited_villages.clear();
-        self.totem_next = 0;
-        // Routes are derived from the save being loaded. Do not let the normal
-        // rebuild-preservation path leak live caravan state into an old save
-        // that has no BFT1 trailer (or only a truncated one).
-        self.road_routes.clear();
-        let bytes = match std::fs::read(format!("{}/map.dat", dir)) {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let mut r = super::persistence::ByteReader::new(&bytes);
-        if r.take(4) != Some(b"BFMD") {
-            return;
-        }
+    /// What could not be read, in words for the player.
+    pub(super) fn load_map_dat(&mut self, bytes: &[u8]) -> Option<&'static str> {
+        let mut r = super::persistence::ByteReader::new(bytes);
+        r.magic(b"BFMD");
         let n = r.u32().unwrap_or(0) as usize;
-        if let Some(bits) = r.take(n) {
-            let take = n.min(MAP_EXPLORED_BYTES);
-            self.explored[..take].copy_from_slice(&bits[..take]);
-        }
+        let bits = r.take_up_to(n);
+        let take = bits.len().min(MAP_EXPLORED_BYTES);
+        self.explored[..take].copy_from_slice(&bits[..take]);
         self.totem_next = r.u32().unwrap_or(0);
         let tc = r.u32().unwrap_or(0) as usize;
         for _ in 0..tc.min(MAP_MAX_TOTEMS) {
@@ -468,9 +448,12 @@ impl<'c> World<'c> {
                     .push((Self::wrap_block(ax), Self::wrap_block(az)));
             }
         }
+        if !r.whole() {
+            return Some("your map");
+        }
         self.rebuild_road_routes();
-        if r.take(4) != Some(b"BFT1") {
-            return;
+        if !r.trailer(b"BFT1") {
+            return (!r.whole()).then_some("where the traders were");
         }
         let count = r.u32().unwrap_or(0).min(256);
         for _ in 0..count {
@@ -514,5 +497,6 @@ impl<'c> World<'c> {
                 stock_to,
             });
         }
+        (!r.whole()).then_some("where the traders were")
     }
 }

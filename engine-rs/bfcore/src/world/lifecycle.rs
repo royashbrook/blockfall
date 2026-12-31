@@ -76,6 +76,14 @@ impl<'c> World<'c> {
             last_center: ChunkCoord { x: 0, y: 0, z: 0 },
             first_stream: true,
             seed: 0,
+            save_dir: None,
+            guest: false,
+            unsaved: HashSet::new(),
+            saved_in: None,
+            saving: None,
+            since_autosave: 0.0,
+            damaged: Vec::new(),
+            lost: Vec::new(),
             pos: V3::new(0.0, 12.0, 0.0),
             yaw: 0.0,
             pitch: 0.0,
@@ -117,6 +125,7 @@ impl<'c> World<'c> {
             chests: HashMap::new(),
             last_chest_open: None,
             villages: HashMap::new(),
+            fortress_gate_animation: None,
             road_routes: Vec::new(),
             regrow_timer: 3.0,
             rng: 0x1234567,
@@ -151,6 +160,7 @@ impl<'c> World<'c> {
             has_target: false,
             target: IVec3::default(),
             place: IVec3::default(),
+            touch_aim: None,
             stream_r: render_units_to_chunk_radius(6),
             stream_active_r: 2,
             hyperspeed: false,
@@ -166,6 +176,9 @@ impl<'c> World<'c> {
             mesh_inflight: HashSet::new(),
             pending_gen_results: Vec::new(),
             pending_mesh_results: Vec::new(),
+            mesh_batch: Vec::new(),
+            mesh_batch_view: MeshBatchView::default(),
+            stream_spent: std::time::Duration::ZERO,
             unlit_far_meshes: HashSet::new(),
             mesh_versions: HashMap::new(),
             mesh_next_version: 0,
@@ -355,13 +368,65 @@ impl<'c> World<'c> {
         }
     }
 
+    /// Forget the world on screen: chunks, meshes, edits, map, quests, and the worker
+    /// jobs still running for its seed. Only what belongs to the app or travels with
+    /// the player (settings, callbacks, backpack) is carried over, so anything added
+    /// to World later starts fresh without being listed here.
+    pub(super) fn clear_world(&mut self) {
+        // Its folder may be used again right away, so no thread may still be writing.
+        let _ = self.finish_saving();
+        for rec in self.meshes.values().filter(|r| r.has_buffers) {
+            self.gpu_free(rec.vbuf.handle);
+            self.gpu_free(rec.ibuf.handle);
+        }
+        let old = std::mem::replace(self, World::new(None));
+        self.gen = old.gen;
+        self.alloc = old.alloc;
+        self.has_alloc = old.has_alloc;
+        self.mode = old.mode;
+        self.time_mode = old.time_mode;
+        self.hyperspeed = old.hyperspeed;
+        self.stream_r = old.stream_r;
+        self.sync_stream = old.sync_stream;
+        self.content = old.content;
+        self.extra = old.extra;
+        self.glow_id = old.glow_id;
+        self.beacon_id = old.beacon_id;
+        self.inv = old.inv;
+        self.equipment = old.equipment;
+        self.selected = old.selected;
+        self.inv_open = old.inv_open;
+        self.edit_cb = old.edit_cb;
+        self.fx_cb = old.fx_cb;
+        // The renderer re-uploads when this number changes, so it keeps counting.
+        self.shadow.revision = old.shadow.revision;
+    }
+
+    /// Where the world on screen is kept. Set once it is made or loaded.
+    pub fn set_save_dir(&mut self, dir: &str) {
+        self.save_dir = Some(dir.to_string());
+    }
+
+    /// Step into a host's world. The player's own world is saved first; if that fails
+    /// they stay in it. From here until another world is made or loaded `save` writes
+    /// nothing, because what is on screen belongs to the host.
+    pub fn join_world(&mut self, seed: u64, mode: bf_game_mode) -> bool {
+        if let Some(dir) = self.save_dir.clone() {
+            if !self.save(&dir) {
+                self.toast("Your world could not be saved, so you stayed.");
+                return false;
+            }
+        }
+        self.mode = mode;
+        self.init_world(seed); // deterministic: matches the host
+        self.guest = true;
+        true
+    }
+
     // ---- M2: procedural spawn + streaming --------------------------------
     pub fn init_world(&mut self, seed: u64) {
+        self.clear_world();
         self.seed = seed;
-        self.villages.clear();
-        self.road_routes.clear();
-        self.ruin_sites.clear();
-        self.danger_timer = 0.0;
         if self.gen.is_none() {
             self.generate_test_world();
             return;
@@ -377,9 +442,6 @@ impl<'c> World<'c> {
         // #248: HOME starts beside a city, with the older nearest-settlement and
         // dry-land fallbacks retained for defensive compatibility.
         let (sx, sz) = Self::home_column(self.seed);
-        // Engine handles can be reused for a fresh world. Drop old discoveries
-        // before deriving the new seed's HOME road network.
-        self.visited_villages.clear();
         // #256: the effective-complete HOME city owns a paved route from the
         // first generated frame; no synthetic raw tier is needed or persisted.
         self.rebuild_road_routes();
@@ -426,29 +488,13 @@ impl<'c> World<'c> {
             y: Self::ifloor(self.pos.y),
             z: Self::ifloor(self.pos.z),
         });
-        self.stream_active_r = 2.min(self.stream_r);
         self.recompute_stream_set();
-        self.creatures.clear();
-        self.debris.clear();
-        self.chests.clear();
-        // #182 fresh world: reset map progress and reveal the spawn area.
-        self.explored = vec![0u8; crate::world::MAP_EXPLORED_BYTES];
-        self.totems.clear();
-        self.totem_next = 0;
-        self.last_reveal_pos = None;
         // #189: reveal a round clearing centred on spawn so HOME reads dead-centre
         // of the non-grey circle, not at the edge of the trail walked after landing.
         self.reveal_circle(sx, sz, crate::world::HOME_CLEARING_CELLS);
         // #233: anchor the movement sweep at spawn so even the first hop away
         // reveals its whole path.
         self.last_reveal_pos = Some((Self::wrap_block(sx), Self::wrap_block(sz)));
-        self.creature_timer = 0.0;
-        self.assault_cooldown = 0.0;
-        self.assault_wave_serial = 0;
-        self.all_quests_done = false;
-        self.quests_completed = 0;
-        self.difficulty = 1; // #238: back to Normal until the app re-applies its saved pick
-        self.regions_restored = 0;
         self.start_quest(0);
         self.ensure_clear_spawn();
     }
