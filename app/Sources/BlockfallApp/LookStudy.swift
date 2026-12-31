@@ -56,7 +56,7 @@ private let lookViews: [LookView] = [
     LookView(name: "very-high", title: "Extra: from 160 blocks up", seed: 24,
              pose: [980, 160, -330, 2.0], pitch: -0.45, time: 0.36),
     LookView(name: "moon", title: "Extra: the moon", seed: 24,
-             pose: [934.5, 13.0, -383.5, 3.142], pitch: 0.70, time: 0.75, weather: 0.1),
+             pose: [980, 38, -330, 0], pitch: 0.68, time: 0.75, weather: 0.1),
 ]
 
 /// One world and the real renderer, playing to nobody.

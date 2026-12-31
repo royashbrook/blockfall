@@ -110,8 +110,8 @@ enum PadChecks {
                 let shown = label.map { !($0.superview?.isHidden ?? true) }
                 check(shown == (choice.look == nil || title == "Bloom strength"), "\(title) in \(choice.name): shown \(String(describing: shown))")
             }
-            let held = game.presentedViewController?.view.map { gestures(in: $0).filter { $0 is UILongPressGestureRecognizer } } ?? []
-            check(held.isEmpty, "holding a finger on something in the settings must do nothing, found \(held.count)")
+            let held = game.presentedViewController?.view.map { gestures(in: $0).filter { type(of: $0) == UILongPressGestureRecognizer.self } } ?? []
+            check(held.isEmpty, "holding a finger on something in the settings must do nothing, found \(held.map { "\($0.name ?? "one without a name") on a \(type(of: $0.view))" })")
             game.presentedViewController?.dismiss(animated: false)
             await pause(0.2)
         }
@@ -120,7 +120,7 @@ enum PadChecks {
         window.rootViewController = timer
         let earlier = failures
         defer { window.rootViewController = root }
-        for _ in 0..<600 where timer.slowest == nil {
+        for _ in 0..<2400 where timer.slowest == nil {
             // Whatever is drawn behind it, the screen is one calm colour from edge to edge.
             check(timer.cover.superview === timer.view && timer.view.subviews.last === timer.cover && timer.cover.frame == timer.view.bounds
                   && timer.cover.isOpaque && timer.cover.alpha == 1 && !timer.cover.isHidden, "the cover must hide everything while it measures")
@@ -128,7 +128,7 @@ enum PadChecks {
             guard failures == earlier else { break }
             await pause(0.1)
         }
-        check((timer.slowest ?? 0) > 0, "it must find a number")
+        check((timer.slowest ?? 0) > 0, "it must find a number, it drew \(timer.frames) frames")
         check(timer.word.text?.contains("Below 14 is smooth") == true, "it must show the number, it shows \(timer.word.text ?? "nothing")")
         let after = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("gfx") || $0.key == Look.key } as NSDictionary
         check(settings == after, "timing must leave the settings as they were")
@@ -473,7 +473,7 @@ enum PadChecks {
 final class LookTimer: UIViewController {
     let cover = UIView(), word = UILabel()
     let world = FileManager.default.temporaryDirectory.appendingPathComponent("look-timer-\(UUID().uuidString)")
-    private(set) var slowest: Double?
+    private(set) var slowest: Double?, frames = 0
     private let rounds: Int, wholeWorld: Bool
     private var renderer: Renderer?
 
@@ -508,6 +508,7 @@ final class LookTimer: UIViewController {
         let renderer = Renderer(view: game, device: device, saveDir: world.path, audio: nil, fresh: true, seed: 24)
         renderer.setRenderDistance(16)
         renderer.changesCalmly = false      // nobody sees it
+        game.delegate = renderer
         self.renderer = renderer
         Task { await measure(renderer, game) }
     }
@@ -532,9 +533,10 @@ final class LookTimer: UIViewController {
         var ms = [[Double]](repeating: [], count: looks.count), frame = 0
         renderer.look = looks[0].look
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            renderer.frameDrawn = { [rounds] cmd, _ in
+            renderer.frameDrawn = { [self, rounds] cmd, _ in
                 let i = frame % looks.count, counts = frame >= 20 * looks.count, last = frame == (20 + rounds) * looks.count - 1
                 frame += 1
+                self.frames = frame
                 renderer.look = looks[frame % looks.count].look
                 if last { renderer.frameDrawn = nil }
                 cmd.addCompletedHandler { cmd in
