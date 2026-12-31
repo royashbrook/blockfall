@@ -81,6 +81,9 @@ fi
 # future shader change can't silently reintroduce the turn-toward-sun washout.
 gpu_check "sun washout" \
   "WASHOUT regression — sun shading washes out the frame" "$BIN" --washouttest
+# #362: in the new looks, leaves close by left the next things drawn showing their far side.
+gpu_check "nobody is drawn inside out" \
+  "INSIDE-OUT regression: people look different when leaves are drawn before them" "$BIN" --insideouttest
 # Shadow-stability regression (#115): walk the player past a tall occluder at high AND low
 # sun; FAIL if a fixed world point's cast shadow moves with player position (the position+sun
 # "wipe"). NOTE: the old camera-following shadow MAP is retired; shadows are now world-space

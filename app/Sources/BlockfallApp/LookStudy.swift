@@ -58,6 +58,7 @@ private final class Stage {
     let game: GameView
     let renderer: Renderer
     var view: LookView
+    var actors: ((inout bf_render_frame) -> Void)?      // puts other people on the stage
     private let device: MTLDevice
     private let save: String
     private var last: (MTLCommandBuffer, MTLTexture)?
@@ -97,6 +98,7 @@ private final class Stage {
         f.camera.sun_dir = bf_vec3(x: cos(a) * 0.6, y: -sin(a) - 0.25, z: 0.90)
         let kind = view.weather.rounded(.down)
         f.camera.weather = kind + (view.weather - kind) * 0.98
+        defer { actors?(&f) }
         guard view.awake else { return }
         f.camera.local_sat = 1
         let draws = UnsafeMutablePointer(mutating: f.draws)
@@ -366,6 +368,66 @@ private func move(_ stage: Stage, _ looks: [(id: String, name: String, look: Loo
     run("walk", 30) { v, _ in v.pose.x += sin(v.pose.w) * 0.07; v.pose.z += cos(v.pose.w) * 0.07 }
     run("wait", 30, running: true) { _, _ in }
     run("day", 240) { v, i in v.time = (0.40 + Float(i) / 240 * 0.70).truncatingRemainder(dividingBy: 1) }
+}
+
+/// People must never be drawn inside out, whatever was drawn before them (#362). Leaves close by
+/// show their other side, so a villager in front of them has to look the same as with the leaves
+/// taken away. Character Shadows are off: with them on, their blobs come in between and hide the fault.
+func runInsideOutTest() -> Bool {
+    guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
+    setvbuf(stdout, nil, _IOLBF, 0)
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    var view = lookViews.first { $0.name == "forest" }!
+    view.time = 0.36
+    let stage = Stage(device, view)
+    defer { stage.close() }
+    guard stage.settle(5) else { print("FAIL: the forest never finished loading"); return false }
+    stage.renderer.gfxCharShadows = false
+
+    let p = view.pose
+    var someone = bf_entity_draw()
+    someone.kind = 20; someone.scale = 1; someone.sat = 1; someone.yaw = p.w + .pi
+    someone.color = bf_vec3(x: 0.55, y: 0.78, z: 0.76)
+    someone.position = bf_vec3(x: p.x + sin(p.w) * 2.4, y: p.y - 1.1, z: p.z + cos(p.w) * 2.4 + 32768)
+    var present = false, leaves = false, closeLeaves = 0
+    withUnsafeMutablePointer(to: &someone) { one in
+        stage.actors = { f in
+            f.entities = UnsafePointer(one); f.entity_count = present ? 1 : 0
+            guard leaves else { f.prop_instance_count = 0; return }
+            closeLeaves = (0..<Int(f.prop_instance_count)).filter { i in
+                guard let leaf = f.prop_instances?[i], leaf.type == 5 || leaf.type == 27 else { return false }
+                let x = remainder(leaf.position.x - p.x, 32768), z = remainder(leaf.position.z - p.z, 32768)
+                let ahead = x * sin(p.w) + z * cos(p.w)
+                return ahead > 4 && ahead < 20 && abs(x * cos(p.w) - z * sin(p.w)) < ahead * 0.4
+            }.count
+        }
+    }
+    func light(_ someoneThere: Bool, _ withLeaves: Bool, _ name: String) -> [Float]? {
+        present = someoneThere; leaves = withLeaves
+        stage.frame()
+        guard let t = stage.frame(picture: true)?.picture else { return nil }
+        if let folder = ProcessInfo.processInfo.environment["BF_INSIDEOUT_SHOTS"], let c = cgImageFromTexture(t) {
+            _ = writeCGImagePNG(c, to: "\(folder)/\(name).png")
+        }
+        return Light(t).pixels
+    }
+    var ok = true
+    for look in Look.choices where look.look != nil {
+        stage.renderer.look = look.look
+        guard let empty = light(false, false, "\(look.id)-empty"), let right = light(true, false, "\(look.id)-right") else { print("FAIL: no picture"); return false }
+        let body = empty.indices.filter { abs(empty[$0] - right[$0]) > 0.05 }
+        // They breathe and blink, so the best of three counts.
+        var wrong: Float = 1
+        for i in 0..<3 {
+            guard let now = light(true, true, "\(look.id)-leaves-\(i)") else { print("FAIL: no picture"); return false }
+            wrong = min(wrong, Float(body.filter { abs(now[$0] - right[$0]) > 0.06 }.count) / Float(max(body.count, 1)))
+        }
+        let fine = body.count > 20_000 && closeLeaves > 0 && wrong < 0.10
+        print(String(format: "%@ %@: %.1f%% of a villager changes when leaves are drawn first (%d pixels, %d leaves close by)",
+                     fine ? "ok  " : "FAIL", look.name, wrong * 100, body.count, closeLeaves))
+        ok = ok && fine
+    }
+    return ok
 }
 
 /// The looks side by side with their names.

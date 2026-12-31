@@ -544,6 +544,7 @@ final class EntityRenderer {
         // bound, which would let face parts show through the head from behind (#116 regression).
         enc.setDepthStencilState(bodyDepth)
         enc.setVertexBuffer(cubeVB, offset: 0, index: 0)
+        enc.setCullMode(.back)      // whatever was drawn before may have left it another way
         boundPartShape = .box
         // Bind shadow uniforms + occupancy once for all cubes this encode (RECEIVE pass, Part 1).
         var su = curShadow
