@@ -19,7 +19,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
     let registry = BufferRegistry(device: device)
     let birdFixture = ProcessInfo.processInfo.environment["BF_SELFTEST_BIRDS"] == "1"
 
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(Renderer.look)) else {
         print("shader compile failed"); return false
     }
 
@@ -434,7 +434,7 @@ func runWashoutTest() -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: washout test (no Metal device)"); return true }
     let queue = device.makeCommandQueue()!
     let registry = BufferRegistry(device: device)
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(Renderer.look)) else {
         print("shader compile failed"); return false
     }
     func pipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat, depth: Bool) -> MTLRenderPipelineState? {

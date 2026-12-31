@@ -61,7 +61,7 @@ private func writeTexturePNG(_ tex: MTLTexture, to path: String) {
 func runTerrainMaterialFixture(savePath: String) -> Bool {
     guard let device = MTLCreateSystemDefaultDevice(),
           let queue = device.makeCommandQueue(),
-          let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+          let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(Renderer.look)) else {
         print("material fixture: Metal unavailable or shader compile failed")
         return false
     }
@@ -359,7 +359,9 @@ final class HarnessShadowCache {
     var fine: [UInt8] = []
     var cbuf: [UInt8] = []
 }
-private let gHarnessShadowCache = HarnessShadowCache()
+private var gHarnessShadowCache = HarnessShadowCache()
+/// Call when one process opens a second world: the cache only follows the changes of one.
+func harnessForgetShadowVolume() { gHarnessShadowCache = HarnessShadowCache() }
 
 // Upload a world-voxel AABB [wlo,whi] into the toroidal fine+coarse textures, splitting at the
 // wrap seam on x/z (y does not wrap). Shared by the harness; mirrors Renderer.uploadToroidalRegion.
@@ -562,7 +564,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     guard let device = MTLCreateSystemDefaultDevice() else { print("no Metal device"); return false }
     let queue = device.makeCommandQueue()!
     let registry = BufferRegistry(device: device)
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else { return false }
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(Renderer.look)) else { return false }
 
     // ---- Build every pipeline once (matches the live Renderer) -------------
     func colorPipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat) -> MTLRenderPipelineState? {
@@ -1590,7 +1592,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
 func runCritterGallery(savePath: String) -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { return false }
     let queue = device.makeCommandQueue()!
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else { return false }
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(Renderer.look)) else { return false }
     let entR = EntityRenderer(device: device, colorFormat: .rgba16Float)
     let motionMode = ProcessInfo.processInfo.environment["BF_CRITTER_MOTION"] == "1"
     let shapeOverride = ProcessInfo.processInfo.environment["BF_ENTITY_SHAPE"]
@@ -2439,7 +2441,7 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     }
     let queue = device.makeCommandQueue()!
     let registry = BufferRegistry(device: device)
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Renderer.lookOptions(Renderer.look)) else {
         print("shader compile failed"); return false
     }
     func pipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat) -> MTLRenderPipelineState? {

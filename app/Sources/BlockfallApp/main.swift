@@ -1540,6 +1540,10 @@ if let idx = CommandLine.arguments.firstIndex(of: "--shot"), idx + 1 < CommandLi
     let ok = runPerfTest(seconds: 0, jsonPath: nil, shotPath: CommandLine.arguments[idx + 1])
     exit(ok ? 0 : 1)
 }
+// --looks <folder>: the same places in today's look and in each look under study (#362).
+if let idx = CommandLine.arguments.firstIndex(of: "--looks"), idx + 1 < CommandLine.arguments.count {
+    exit(runLookStudy(folder: CommandLine.arguments[idx + 1]) ? 0 : 1)
+}
 // --portrait <path>: headless render of the editor portrait across a few appearance
 // variants, so the look can be checked without the desktop UI (#71).
 if let idx = CommandLine.arguments.firstIndex(of: "--portrait"), idx + 1 < CommandLine.arguments.count {
