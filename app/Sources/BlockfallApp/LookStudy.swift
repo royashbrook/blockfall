@@ -506,7 +506,8 @@ struct FlashMeter {
 
 /// Nothing may flash (#362, docs/VISUAL_STYLE_GUIDE.md). The clock moves in steps, so a slow Mac
 /// sees the same film. Everything that changes the whole picture goes back and forth in every
-/// frame, far faster than any player can.
+/// frame, far faster than any player can. To add something, write one more line with `film`: it
+/// gets every frame of the engine before it is drawn, and can change whatever it likes.
 func runFlashTest() -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
     setvbuf(stdout, nil, _IOLBF, 0)
@@ -535,7 +536,7 @@ func runFlashTest() -> Bool {
         for i in 0..<Int(seconds * 30) {
             clock += 1.0 / 30; stage.renderer.stoppedAt = clock
             each(i)
-            stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0; f.camera.local_sat = 1; step(i, &f) }
+            stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0; f.camera.local_sat = 1; f.camera.time_of_day = 0.36; step(i, &f) }
             guard let t = stage.frame(picture: true)?.picture else { print("FAIL: no picture"); ok = false; return 0 }
             meter.add(FlashMeter.light(t), at: clock)
         }
@@ -544,13 +545,27 @@ func runFlashTest() -> Bool {
         ok = ok && fine
         return meter.most
     }
+    func sun(_ f: inout bf_render_frame, _ time: Float) {
+        let a = time * 2 * .pi
+        f.camera.time_of_day = time; f.camera.sun_dir = bf_vec3(x: cos(a) * 0.6, y: -sin(a) - 0.25, z: 0.90)
+    }
     let looks = Look.choices.map(\.look)
     film("the look changes in every frame", seconds: 4, { _, _ in }) { stage.renderer.look = looks[$0 % looks.count] }
     for look in Look.choices {
         stage.renderer.look = look.look
         film("\(look.name), in and out of the water in every frame", seconds: 2.5) { i, f in f.camera.underwater = i % 2 == 0 ? 1 : 0 }
         film("\(look.name), in and out of the Grey in every frame", seconds: 2.5) { i, f in f.camera.local_sat = i % 2 == 0 ? 1 : 0 }
+        film("\(look.name), day and night by turns in every frame", seconds: 2.5) { i, f in sun(&f, i % 2 == 0 ? 0.25 : 0.75) }
+        film("\(look.name), rain, snow and clear sky by turns in every frame", seconds: 2.5) { i, f in f.camera.weather = [0.2, 1.98, 2.98, 0.98][i % 4] }
     }
+    // Time runs away: every frame is some other moment, as with a day that lasts a microsecond.
+    stage.renderer.look = Look.all[0]
+    film("time runs a billion times faster", seconds: 4) { i, f in sun(&f, (Float(i) * 0.6180339).truncatingRemainder(dividingBy: 1)) }
+    film("a day takes a third of a second", seconds: 4) { i, f in sun(&f, (Float(i) * 0.1).truncatingRemainder(dividingBy: 1)) }
+    film("everything at once, each in its own rhythm", seconds: 5, { i, f in
+        f.camera.underwater = i % 5 < 2 ? 1 : 0; f.camera.local_sat = i % 7 < 3 ? 1 : 0; f.camera.weather = i % 11 < 5 ? 0.3 : 1.9
+        sun(&f, (Float(i) * 0.37).truncatingRemainder(dividingBy: 1))
+    }) { stage.renderer.look = looks[$0 / 3 % looks.count] }
     // Lightning comes every 45 seconds, and only in Classic. The sky fills this picture.
     stage.renderer.look = nil; stage.view.weather = 1.98; stage.view.pitch = 0.6
     stage.game.setPaused(false)

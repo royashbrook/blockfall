@@ -110,7 +110,7 @@ enum PadChecks {
                 let shown = label.map { !($0.superview?.isHidden ?? true) }
                 check(shown == (choice.look == nil || title == "Bloom strength"), "\(title) in \(choice.name): shown \(String(describing: shown))")
             }
-            let held = game.presentedViewController?.view.map { gestures(in: $0).filter { $0 is UILongPressGestureRecognizer && !($0.view is UIControl) } } ?? []
+            let held = game.presentedViewController?.view.map { gestures(in: $0).filter { $0 is UILongPressGestureRecognizer } } ?? []
             check(held.isEmpty, "holding a finger on something in the settings must do nothing, found \(held.count)")
             game.presentedViewController?.dismiss(animated: false)
             await pause(0.2)
@@ -118,13 +118,14 @@ enum PadChecks {
         let settings = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("gfx") || $0.key == Look.key } as NSDictionary
         let timer = LookTimer(rounds: 2, wholeWorld: false)
         window.rootViewController = timer
+        let earlier = failures
         defer { window.rootViewController = root }
         for _ in 0..<600 where timer.slowest == nil {
             // Whatever is drawn behind it, the screen is one calm colour from edge to edge.
             check(timer.cover.superview === timer.view && timer.view.subviews.last === timer.cover && timer.cover.frame == timer.view.bounds
                   && timer.cover.isOpaque && timer.cover.alpha == 1 && !timer.cover.isHidden, "the cover must hide everything while it measures")
             check(timer.word.text == "Measuring", "it must say what it does, it says \(timer.word.text ?? "nothing")")
-            guard failures == 0 else { break }
+            guard failures == earlier else { break }
             await pause(0.1)
         }
         check((timer.slowest ?? 0) > 0, "it must find a number")
@@ -134,8 +135,9 @@ enum PadChecks {
         check(!FileManager.default.fileExists(atPath: timer.world.path), "timing must leave no world behind")
     }
 
+    /// Our own. A switch or a slider has some of its own inside.
     private static func gestures(in view: UIView) -> [UIGestureRecognizer] {
-        (view.gestureRecognizers ?? []) + view.subviews.flatMap(gestures)
+        view is UIControl ? [] : (view.gestureRecognizers ?? []) + view.subviews.flatMap(gestures)
     }
 
     private static func labels(in view: UIView) -> [UILabel] {

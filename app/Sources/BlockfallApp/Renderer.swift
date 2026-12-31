@@ -29,18 +29,41 @@ import MetalFX
 
 // MARK: - Renderer
 
-/// Something that changes the whole picture in one step: the look, the water over the eyes, the
-/// Grey. It changes at most every 0.4 seconds, so that however fast it goes back and forth the
-/// picture never flashes three times in a second (docs/VISUAL_STYLE_GUIDE.md, "Nothing flashes").
-struct Calm<Value> {
-    private(set) var shown: Value
-    private var since = -Double.infinity
-    init(_ first: Value) { shown = first }
+/// The one gate for everything that can change the whole picture: the look, water over the eyes,
+/// the Grey, rain and snow, clouds, and the sun with the sky (docs/VISUAL_STYLE_GUIDE.md, "Nothing
+/// flashes"). Whatever is asked for, and however fast, what comes out never flashes three times in a
+/// second. Something new that changes the whole picture belongs in here, and in `--flashtest`.
+struct PictureGate {
+    /// What comes in one step. All of it shares one clock, because three calm changes that take
+    /// turns would flash again.
+    struct Steps: Equatable { var look = "", water: Float = 0, grey: Float = 1, falling: Float = 0 }
+    private(set) var steps = Steps(), look: Look?
+    private var clouds: Float = 0, time: Float = 0, since = -Double.infinity, started = false
 
-    @discardableResult
-    mutating func follow(_ wanted: Value, now: Double, atOnce: Bool, same: (Value, Value) -> Bool) -> Value {
-        if !same(wanted, shown), atOnce || abs(now - since) >= 0.4 { shown = wanted; since = now }
-        return shown
+    static let pause = 0.4              // seconds between two steps
+    static let daysPerSecond: Float = 0.5, cloudsPerSecond: Float = 0.5
+
+    /// `atOnce` is only for pictures that nobody sees one after the other.
+    mutating func pass(_ f: inout bf_render_frame, look wanted: Look?, now: Double, dt: Double, atOnce: Bool) {
+        let falling = f.camera.weather.rounded(.down), cover = f.camera.weather - falling
+        let want = Steps(look: Look.id(of: wanted), water: f.camera.underwater, grey: f.camera.local_sat, falling: falling)
+        let free = atOnce || !started
+        if want != steps, free || abs(now - since) >= Self.pause { steps = want; look = wanted; since = now }
+        // The sun only ever goes forward, a whole day in two seconds at most. A correction of a few minutes is let through.
+        var ahead = (f.camera.time_of_day - time).truncatingRemainder(dividingBy: 1)
+        if ahead < 0 { ahead += 1 }
+        let most = Float(dt) * Self.daysPerSecond
+        if free || ahead <= max(most, 0.01) || ahead > 0.99 { time = f.camera.time_of_day } else {
+            time = (time + most).truncatingRemainder(dividingBy: 1)
+            f.camera.time_of_day = time
+            let a = time * 2 * .pi              // as the engine has it, see render_frame.rs
+            f.camera.sun_dir = bf_vec3(x: cos(a) * 0.6, y: -sin(a) - 0.25, z: 0.90)
+        }
+        let drift = Float(dt) * Self.cloudsPerSecond
+        clouds = free ? cover : clouds + max(-drift, min(drift, cover - clouds))
+        f.camera.underwater = steps.water; f.camera.local_sat = steps.grey
+        if clouds != cover || steps.falling != falling { f.camera.weather = steps.falling + clouds }
+        started = true
     }
 }
 
@@ -56,8 +79,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var scene: ScenePipelines { painted == nil ? classicPasses : lookPasses }
     /// How the world is painted (#362). The picture follows at once, but never flashes.
     var look = Look.saved()
-    private var painted: Look? { calmLook.shown }
-    private var calmLook = Calm(Look.saved()), calmWater = Calm(Float(0)), calmGrey = Calm(Float(1))
+    private var painted: Look? { gate.look }
+    private var gate = PictureGate()
     /// Off only where nobody can see the picture: for timings and headless pictures.
     var changesCalmly = true
     private lazy var lampLight = LampLight(device)
@@ -1162,7 +1185,6 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         let now = stoppedAt ?? CACurrentMediaTime()
         let dt = stoppedAt == nil ? now - lastTime : max(0, now - lastTime); lastTime = now
-        calmLook.follow(look, now: now, atOnce: !changesCalmly) { $0?.id == $1?.id }
         frameCounter += 1
         perfLogFrames += 1
         registry.currentFrame = frameCounter
@@ -1222,8 +1244,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         var frame = bf_render_frame()
         _ = bf_frame_acquire_render(e, &frame)
         adjustFrame?(&frame)
-        frame.camera.underwater = calmWater.follow(frame.camera.underwater, now: now, atOnce: !changesCalmly, same: ==)
-        frame.camera.local_sat = calmGrey.follow(frame.camera.local_sat, now: now, atOnce: !changesCalmly, same: ==)
+        gate.pass(&frame, look: look, now: now, dt: dt, atOnce: !changesCalmly)
         var entityRoles = bf_entity_role_action_view()
         _ = bf_entity_role_actions(e, &entityRoles)
         var entityAppearances = bf_entity_appearance_view()
