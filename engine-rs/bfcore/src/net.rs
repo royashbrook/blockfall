@@ -157,6 +157,7 @@ pub struct ReliableEndpoint {
     me: u32,
     them: u32, // 0 until something from them arrives
     both_ways: bool, // they know our end, so they are where they say they are
+    said_at: f64, // when we last told them that we hear them
 
     // Going out. The reliable channels share one count; the unreliable one has its own, or
     // its lost packets would leave gaps that ordered delivery waits for.
@@ -185,6 +186,7 @@ impl ReliableEndpoint {
             me: random() as u32 | 1,
             them: 0,
             both_ways: false,
+            said_at: 0.0,
             next_seq: 1,
             next_unreliable: 1,
             waiting: VecDeque::new(),
@@ -365,8 +367,12 @@ impl ReliableEndpoint {
                 self.ack_due = false;
             }
         }
-        if self.ack_due {
+        // We asked, they hear us, and still have nothing to say: our end of it may have got
+        // lost, and they wait for that.
+        let asking = self.next_seq > 1 && self.them != 0 && self.expected == 1;
+        if self.ack_due || (asking && now - self.said_at >= 0.2) {
             self.ack_due = false;
+            self.said_at = now;
             (self.sink)(&fresh);
         }
     }
