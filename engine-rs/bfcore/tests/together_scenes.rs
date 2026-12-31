@@ -76,9 +76,9 @@ fn a_hundred_wishes_and_a_link_that_breaks_twice() {
         if p.games[1].status().state == bf_net_state::BF_NET_JOINED { p.wifi[0].cut_to_guest = true; }
         p.games[0].frame();
     }
-    p.until(15.0, "as many as may be on their way", |p| in_barrel(p, gem) >= 64);
-    let first = in_barrel(&p, gem);
+    // Until then all that is on its way gets there, and the guest hears nothing of it.
     p.until(15.0, "lost again", |p| p.games[1].status().state == bf_net_state::BF_NET_LOST);
+    let first = in_barrel(&p, gem);
     p.wifi[0].cut_to_guest = false;
     p.until(15.0, "back again", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
     p.settle();

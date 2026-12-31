@@ -173,7 +173,7 @@ impl<'c> World<'c> {
             self.last_chest_open = None;
         }
         if self.asks_the_host() {
-            self.did(Deed::Empty { at: t });
+            self.did(Deed::Break { at: t });
             return;
         }
         self.ensure_chest(t);
@@ -350,8 +350,11 @@ impl<'c> World<'c> {
         vec![left.unwrap_or(stack)]
     }
 
-    pub(super) fn empty_for_guest(&mut self, w: IVec3) -> Vec<ItemStack> {
-        self.at_chest(w, |c| std::mem::take(&mut c.slots).to_vec()).unwrap_or_default()
+    /// All at once, so nobody can put something in between.
+    pub(super) fn break_for_guest(&mut self, w: IVec3) -> Option<Vec<ItemStack>> {
+        let found = self.at_chest(w, |c| std::mem::take(&mut c.slots).to_vec())?;
+        self.set_block_remote(w, AIR, true);
+        Some(found)
     }
 
     /// None when there is no chest, or guests have opened more than enough of them.

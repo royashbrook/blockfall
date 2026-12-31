@@ -125,17 +125,21 @@ pub struct Wifi {
     pub loss: u64, pub dup: u64, pub delay_ms: u64, pub jitter_ms: u64,
     pub cut_to_host: bool, pub cut_to_guest: bool,
     pub port: u16, pub dice: Dice, pub carried: usize,
+    /// Where the host is after it started again, and which packet of each way gets lost.
+    pub to: Option<u16>, pub lose_to_host: usize, pub lose_to_guest: usize, sent: [usize; 2],
 }
 impl Wifi {
     pub fn new(host: u16, seed: u64) -> Wifi {
         let front = UdpSocket::bind("127.0.0.1:0").unwrap();
         front.set_nonblocking(true).unwrap();
-        Wifi { port: front.local_addr().unwrap().port(), front, host, backs: HashMap::new(), air: Vec::new(), loss: 0, dup: 0, delay_ms: 0, jitter_ms: 0, cut_to_host: false, cut_to_guest: false, dice: Dice(seed | 1), carried: 0 }
+        Wifi { to: None, lose_to_host: 0, lose_to_guest: 0, sent: [0; 2], port: front.local_addr().unwrap().port(), front, host, backs: HashMap::new(), air: Vec::new(), loss: 0, dup: 0, delay_ms: 0, jitter_ms: 0, cut_to_host: false, cut_to_guest: false, dice: Dice(seed | 1), carried: 0 }
     }
     pub fn host(&self) -> u16 { self.host }
     pub fn bad(mut self) -> Wifi { self.loss = 15; self.dup = 5; self.delay_ms = 10; self.jitter_ms = 60; self }
     fn fly(&mut self, guest: SocketAddr, to_host: bool, d: &[u8]) {
         if (to_host && self.cut_to_host) || (!to_host && self.cut_to_guest) || self.dice.below(100) < self.loss { return; }
+        self.sent[to_host as usize] += 1;
+        if self.sent[to_host as usize] == if to_host { self.lose_to_host } else { self.lose_to_guest } { return; }
         let times = if self.dice.below(100) < self.dup { 2 } else { 1 };
         for _ in 0..times {
             let ms = self.delay_ms + if self.jitter_ms > 0 { self.dice.below(self.jitter_ms) } else { 0 };
@@ -160,7 +164,7 @@ impl Wifi {
             if self.air[i].0 <= now {
                 let (_, g, to_host, d) = self.air.swap_remove(i);
                 self.carried += 1;
-                if to_host { let _ = self.backs[&g].send_to(&d, ("127.0.0.1", self.host)); }
+                if to_host { let _ = self.backs[&g].send_to(&d, ("127.0.0.1", self.to.unwrap_or(self.host))); }
                 else { let _ = self.front.send_to(&d, g); }
             } else { i += 1; }
         }

@@ -29,6 +29,7 @@ impl<'c> World<'c> {
         // An edit can land where nothing is loaded: another player far away, or an old
         // fortress extended while its world opens. Generate the terrain first, or the
         // chunk would hold this one block and be kept that way.
+        self.pave_first(cc);
         if !self.store.is_resident(cc) {
             if let Some(ch) = self.gen_chunk(cc) {
                 self.store.insert(ch);
@@ -45,7 +46,7 @@ impl<'c> World<'c> {
         // A block changed: re-stamp this chunk's column into the toroidal shadow grid.
         self.shadow.refill_cols.insert((cc.x, cc.z));
         if !from_remote {
-            self.did(Deed::Edit { at: w, was, now: b });
+            self.did(Deed::Edit { at: w, was, now: b, paid: self.paying });
         }
         let dirs = [
             IVec3 { x: 1, y: 0, z: 0 },

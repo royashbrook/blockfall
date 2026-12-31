@@ -419,8 +419,9 @@ typedef struct bf_render_frame {
 
 /* ---- Frame-tick functions (defined here so bf_render_frame is complete) -- */
 /* [MAIN] Sample continuous input + advance camera/interp. real_dt seconds.
- * Also saves the world after every minute of play, writing on another thread, and
- * reports it with BF_EVT_SAVE_DONE.                                         */
+ * Also saves the world after every minute of play, and a few seconds after a guest
+ * moved things or gave a gift. It writes on another thread, and reports it with
+ * BF_EVT_SAVE_DONE.                                                         */
 BF_API bf_result bf_frame_begin(bf_engine e, const bf_frame_input* in, double real_dt);
 /* [MAIN] Fill `out` with a borrowed view of this frame's render data.
  * Pointers inside remain valid until bf_frame_end(). DO NOT free.           */

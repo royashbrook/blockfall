@@ -101,6 +101,12 @@ impl<'c> World<'c> {
         }
     }
 
+    /// Is this chunk in the land around the player that is loaded?
+    pub(super) fn is_near(&self, cc: ChunkCoord) -> bool {
+        let near = |a: i32, b: i32| Self::wrap_signed_chunk(a - b).abs() <= self.stream_active_r;
+        near(cc.x, self.last_center.x) && near(cc.z, self.last_center.z)
+    }
+
     pub(super) fn player_voxel(&self) -> IVec3 {
         IVec3 {
             x: Self::ifloor(self.pos.x),

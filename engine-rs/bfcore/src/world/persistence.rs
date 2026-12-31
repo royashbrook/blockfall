@@ -2,6 +2,12 @@ use super::save_files::{damaged, read_save, write_save, SaveFiles, JOURNAL};
 use super::*;
 use std::io;
 
+/// Seconds of play between two saves.
+const EVERY_SECONDS: f64 = 60.0;
+/// And after a guest has moved things between their backpack and this world. If this game
+/// crashes, the guest keeps what they have, so what is gone here must not come back.
+const SOON_SECONDS: f64 = 3.0;
+
 impl<'c> World<'c> {
     /// try_save, for callers that only need to know whether it worked.
     pub fn save(&mut self, dir: &str) -> bool {
@@ -45,7 +51,6 @@ impl<'c> World<'c> {
     /// under a millisecond, and written on their own thread, so no frame waits for the
     /// disk. Returns how a save went on the first frame after it is done.
     pub fn autosave(&mut self, dt: f64) -> Option<io::Result<()>> {
-        const EVERY_SECONDS: f64 = 60.0;
         self.since_autosave += dt;
         if self.saving.is_none() && self.since_autosave >= EVERY_SECONDS {
             self.since_autosave = 0.0;
@@ -64,6 +69,10 @@ impl<'c> World<'c> {
             self.tell_not_saved(e);
         }
         Some(result)
+    }
+
+    pub(super) fn save_soon(&mut self) {
+        self.since_autosave = self.since_autosave.max(EVERY_SECONDS - SOON_SECONDS);
     }
 
     /// Wait for the save that is being written, if there is one.

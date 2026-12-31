@@ -165,7 +165,9 @@ impl<'c> World<'c> {
             }
         }
         let place = self.place;
+        self.paying = if self.mode == bf_game_mode::BF_MODE_SURVIVAL { sel.item } else { 0 };
         self.set_block_internal(place, pb);
+        self.paying = 0;
         // #182 placing a warp totem registers a named map marker.
         if pb == crate::world::WARP_TOTEM {
             self.note_totem_placed(place);
@@ -249,7 +251,8 @@ impl<'c> World<'c> {
             // debris and enters the inventory on collection (debris.rs), which
             // is also where fx(7) + the collect_item quest notify now fire.
             self.spawn_debris_burst(t, broken, drop);
-            self.set_block_internal(t, AIR);
+            // A guest who breaks a chest has told the host already.
+            self.set_block_remote(t, AIR, broken == CHEST && self.asks_the_host());
             // Doors are one logical object even though the world stores vertical cells.
             // Clear the whole contiguous run so old odd states cannot leave a lone half.
             if broken == 33 || broken == 50 {

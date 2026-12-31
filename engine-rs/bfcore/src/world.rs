@@ -703,6 +703,8 @@ pub struct World<'c> {
     // #255 roads are derived from seed + persisted settlement tiers. They are never
     // saved independently and are applied only as chunks become resident.
     road_routes: Vec<RoadRoute>,
+    home_city: Option<Option<(i32, i32)>>, // once somebody asked, see rebuild_road_routes
+    unpaved: Vec<(i32, i32)>, // columns of chunks that new roads lead through, the next one last
     regrow_timer: f32,
     rng: u32,
     regions_restored: i32,
@@ -739,6 +741,7 @@ pub struct World<'c> {
     finds_told: HashSet<(i32, i32)>,
     // As a guest: things out of a chest that found no room in the backpack yet.
     owed: Vec<ItemStack>,
+    paying: ItemId, // while the player places a block: what they gave for it
     fx_cb: Option<FxCb>,
     step_timer: f32,
     remote_avatars: Vec<bf_entity_draw>,

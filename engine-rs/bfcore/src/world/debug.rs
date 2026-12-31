@@ -694,6 +694,11 @@ impl<'c> World<'c> {
     pub fn debug_owed(&self, item: u16) -> i32 {
         self.owed.iter().filter(|s| s.item == item).map(|s| i32::from(s.count)).sum()
     }
+    pub fn debug_remove_item(&mut self, id: ItemId, n: u16) {
+        if let Some(inv) = self.inv.as_mut() {
+            inv.remove_item(id, n);
+        }
+    }
     pub fn debug_edit_count(&self) -> usize { self.edited.len() }
     pub fn debug_guest(&self) -> bool { self.guest }
 }

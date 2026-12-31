@@ -71,6 +71,7 @@ impl<'c> World<'c> {
             (input.move_forward.abs() + input.move_strafe.abs() + (input.jump as f32).abs()) > 0.1;
         self.world_clock += dt;
         self.pay_what_is_owed();
+        self.pave(2.0);
         // Hold the sun fixed when always-day / always-night is active (no-op in auto).
         self.apply_time_pin();
         if self.hurt_cd > 0.0 {

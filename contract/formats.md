@@ -99,14 +99,14 @@ at most 64 KiB.
 |---|---|---|
 | 1 Hello | guest | `uint64 who`, a random number until the guest leaves, `uint64 visit` to get back into or 0, `float x,z` there, `uint32` the last deed with an answer |
 | 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow, `uint64 visit`, a random number, `uint32` the last deed of this guest that is done |
-| 3 BlockEdit | host | `int32 x,y,z, uint16 block` that is there now. When more than 16 blocks of a chunk change at once, the chunk is sent instead |
+| 3 BlockEdit | host | `int32 x,y,z, uint16 block` that is there now. The first time a chunk changes, and when more than 16 of its blocks do at once, the whole chunk is sent instead |
 | 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
 | 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
 | 8 Got | guest | `uint32` bytes of chunk messages taken in; the host stays within 64 KiB of it. `uint32` the last deed with an answer |
 | 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified`, then found places `int32 x,z` |
 | 10 Chests | host | for each: `int32 x,y,z, uint8 touched`, 9 stacks; not touched means as the seed fills it |
 | 11 Deed | guest | `uint32 number, int32 x,y,z` where they stood, `uint8 what, int32 x,y,z` where, and what goes with it, see below |
-| 12 Answer | host | `uint32 number, uint8 1, uint16 block` that is there now, or `0, 0`; `uint8 n`, n stacks for the backpack; the rest is UTF-8 text for the screen |
+| 12 Answer | host | `uint32 number, uint8, uint16 block`: 2 and what the deed made of it, 1 and what is there instead, or `0, 0`; `uint8 n`, n stacks for the backpack; the rest is UTF-8 text for the screen |
 | 13 Bye | both | said three times on channel 2 when a player leaves |
 | 14 Left | host | `uint16 who` of the other guests has left |
 
@@ -120,13 +120,15 @@ host's. They are numbered from 1 and sent in order, with at most 64 without an a
 | 0 | changes a block | `uint16` what they saw there, `uint16` what it is now | the block that is there now |
 | 1 | takes from a chest | `uint8 slot`, a stack | what they get |
 | 2 | puts into a chest | a stack, out of their backpack already | what does not fit |
-| 3 | breaks a chest | | everything in it |
+| 3 | breaks a chest, block and all | | everything in it, and air. Or the block that stays |
 | 4 | gives to a villager | `uint8 trade`, a stack, out of their backpack already | what is not needed, and what the villager says |
 | 5 | finds the village there | | |
 
 The host does each number once. A block is only changed if what they saw is still there, or
-only something that grew; within 160 blocks of where they stood; and guests together may
-change 500 chunks that nobody changed before, and 5 more per second. For others it opens at
+only something that grew; within 160 blocks of where they stood; not a chest with things in
+it; and guests together may change 500 chunks that nobody changed before, and 5 more per
+second. Whoever paid for a block that is not there has it back. Of each guest one gift is
+done per frame, and what comes after it waits. For others it opens at
 most 10,000 chests. What the land and the villages do by themselves (trees grow back,
 creatures leave prints and steal lights, villages grow) happens in the host's game alone.
 
@@ -138,7 +140,8 @@ was started again remembers nothing (another `visit`): then all deeds without an
 sent again.
 
 A link only counts once each side has seen the other use its end (`to`), so nobody can claim
-to be somewhere else. The host keeps at most 64 links, gives each 5 seconds to come in, and
+to be somewhere else. A guest who is heard, and still has no welcome, says so every 0.2
+seconds, in case that got lost. The host keeps at most 64 links, gives each 5 seconds to come in, and
 lets in 8.
 
 Nothing that arrives is trusted: a message that is cut short or out of range does nothing.

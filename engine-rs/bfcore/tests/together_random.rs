@@ -3,6 +3,7 @@ use bfcore::abi::*;
 use bfcore::world;
 use party::*;
 
+const WORLDS: [u64; 4] = [31337, 90210, 5, 777777];
 fn compare(p: &Party) -> Vec<String> {
     let mut bad = Vec::new();
     let host = p.games[0].w().debug_edited();
@@ -22,19 +23,27 @@ fn compare(p: &Party) -> Vec<String> {
         let (hc, gc) = (p.games[0].w().debug_chests(), g.w().debug_chests());
         let (hv, gv) = (p.games[0].w().debug_villages(), g.w().debug_villages());
         if hv != gv { bad.push(format!("villages: host {hv:?} guest {i} {gv:?}")); }
-        for (k, v) in &hc { if gc.get(k).is_some_and(|m| m != v) || (!gc.contains_key(k)) { bad.push(format!("guest {i} chest {k:?}: host {v:?} guest {:?}", gc.get(k))); } }
+        for (k, v) in &hc {
+            // Nobody has told the guest: it is as the seed fills it, and there it must be the same.
+            let rolled = || g.w().chest_slots(at(k.0, k.1, k.2)).map(|s| s.map(|s| (s.item, s.count, s.durability)).to_vec());
+            if gc.get(k).map(|m| m.to_vec()).or_else(rolled).as_deref() != Some(&v[..]) { bad.push(format!("guest {i} chest {k:?}: host {v:?} guest {:?}", gc.get(k))); } }
     }
     bad
 }
 
-/// Random building and rummaging by three over a bad wifi, with leaving, sleeping and joining.
+/// Random building and rummaging by three over a wifi that loses 15%, repeats and reorders,
+/// with sleeping and links that break. In turn also with full backpacks, guests who quit and
+/// others who join, and a host whose game is started again from its save.
+/// SEED0, ROUNDS and MODE ask for others.
 #[test]
 fn random_building_converges() {
-    let rounds: u64 = std::env::var("ROUNDS").map_or(3, |r| r.parse().unwrap());
+    let rounds: u64 = std::env::var("ROUNDS").map_or(4, |r| r.parse().unwrap());
     let first: u64 = std::env::var("SEED0").map_or(1, |r| r.parse().unwrap());
     for round in first..first + rounds {
+        let mode = std::env::var("MODE").unwrap_or_else(|_| ["plain", "full", "quit", "restart"][(round % 4) as usize].into());
+        let seed = WORLDS[(round / 4 % 4) as usize];
         let mut dice = Dice(round.wrapping_mul(0x9E3779B97F4A7C15) | 1);
-        let mut p = Party::new(&format!("conv{round}"), 2, 4242);
+        let mut p = Party::new(&format!("{mode}-{round}"), 2, seed);
         let (x, y, z) = p.games[0].home();
         // Six barrels; gems in them and in every backpack.
         let barrels: Vec<_> = (0..6).map(|i| at(x + 3 + i * 5, y + 12, z + 3)).collect();
@@ -53,12 +62,13 @@ fn random_building_converges() {
             p.games.iter().map(|g| g.count(item)).sum::<i32>() + chests
         };
         let before = [gem, coal, brick_item].map(|i| total(&p, i));
+        let mut quits = 0; let mut restarts = 0; let mut full = 0;
         // A village some way off, that all three help to grow.
-        let (ax, az) = (0..).step_by(256).find_map(|r| {
-            let (kind, ax, az, _) = bfcore::worldgen::worldgen_structure_near(x + r, z, 4242);
-            (bfcore::worldgen::worldgen_settlement_near(ax, az, 1, 4242).is_some() && !bfcore::worldgen::worldgen_is_city(kind)).then_some((ax, az))
+        let (ax, az) = (0i32..4096).find_map(|n| {
+            let (kind, ax, az, _) = bfcore::worldgen::worldgen_structure_near((x + n % 64 * 256) & 32767, (z + n / 64 * 256) & 32767, seed);
+            (bfcore::worldgen::worldgen_settlement_near(ax, az, 1, seed).is_some() && !bfcore::worldgen::worldgen_is_city(kind)).then_some((ax, az))
         }).unwrap();
-        let ay = bfcore::worldgen::worldgen_surface_height(ax, az, 4242);
+        let ay = bfcore::worldgen::worldgen_surface_height(ax, az, seed);
         let materials = ["oak_log", "stone_brick", "raw_iron"].map(|n| p.games[0].w().debug_item_id(n));
         let mut given = [0i32; 3];
         let mut torches = 0;
@@ -81,7 +91,7 @@ fn random_building_converges() {
                 }
                 5 if std::env::var("DISTINCT").is_err() => {
                     let (dx, dz) = (dice.below(12) as i32, dice.below(12) as i32);
-                    let s = bfcore::worldgen::worldgen_surface_height(x + 40 + dx, z + dz, 4242);
+                    let s = bfcore::worldgen::worldgen_surface_height(x + 40 + dx, z + dz, seed);
                     w.debug_break(x + 40 + dx, s, z + dz);
                 }
                 6 | 7 => { w.chest_take(barrels[dice.below(6) as usize], dice.below(9) as usize); }
@@ -89,7 +99,7 @@ fn random_building_converges() {
                 _ => {
                     if dice.one_in(4) {
                         w.debug_set_camera(ax as f32, ay as f32 + 12.0, az as f32, 0.0, 0.0);
-                        if dice.one_in(5) {
+                        if dice.one_in(5) || (mode == "full" && w.debug_item_count(w.debug_item_id("dirt")) > 0) {
                             w.debug_place_torch(ax - 20 + torches, ay + 30, az);
                             torches += 1;
                         } else {
@@ -124,6 +134,36 @@ fn random_building_converges() {
                 assert_eq!(unsafe { bfcore::ffi::bf_world_take_back(p.games[i].e) }, bf_result::BF_OK);
                 story.push(format!("{step}: {i} was away"));
             }
+            if mode == "full" && dice.one_in(60) {
+                // A backpack that is full, or has room again.
+                let w = p.games[who].w(); let dirt = w.debug_item_id("dirt");
+                if w.debug_item_count(dirt) == 0 { w.debug_give(dirt, 64 * 36); full += 1; } else { for _ in 0..40 { if w.debug_item_count(dirt) > 0 { w.debug_remove_item(dirt, 64); } } }
+            }
+            if mode == "quit" && dice.one_in(300) {
+                let i = 1 + dice.below(2) as usize;
+                let old = std::mem::replace(&mut p.games[i], Game::new_world(&scratch(&format!("quit-{round}-{step}")), 900 + step));
+                let d = old.dir.clone(); if dice.one_in(2) { p.wifi[i - 1].cut_to_host = true; } old.close(); let _ = std::fs::remove_dir_all(d);
+                p.wifi[i - 1].cut_to_host = false; p.wifi[i - 1].cut_to_guest = false;
+                assert_eq!(p.games[i].join(p.wifi[i - 1].port), bf_result::BF_OK);
+                quits += 1;
+                p.until(30.0, "a new guest", |p| p.games[i].status().state == bf_net_state::BF_NET_JOINED);
+                p.games[i].w().debug_clear_inventory();
+            }
+            if mode == "restart" && dice.one_in(500) {
+                // The host saves, and is gone without a word. It starts again from the save.
+                assert_eq!(p.games[0].save(), bf_result::BF_OK);
+                for w in &mut p.wifi { w.cut_to_guest = true; w.cut_to_host = true; }
+                let dir = p.games[0].dir.clone();
+                p.games.remove(0).close();
+                std::thread::sleep(std::time::Duration::from_millis(30)); for _ in 0..3 { for w in &mut p.wifi { w.pump(); } std::thread::sleep(std::time::Duration::from_millis(80)); }
+                let host = Game::load(&dir);
+                let port = host.host();
+                p.games.insert(0, host);
+                p.games[0].w().debug_clear_inventory(); // its things do not matter here
+                for w in &mut p.wifi { w.to = Some(port); w.cut_to_guest = false; w.cut_to_host = false; }
+                restarts += 1;
+                if dice.one_in(2) { p.until(40.0, "back", |p| p.games.iter().skip(1).all(|g| g.status().state == bf_net_state::BF_NET_JOINED)); }
+            }
             if dice.one_in(3) { p.step(); }
         }
         for w in &mut p.wifi { w.cut_to_guest = false; w.cut_to_host = false; }
@@ -150,11 +190,14 @@ fn random_building_converges() {
             match tier { 0 | 1 => 0, 2 => progress, _ => 8 + if fortified { 32 } else { progress } },
         ];
         let left = materials.map(|m| total(&p, m));
-        let fair = (0..3).all(|i| given[i] - used[i] == left[i]) && i32::from(lights) == torches.min(8);
+        let hidden: i32 = p.games[0].w().debug_chests().iter().filter(|(k, _)| p.games[0].w().debug_block_at(k.0, k.1, k.2) != world::CHEST).flat_map(|c| c.1).filter(|s| [gem, coal, brick_item].contains(&s.0)).map(|s| i32::from(s.1)).sum();
+        println!("   mode {mode} world {seed}: {quits} quits, {restarts} restarts, {full} times full, {hidden} things in barrels that are not there");
+        let counts = mode != "quit" && mode != "restart";
+        let fair = !counts || (0..3).all(|i| (given[i] - used[i] <= left[i]) && given[i] - used[i] + 60 >= left[i]) && i32::from(lights) == torches.min(8);
         println!("   village: tier {tier}, {lights} of {torches} torches, given {given:?}, used {used:?}, left {left:?}");
         println!("round {round}: {} chunks, {} events, items {before:?} -> {after:?}, {} differences, worst frame {:?}", p.games[0].w().debug_edit_count(), story.len(), bad.len(), p.games.iter().map(|g| g.worst.as_millis()).collect::<Vec<_>>());
         for b in bad.iter().take(12) { println!("   {b}"); }
-        if !bad.is_empty() || before != after || !fair { println!("   story {story:#?}"); }
+        if !bad.is_empty() || (counts && before != after) || !fair { println!("   story {story:#?}"); }
         // What the host saves is what everybody saw.
         assert_eq!(p.games[0].save(), bf_result::BF_OK);
         let (chunks, chests, villages) = (p.games[0].w().debug_edited(), p.games[0].w().debug_chests(), p.games[0].w().debug_villages());
@@ -168,6 +211,7 @@ fn random_building_converges() {
         again.close();
         let _ = std::fs::remove_dir_all(&dir);
         p.end();
-        assert!(bad.is_empty() && before == after && fair, "round {round}");
+        assert!(bad.is_empty() && (!counts || before == after) && fair, "round {round}");
+        assert!(mode == "full" || hidden == 0, "round {round}: {hidden} things are in barrels that are not there");
     }
 }

@@ -8,14 +8,14 @@ use super::*;
 /// world, or does not, and answers. `at` is canonical.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Deed {
-    /// What was there for them, and what they made of it.
-    Edit { at: IVec3, was: BlockId, now: BlockId },
+    /// What was there for them, what they made of it, and the item they paid for that, or 0.
+    Edit { at: IVec3, was: BlockId, now: BlockId, paid: ItemId },
     /// Out of a chest, this much of what they saw in the slot.
     Take { at: IVec3, slot: u8, stack: ItemStack },
     /// Into a chest. It has left the slot of their backpack already.
     Put { at: IVec3, slot: u8, stack: ItemStack },
-    /// They break the chest.
-    Empty { at: IVec3 },
+    /// They break the chest, and get what is in it.
+    Break { at: IVec3 },
     /// For a villager of the village at `at`, by trade. Has left the backpack too.
     Give { at: IVec3, slot: u8, npc: u8, stack: ItemStack },
     /// They have found the village at `at`.
@@ -25,9 +25,9 @@ pub enum Deed {
 /// What came of it.
 #[derive(Default)]
 pub struct Answer {
-    /// For an edit: the block that is there now.
+    /// For an edit, or a broken chest: the block that is there now.
     pub block: Option<BlockId>,
-    /// Is that because of this edit?
+    /// Is that because of this deed?
     pub changed: bool,
     /// For the backpack: what they take out, or get back.
     pub stacks: Vec<ItemStack>,
@@ -95,7 +95,15 @@ impl<'c> World<'c> {
     /// As a guest: a block is different in the host's world.
     pub fn apply_remote_edit(&mut self, w: IVec3, b: BlockId) {
         if self.takes_from_others(w.y, Self::to_chunk(Self::canon_block(w))) {
-            self.set_block_remote(w, b, true);
+            self.set_from_others(w, b);
+        }
+    }
+
+    /// Somebody else built this. Whoever stands there is lifted out of it.
+    fn set_from_others(&mut self, w: IVec3, b: BlockId) {
+        self.set_block_remote(w, b, true);
+        if Self::solid_block(b) && self.voxel_in_player_box(w) {
+            self.ensure_clear_spawn_at_pos();
         }
     }
 
@@ -107,14 +115,20 @@ impl<'c> World<'c> {
             Self::wrap_signed_block(at.x - from.x).abs() <= REACH && Self::wrap_signed_block(at.z - from.z).abs() <= REACH
         };
         let stacks = |stacks| Answer { stacks, ..Answer::default() };
+        if !matches!(deed, Deed::Edit { .. } | Deed::Find { .. }) {
+            self.save_soon();
+        }
         match deed {
-            Deed::Edit { at, was, now } => {
+            Deed::Edit { at, was, now, .. } => {
                 let near = reaches(at) && at.y.abs_diff(from.y) <= REACH as u32;
                 self.edit_for_guest(at, was, now, near, new_chunks)
             }
             Deed::Take { at, slot, stack } if reaches(at) => stacks(self.take_for_guest(at, slot, stack)),
             Deed::Put { at, stack, .. } if reaches(at) => stacks(self.put_for_guest(at, stack)),
-            Deed::Empty { at } if reaches(at) => stacks(self.empty_for_guest(at)),
+            Deed::Break { at } => match reaches(at).then(|| self.break_for_guest(at)).flatten() {
+                Some(found) => Answer { block: Some(AIR), changed: true, ..stacks(found) },
+                None => Answer { block: Some(self.block_anywhere(at)), ..Answer::default() },
+            },
             Deed::Give { at, npc, stack, .. } if reaches(at) && self.is_real(stack) && self.is_village(at.x, at.z) => {
                 let (used, text) = self.give_to_village(at.x, at.z, i32::from(npc), stack);
                 let back = ItemStack { count: stack.count - used, ..stack };
@@ -136,13 +150,21 @@ impl<'c> World<'c> {
         let fits = here == was || (Self::solid_block(now) && Self::makes_way(here));
         let cc = Self::to_chunk(at);
         let new = !self.edited.contains(&cc);
-        if here == now || !near || !fits || !self.takes_from_others(at.y, cc) || (new && *new_chunks < 1.0) {
-            return Answer { block: Some(here), ..Answer::default() };
+        let full = here == CHEST && self.chest_has_contents(at);
+        if here == now || !near || !fits || full || !self.takes_from_others(at.y, cc) || (new && *new_chunks < 1.0) {
+            let too_much = here != now && new && *new_chunks < 1.0;
+            let text = if too_much { "That is a lot of new land at once! Wait a little, then build on here." } else { "" };
+            return Answer { block: Some(here), text: text.into(), ..Answer::default() };
         }
         if new {
             *new_chunks -= 1.0;
         }
-        self.set_block_remote(at, now, true);
+        self.set_from_others(at, now);
+        if now == WARP_TOTEM {
+            self.note_totem_placed(at);
+        } else if here == WARP_TOTEM {
+            self.note_totem_broken(at);
+        }
         let mut text = String::new();
         if self.block_name(now) == "torch" {
             text = self.count_village_torch(at).1;
@@ -158,26 +180,6 @@ impl<'c> World<'c> {
         }
         let [x, y, z] = [w.x, w.y, w.z].map(|v| Self::mod16(v) as usize);
         self.gen_chunk(cc).map_or(AIR, |ch| ch.get(x, y, z))
-    }
-
-    /// Do something with the land around a place that may not be loaded here.
-    pub(super) fn with_land<T>(&mut self, x: i32, z: i32, radius: i32, f: impl FnOnce(&mut Self) -> T) -> T {
-        let mut made = Vec::new();
-        let [x0, x1, z0, z1] = [x - radius, x + radius, z - radius, z + radius].map(|v| Self::floordiv(v, KCHUNK_DIM));
-        for (cx, cz) in (x0..=x1).flat_map(|cx| (z0..=z1).map(move |cz| (cx, cz))) {
-            for cy in CY_MIN..=CY_MAX {
-                let cc = Self::canon_chunk(ChunkCoord { x: cx, y: cy, z: cz });
-                if let Some(ch) = (!self.store.is_resident(cc)).then(|| self.gen_chunk(cc)).flatten() {
-                    self.store.insert(ch);
-                    made.push(cc);
-                }
-            }
-        }
-        let out = f(self);
-        for cc in made.into_iter().filter(|cc| !self.edited.contains(cc)) {
-            self.store.evict(cc);
-        }
-        out
     }
 
     /// A stack that a backpack can hold.
@@ -197,7 +199,7 @@ impl<'c> World<'c> {
     /// As a guest: what came of something we did.
     pub(crate) fn take_answer(&mut self, deed: Deed, answer: Answer) {
         match deed {
-            Deed::Take { .. } | Deed::Empty { .. } => {
+            Deed::Take { .. } | Deed::Break { .. } => {
                 for stack in &answer.stacks {
                     let name = self.item_name(stack.item);
                     self.notify_quest("collect_item", &name);
@@ -215,6 +217,10 @@ impl<'c> World<'c> {
                     Some(inv) if inv.get(slot as usize).is_empty() => drop(inv.set(slot as usize, back)),
                     _ => self.owed.push(back),
                 }
+            }
+            // Somebody was faster, or it was not possible: they have the block back.
+            Deed::Edit { paid, .. } if paid != 0 && !answer.changed => {
+                self.owed.push(ItemStack { item: paid, count: 1, durability: 0xFFFF });
             }
             Deed::Edit { .. } | Deed::Find { .. } => {}
         }
@@ -243,10 +249,11 @@ impl<'c> World<'c> {
         chunks
     }
 
-    /// A chunk came from the host: put a block of ours back in it.
+    /// This is what is there, says the host, or we have just built it. Also where no land is
+    /// loaded: it is made from the seed, and so is what we know of it.
     pub(crate) fn keep_edit(&mut self, w: IVec3, b: BlockId) {
-        if self.store.is_resident(Self::to_chunk(w)) && self.block_at(w) != b {
-            self.set_block_remote(w, b, true);
+        if self.block_anywhere(w) != b {
+            self.set_from_others(w, b);
         }
     }
 
@@ -268,22 +275,21 @@ impl<'c> World<'c> {
         self.store.get(cc).map(PaletteChunk::pack)
     }
 
-    /// Put a chunk of the host's in the place of ours.
-    pub(crate) fn take_chunk(&mut self, bytes: &[u8]) {
-        let Some(ch) = PaletteChunk::unpack(bytes) else { return };
+    /// Put a chunk of the host's in the place of ours. None: it is no chunk of this world.
+    pub(crate) fn take_chunk(&mut self, bytes: &[u8]) -> Option<ChunkCoord> {
+        let ch = PaletteChunk::unpack(bytes)?;
         let cc = ch.coord();
         if cc != Self::canon_chunk(cc) || !self.takes_from_others(cc.y.saturating_mul(KCHUNK_DIM), cc) {
-            return;
+            return None;
         }
         // Back after a break most of the world is still here as it was.
         if self.edited.contains(&cc) && self.store.get(cc).is_some_and(|here| here.same_blocks(&ch)) {
-            return;
+            return Some(cc);
         }
         self.edited.insert(cc);
         self.store.insert(ch);
         // Out of view it waits: coming into view gives an edited chunk its mesh.
-        let near = |a: i32, b: i32| Self::wrap_signed_chunk(a - b).abs() <= self.stream_active_r;
-        if self.meshes.contains_key(&cc) || (near(cc.x, self.last_center.x) && near(cc.z, self.last_center.z)) {
+        if self.meshes.contains_key(&cc) || self.is_near(cc) {
             self.dirty_chunk_and_resident_neighbours(cc);
             self.shadow.refill_cols.insert((cc.x, cc.z));
         }
@@ -292,6 +298,7 @@ impl<'c> World<'c> {
         if (cc.x, cc.z) == (here.x, here.z) && self.box_collides(self.pos) {
             self.ensure_clear_spawn_at_pos();
         }
+        Some(cc)
     }
 
     /// How far each village has grown and which places were found. Roads and workshops
@@ -347,7 +354,7 @@ impl<'c> World<'c> {
             return;
         }
         self.rebuild_road_routes();
-        self.refresh_resident_roads();
+        self.refresh_roads_soon();
         for (ax, az) in grown {
             self.materialize_resident_settlement_growth(ax, az, false);
         }

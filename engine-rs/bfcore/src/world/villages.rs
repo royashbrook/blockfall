@@ -883,7 +883,7 @@ impl<'c> World<'c> {
         };
         if changed {
             self.rebuild_road_routes();
-            self.refresh_resident_roads();
+            self.refresh_roads_soon();
             // Promotion may share chunks with its own palisade edits. Materialize
             // there too, but the overlay only fills replaceable cells and therefore
             // never overwrites a player's solid blocks.
@@ -1003,11 +1003,6 @@ impl<'c> World<'c> {
     /// A villager takes what they can use of a stack, and builds. Returns how many that were,
     /// and what the villager says. Whoever gave it may be far from this player.
     pub(super) fn give_to_village(&mut self, ax: i32, az: i32, npc: i32, stack: ItemStack) -> (u16, String) {
-        // The wall, and the workshops inside it.
-        self.with_land(ax, az, 16, |w| w.give_here(ax, az, npc, stack))
-    }
-
-    fn give_here(&mut self, ax: i32, az: i32, npc: i32, stack: ItemStack) -> (u16, String) {
         let name = self.item_name(stack.item);
         match npc {
             4 => {
@@ -1023,11 +1018,13 @@ impl<'c> World<'c> {
                 if stack.count < 2 {
                     return (0, "Woodcutter: bring me more logs for the wall.".into());
                 }
-                let built = self.build_palisade_segment(ax, az, i32::from(stack.count / 2), Self::WALL_WOOD);
-                let wood = self.count_palisade_cells(ax, az, Self::WALL_WOOD);
+                let (built, wood, stone) = self.with_wall_land(ax, az, |w| {
+                    let built = w.build_palisade_segment(ax, az, i32::from(stack.count / 2), Self::WALL_WOOD);
+                    let wood = w.count_palisade_cells(ax, az, Self::WALL_WOOD);
+                    (built, wood, if built == 0 { w.count_palisade_cells(ax, az, Self::WALL_STONE) } else { 0 })
+                });
                 if built == 0 {
-                    let total = wood + self.count_palisade_cells(ax, az, Self::WALL_STONE);
-                    if total >= Self::PALISADE_CELLS && self.raw_village_tier(ax, az) < 1 {
+                    if wood + stone >= Self::PALISADE_CELLS && self.raw_village_tier(ax, az) < 1 {
                         self.promote_village(ax, az, 1);
                     }
                     return (0, "Woodcutter: our palisade is complete!".into());
@@ -1064,8 +1061,10 @@ impl<'c> World<'c> {
                 if progress < STONE_NEEDED {
                     return (used, format!("Mason: good stone. ({progress}/{STONE_NEEDED} for the upgrade)"));
                 }
-                self.upgrade_palisade_material(ax, az, Self::WALL_STONE);
-                self.stamp_stone_accents(ax, az);
+                self.with_wall_land(ax, az, |w| {
+                    w.upgrade_palisade_material(ax, az, Self::WALL_STONE);
+                    w.stamp_stone_accents(ax, az);
+                });
                 self.promote_village(ax, az, 2);
                 (used, "Mason: cut stone and proud towers! Now Dov can forge the iron gate.".into())
             }
@@ -1089,7 +1088,7 @@ impl<'c> World<'c> {
                     return (used, format!("Blacksmith: fine iron. ({progress}/{needed} for the {what})"));
                 }
                 if !fortifying {
-                    self.stamp_iron_gate_and_lamps(ax, az);
+                    self.with_wall_land(ax, az, |w| w.stamp_iron_gate_and_lamps(ax, az));
                     self.promote_village(ax, az, 3);
                     return (used, "Blacksmith: the city is built! Bring 32 more iron when you are ready to raise its fortress garrison.".into());
                 }
@@ -1101,6 +1100,37 @@ impl<'c> World<'c> {
                 (used, "Blacksmith: fortress complete! Four gates, a full outer wall, and a garrison now guard every city street.".into())
             }
         }
+    }
+
+    /// Do something with the wall. Where nobody is near, a guest's gift finds no land here,
+    /// so what the wall stands in is made for as long as it takes.
+    fn with_wall_land<T>(&mut self, ax: i32, az: i32, f: impl FnOnce(&mut Self) -> T) -> T {
+        // Near this player all land is loaded, and what is missing is air.
+        const R: i32 = World::PALISADE_R;
+        let corner = |dx, dz| Self::to_chunk(Self::canon_block(IVec3 { x: ax + dx, y: 0, z: az + dz }));
+        if self.is_near(corner(-R, -R)) && self.is_near(corner(R, R)) {
+            return f(self);
+        }
+        let mut made = Vec::new();
+        for (dx, dz) in Self::palisade_ring_cells() {
+            let (x, z) = (ax + dx, az + dz);
+            let surf = worldgen::worldgen_surface_height(x, z, self.seed);
+            for y in [surf + 1, surf + 8] {
+                let cc = Self::to_chunk(Self::canon_block(IVec3 { x, y, z }));
+                if self.is_near(cc) || self.store.is_resident(cc) {
+                    continue;
+                }
+                if let Some(ch) = self.gen_chunk(cc) {
+                    self.store.insert(ch);
+                    made.push(cc);
+                }
+            }
+        }
+        let out = f(self);
+        for cc in made.into_iter().filter(|cc| !self.edited.contains(cc)) {
+            self.store.evict(cc);
+        }
+        out
     }
 
     /// Towards the next step. Returns how many of them it took, and how far it is now.

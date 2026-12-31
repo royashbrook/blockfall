@@ -217,7 +217,7 @@ impl<'c> World<'c> {
         self.visited_villages.push(key);
         if self.settlement_class_at(key.0, key.1).map_kind() != 1 {
             self.rebuild_road_routes();
-            self.refresh_resident_roads();
+            self.refresh_roads_soon();
         }
         true
     }
@@ -228,6 +228,7 @@ impl<'c> World<'c> {
 
     pub fn debug_visit_village(&mut self, wx: i32, wz: i32) {
         self.note_village_visits(wx, wz);
+        self.pave(f32::INFINITY);
     }
 
     // ---- map view (FFI feed) ------------------------------------------------

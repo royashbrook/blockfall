@@ -21,7 +21,7 @@
 //! What happens in it reaches the session through a queue, see `install_edit_callback()`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::abi::{
@@ -29,7 +29,7 @@ use crate::abi::{
 };
 use crate::net::{random, NetChannel};
 use crate::types::{BlockId, ChunkCoord, IVec3, ItemStack};
-use crate::world::{Answer, Deed, News, World, CHEST_SLOTS};
+use crate::world::{Answer, Deed, News, World, AIR, CHEST_SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NetRole {
@@ -234,6 +234,8 @@ struct Guest {
     sent: u32,                // bytes of chunks, wrapping
     got: u32,
     silent: f64, // seconds since the last message
+    waiting: VecDeque<(u32, IVec3, Deed)>, // for the next frame
+    gave: bool, // something to a village in this frame, which can be a lot of work
 }
 
 /// What the host remembers of a client, also after the link broke.
@@ -261,6 +263,7 @@ pub struct NetSession {
     gone: Vec<u16>, // guests who left, for the transport to forget
     visitors: Vec<Visitor>, // whoever did something last is last
     new_chunks: f64,        // see NEW_CHUNKS
+    whole: HashSet<ChunkCoord>, // the guests have got these whole since they came
 
     // As a client.
     who: u64,
@@ -276,6 +279,8 @@ pub struct NetSession {
     /// The blocks that `deeds` changes: how often, and to what in the end.
     changing: HashMap<(i32, i32, i32), (u32, BlockId)>,
     answered: u32, // the last deed with an answer
+    /// A host who was started again may have done the deeds up to this one, and not know it.
+    unsure: u32,
     answered_told: u32,
     chunks_coming: u32,
     chunks_here: u32,
@@ -299,6 +304,7 @@ impl NetSession {
             gone: Vec::new(),
             visitors: Vec::new(),
             new_chunks: NEW_CHUNKS,
+            whole: HashSet::new(),
             who: random(),
             host: None,
             host_silent: 0.0,
@@ -311,6 +317,7 @@ impl NetSession {
             next_deed: 1,
             changing: HashMap::new(),
             answered: 0,
+            unsure: 0,
             answered_told: 0,
             chunks_coming: 0,
             chunks_here: 0,
@@ -372,6 +379,12 @@ impl NetSession {
 
     /// The link to the host is of no use any more. Ask again, on a new one.
     pub fn on_link_lost(&mut self, world: &mut World) {
+        if self.role == NetRole::Client && !self.joined {
+            // They heard us, and gave us up while this Mac was busy. Ask anew.
+            self.relink = true;
+            self.ask_to_join((0.0, 0.0));
+            return;
+        }
         if !self.joined || self.lost.is_some() {
             return;
         }
@@ -520,9 +533,13 @@ impl NetSession {
             }
             (NetRole::Client, PktType::Left) => r.get_u16().map(|who| self.on_left(who, world)),
             (NetRole::Client, PktType::Chunk) => {
-                world.take_chunk(r.p);
+                let cc = world.take_chunk(r.p);
                 // The host read it before it heard of what we just built there.
-                self.changing.iter().for_each(|(&(x, y, z), &(_, b))| world.keep_edit(IVec3 { x, y, z }, b));
+                for (&(x, y, z), &(_, b)) in &self.changing {
+                    if cc == Some(World::to_chunk(IVec3 { x, y, z })) {
+                        world.keep_edit(IVec3 { x, y, z }, b);
+                    }
+                }
                 self.chunks_here += 1;
                 self.got = self.got.wrapping_add(r.p.len() as u32);
                 Some(())
@@ -595,6 +612,8 @@ impl NetSession {
         if back && visit != self.visit {
             // The host's game was started again, and may know less than we do.
             world.enter_again();
+            self.changing.iter().for_each(|(&(x, y, z), &(_, b))| world.keep_edit(IVec3 { x, y, z }, b));
+            self.unsure = self.unsure.max(self.sent.checked_sub(1).map_or(0, |last| self.deeds[last].0));
         }
         if !back {
             self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
@@ -637,15 +656,45 @@ impl NetSession {
     fn on_deed(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
         let (number, from, what, at) = (r.get_u32()?, r.get_ivec3()?, r.get_u8()?, World::canon_block(r.get_ivec3()?));
         let deed = match what {
-            0 => Deed::Edit { at, was: r.get_u16()?, now: r.get_u16()? },
+            0 => Deed::Edit { at, was: r.get_u16()?, now: r.get_u16()?, paid: 0 },
             1 => Deed::Take { at, slot: r.get_u8()?, stack: r.get_stack()? },
             2 => Deed::Put { at, slot: 0, stack: r.get_stack()? },
-            3 => Deed::Empty { at },
+            3 => Deed::Break { at },
             4 => Deed::Give { at, slot: 0, npc: r.get_u8()?, stack: r.get_stack()? },
             5 => Deed::Find { at },
             _ => return None,
         };
-        let who = self.guests.get(&peer)?.who;
+        // One gift a frame, and what comes after it waits for its turn.
+        let guest = self.guests.get_mut(&peer)?;
+        if !guest.waiting.is_empty() || (guest.gave && matches!(deed, Deed::Give { .. })) {
+            if guest.waiting.len() < DEEDS_AHEAD * 4 {
+                guest.waiting.push_back((number, from, deed));
+            }
+            return Some(());
+        }
+        self.do_deed(peer, number, from, deed, world)
+    }
+
+    /// As the host: what had to wait for this frame.
+    fn go_on_with_deeds(&mut self, world: &mut World) {
+        for peer in self.guests.keys().copied().collect::<Vec<_>>() {
+            let Some(guest) = self.guests.get_mut(&peer) else { continue };
+            guest.gave = false;
+            while let Some(guest) = self.guests.get_mut(&peer) {
+                let gift = matches!(guest.waiting.front(), Some((_, _, Deed::Give { .. })));
+                if gift && guest.gave {
+                    break;
+                }
+                let Some((number, from, deed)) = guest.waiting.pop_front() else { break };
+                self.do_deed(peer, number, from, deed, world);
+            }
+        }
+    }
+
+    fn do_deed(&mut self, peer: u16, number: u32, from: IVec3, deed: Deed, world: &mut World) -> Option<()> {
+        let guest = self.guests.get_mut(&peer)?;
+        guest.gave |= matches!(deed, Deed::Give { .. });
+        let who = guest.who;
         let mut v = match self.visitors.iter().position(|v| v.who == who) {
             Some(i) => self.visitors.remove(i),
             None => Visitor { who, last: 0, answers: VecDeque::new() },
@@ -655,7 +704,7 @@ impl NetSession {
             v.last = number;
             let mut w = PktWriter::new(PktType::Answer);
             w.put_u32(number);
-            w.put_u8(u8::from(answer.block.is_some()));
+            w.put_u8(if answer.changed { 2 } else { u8::from(answer.block.is_some()) });
             w.put_u16(answer.block.unwrap_or(0));
             w.put_u8(answer.stacks.len() as u8);
             answer.stacks.iter().for_each(|&s| w.put_stack(s));
@@ -663,7 +712,7 @@ impl NetSession {
             v.answers.push_back((number, w.buf.clone()));
             // Everyone hears what is different now, and then the guest what came of it.
             self.hear_news(world);
-            if let (Some(b), true) = (answer.block, answer.changed) {
+            if let (Some(b), Deed::Edit { at, .. } | Deed::Break { at }, true) = (answer.block, deed, answer.changed) {
                 self.tell_block(at, b, Some(peer));
             }
             self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
@@ -677,7 +726,7 @@ impl NetSession {
     }
 
     fn on_answer(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
-        let (number, has_block, block) = (r.get_u32()?, r.get_u8()? != 0, r.get_u16()?);
+        let (number, what, block) = (r.get_u32()?, r.get_u8()?, r.get_u16()?);
         let stacks = (0..r.get_u8()?.min(CHEST_SLOTS as u8)).map(|_| r.get_stack()).collect::<Option<Vec<_>>>()?;
         let text = String::from_utf8_lossy(&r.p[..r.p.len().min(200)]).into_owned();
         if self.deeds.front()?.0 != number {
@@ -686,19 +735,30 @@ impl NetSession {
         let (_, _, deed) = self.deeds.pop_front()?;
         self.sent = self.sent.saturating_sub(1);
         self.answered = number;
-        if let Deed::Edit { at, .. } = deed {
+        let mut changed = what == 2;
+        if let Some((at, now)) = Self::changes(deed) {
+            changed |= number <= self.unsure && block == now;
             let left = self.changing.get_mut(&(at.x, at.y, at.z))?;
             left.0 -= 1;
             if left.0 == 0 {
                 self.changing.remove(&(at.x, at.y, at.z));
-                if has_block {
+                if what != 0 {
                     world.keep_edit(at, block);
                 }
             }
         }
-        world.take_answer(deed, Answer { stacks, text, ..Answer::default() });
+        world.take_answer(deed, Answer { stacks, text, changed, ..Answer::default() });
         self.send_deeds();
         Some(())
+    }
+
+    /// The block that this deed changes, and to what.
+    fn changes(deed: Deed) -> Option<(IVec3, BlockId)> {
+        match deed {
+            Deed::Edit { at, now, .. } => Some((at, now)),
+            Deed::Break { at } => Some((at, AIR)),
+            _ => None,
+        }
     }
 
     /// As a client: what the host has not heard yet, as long as not too much is on its way.
@@ -714,7 +774,7 @@ impl NetSession {
                 w.put_ivec3(at);
             };
             match deed {
-                Deed::Edit { at, was, now } => {
+                Deed::Edit { at, was, now, .. } => {
                     start(0, at);
                     w.put_u16(was);
                     w.put_u16(now);
@@ -728,7 +788,7 @@ impl NetSession {
                     start(2, at);
                     w.put_stack(stack);
                 }
-                Deed::Empty { at } => start(3, at),
+                Deed::Break { at } => start(3, at),
                 Deed::Give { at, npc, stack, .. } => {
                     start(4, at);
                     w.put_u8(npc);
@@ -807,6 +867,7 @@ impl NetSession {
         if !self.in_the_same_world() {
             return;
         }
+        self.go_on_with_deeds(world);
         self.send_chunks(world);
         self.send_places(dt, world);
         self.new_chunks = (self.new_chunks + dt * NEW_CHUNKS_PER_SECOND).min(NEW_CHUNKS);
@@ -906,7 +967,7 @@ impl NetSession {
             }
             for n in news {
                 let News::Deed(from, deed) = n else { continue };
-                if let Deed::Edit { at, now, .. } = deed {
+                if let Some((at, now)) = Self::changes(deed) {
                     let c = self.changing.entry((at.x, at.y, at.z)).or_insert((0, now));
                     *c = (c.0 + 1, now);
                 }
@@ -923,7 +984,7 @@ impl NetSession {
                 *blocks.entry(World::to_chunk(*at)).or_default() += 1;
             }
         }
-        blocks.retain(|_, n| *n > BLOCKS_ONE_BY_ONE);
+        blocks.retain(|cc, n| *n > BLOCKS_ONE_BY_ONE || !self.whole.contains(cc));
         for n in news {
             match n {
                 News::Deed(_, Deed::Edit { at, now, .. }) if !blocks.contains_key(&World::to_chunk(at)) => {
@@ -935,9 +996,15 @@ impl NetSession {
             }
         }
         for cc in blocks.into_keys() {
-            for guest in self.guests.values_mut().filter(|g| !g.to_send.contains(&cc)) {
-                guest.to_send.push(cc);
-            }
+            self.send_whole(cc);
+        }
+    }
+
+    /// As the host: this chunk to everyone, before anything else that is different in it.
+    fn send_whole(&mut self, cc: ChunkCoord) {
+        self.whole.insert(cc);
+        for guest in self.guests.values_mut().filter(|g| !g.to_send.contains(&cc)) {
+            guest.to_send.push(cc);
         }
     }
 
@@ -950,8 +1017,13 @@ impl NetSession {
         self.role == NetRole::Host || (self.joined && self.lost.is_none())
     }
 
-    /// To everyone, but not to who did it: they get an answer.
+    /// To everyone, but not to who did it: they get an answer. The first time somebody
+    /// changes a chunk it goes to all of them whole, so it does not matter what they thought
+    /// was there, a new road for example.
     fn tell_block(&mut self, w: IVec3, b: BlockId, except: Option<u16>) {
+        if !self.whole.contains(&World::to_chunk(w)) {
+            return self.send_whole(World::to_chunk(w));
+        }
         let mut pw = PktWriter::new(PktType::BlockEdit);
         pw.put_ivec3(w);
         pw.put_u16(b);
