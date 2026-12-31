@@ -282,10 +282,22 @@ impl<'c> World<'c> {
             Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
         });
         let mut handled = 0;
-        while handled < gen_collect && (handled == 0 || start.elapsed() < STREAM_BUDGET / 2) {
+        let mut later = Vec::new();
+        while handled < gen_collect {
             let Some(r) = self.pending_gen_results.pop() else {
                 break;
             };
+            // Laying a road through a chunk can take milliseconds, and any other chunk takes next
+            // to nothing. So once the time is up, only those with a road wait for the next frame.
+            // The nearest chunk never waits. In motion all the others do, or road chunks would
+            // come up in more frames and make the slowest ones slower.
+            if handled > 0
+                && start.elapsed() >= STREAM_BUDGET / 2
+                && (self.moving || self.road_routes.iter().any(|road| road.may_touch_chunk(r.cc)))
+            {
+                later.push(r);
+                continue;
+            }
             handled += 1;
             self.gen_inflight.remove(&r.cc);
             if self.store.is_resident(r.cc) {
@@ -304,6 +316,7 @@ impl<'c> World<'c> {
             self.dirty_chunk_and_resident_neighbours(r.cc);
             self.shadow.new_cols.insert((r.cc.x, r.cc.z));
         }
+        self.pending_gen_results.append(&mut later);
 
         let seed = self.seed;
         while !self.gen_queue.is_empty() && self.gen_inflight.len() < gen_inflight {

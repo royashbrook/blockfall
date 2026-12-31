@@ -286,6 +286,15 @@ impl mesher::ChunkStore for SnapStore {
     }
 }
 
+// Where the player was and looked when a batch of chunks was chosen for meshing, and how many
+// frames it has been used since.
+#[derive(Clone, Copy, Default)]
+struct MeshBatchView {
+    chunk: ChunkCoord,
+    forward: V3,
+    frames: u32,
+}
+
 // A chunk generated on a worker, handed back to the frame thread to insert.
 struct GenResult {
     cc: ChunkCoord,
@@ -597,9 +606,12 @@ const MESH_BUDGET: usize = 12;
 /// Main-thread time one frame may give to streaming in live play: taking in generated chunks,
 /// uploading finished meshes, lighting, and handing out the next jobs. These were counts of
 /// chunks, which a slower machine paid for with longer frames. Now it does fewer chunks a frame
-/// instead, but always at least one of each, so the view keeps filling (#361). Player edits come
-/// first and are never held back; their time comes out of this too.
+/// instead, down to STREAM_FLOOR (#361). Player edits come first and are never held back; their
+/// time comes out of this too.
 const STREAM_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
+/// Meshes shown and jobs handed out in every frame that has them, even with no time left, so that
+/// a slow machine still fills the view.
+const STREAM_FLOOR: usize = 8;
 const NO_FLOOR: i32 = -1000000;
 const VILLAGER_IDLE_SECONDS: f32 = 3.0;
 const VILLAGER_TRAVEL_SECONDS: f32 = 24.0;
@@ -793,6 +805,9 @@ pub struct World<'c> {
     // so the frame thread buffers a small batch and consumes nearest-first.
     pending_gen_results: Vec<GenResult>,
     pending_mesh_results: Vec<MeshJobResult>,
+    // The next chunks to mesh, best last, and what they were chosen for.
+    mesh_batch: Vec<ChunkCoord>,
+    mesh_batch_view: MeshBatchView,
     // What streaming took from this frame before meshing: it comes out of STREAM_BUDGET.
     stream_spent: std::time::Duration,
     // Far chunks can be meshed once without frame-thread lighting, then promoted
