@@ -49,6 +49,15 @@ selected hotbar slot, **game mode**, **health/hunger**, and **active +
 completed quest state**. This satisfies the spec's "persists world edits,
 player inventory, position, mode, health, quest + region-restoration progress."
 
+`villages.dat` (magic `BFV3`): `uint32 n`, then per village `int32 x, z, uint8 tier, lights,
+int32 wood, progress, uint8 fortified`. After those a trailer (#364) says where the torches are
+that brought back colour: `BFTO`, `uint32 n`, then per village that has any `int32 x, z, uint8
+count` and per torch `int8 dx, dz` from there. An older game stops reading before it.
+
+`player.dat` holds the active quest as its place in the list of all quests by id, so a new
+quest gets an id above all others. The ones that only a world that began grey has are 201 and
+202; it does not have quest 2.
+
 `save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
 was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`
 length, bytes. It holds complete new versions of the files a save replaces. A loader

@@ -132,6 +132,8 @@ impl<'c> World<'c> {
                 } else if idx >= 0
                     && !self.creatures[idx as usize].hostile
                     && !self.creatures[idx as usize].provoked
+                    // A friend who stands in the way is not in the way (#364).
+                    && !self.creatures[idx as usize].friendly
                 {
                     self.creatures[idx as usize].friendly = true;
                     self.creatures_befriended += 1;

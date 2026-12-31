@@ -2,7 +2,7 @@ use super::*;
 
 const SOCIAL_LOOK: u32 = 5;
 const SOCIAL_GESTURE: u32 = 6;
-const SOCIAL_GREET: u32 = 7;
+pub(super) const SOCIAL_GREET: u32 = 7;
 const SOCIAL_CHAT: u32 = 8;
 pub(super) const SOCIAL_SIT: u32 = 9;
 const SOCIAL_SWEEP: u32 = 10;
@@ -1443,7 +1443,18 @@ impl<'c> World<'c> {
                 && !sleep_allowed
                 && !social_driven
                 && !tether_driven;
-            let dec = if dialogue_held {
+            let cheering = c.cheer > 0.0 && !dialogue_held && !settlement_defense_active;
+            c.cheer = (c.cheer - dt).max(0.0);
+            if cheering && xzd < 6.0 && c.vy == 0.0 && c.climb <= 0.0 && (c.cheer * 1.4 + c.scale * 40.0).fract() < dt * 1.4 {
+                c.vy = 5.0; // a hop for joy
+            }
+            let dec = if cheering {
+                cai::Decision {
+                    desired_heading: to_player.x.atan2(to_player.z),
+                    speed_frac: if xzd > 3.5 { 1.6 } else { 0.0 },
+                    path_goal: (xzd > 3.5).then_some((Self::ifloor(player_px), Self::ifloor(player_pz))),
+                }
+            } else if dialogue_held {
                 c.ai.path.clear();
                 c.ai.speed = 0.0;
                 cai::Decision {

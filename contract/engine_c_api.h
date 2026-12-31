@@ -30,7 +30,7 @@ extern "C" {
 
 /* Bumped on ANY breaking change to this header. App refuses to run on a
  * mismatch (engine reports its compiled-in value via bf_abi_version()). */
-#define BF_ABI_VERSION 31u  /* v31: iPad touch-point world aiming (#352) */
+#define BF_ABI_VERSION 32u  /* v32: whole messages, circles of colour (#364) */
 
 #if defined(_WIN32)
 #  define BF_API __declspec(dllexport)
@@ -250,6 +250,15 @@ typedef struct bf_region_dim {
     float    fog_density;     /* 0..1 cheap distance/Dim fog                  */
 } bf_region_dim;
 
+/* #364 (v32): colour that came back in a circle, around a torch or going through a village.
+ * It is all there up to `full` blocks from the middle and ends at `radius`. x and z are near
+ * the camera, like everything that is drawn. */
+typedef struct bf_colour_circle {
+    float x, z;
+    float full;
+    float radius;
+} bf_colour_circle;
+
 /* One creature/entity to draw (ABI v2, ADR 0005). Engine-owned, borrowed. */
 typedef struct bf_entity_draw {
     bf_vec3  position;
@@ -431,6 +440,11 @@ BF_API bf_result bf_frame_acquire_render(bf_engine e, bf_render_frame* out);
 BF_API bf_result bf_entity_role_actions(bf_engine e, bf_entity_role_action_view* out);
 /* [MAIN] Borrow v29 appearance records aligned with frame.entities. */
 BF_API bf_result bf_entity_appearances(bf_engine e, bf_entity_appearance_view* out);
+/* [MAIN] v32: up to `cap` circles of colour near the player, the nearest first. Returns how
+ * many were written. Draw items, props, entities and the camera have their colour already
+ * (a draw item only at its corners). What draws the ground takes the most colourful of the
+ * corners and these circles at each point. */
+BF_API uint32_t bf_colour_circles(bf_engine e, bf_colour_circle* out, uint32_t cap);
 
 /* Fill `out` (capacity `cap`) with the FULL quest progression list and return the
  * total quest count (may exceed cap; only min(count,cap) are written). Powers the

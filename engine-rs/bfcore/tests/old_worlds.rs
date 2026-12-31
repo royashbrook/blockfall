@@ -126,3 +126,24 @@ fn a_world_of_65c22dc_is_as_it_was() {
     keeps_everything("65c22dc");
 }
 
+/// Five more torches wake the village that had three, also when the first three were placed
+/// before anybody noted where.
+#[test]
+fn a_half_lit_village_of_an_old_world_can_still_be_woken() {
+    for made_by in ["0.1.0", "65c22dc"] {
+        let g = open(made_by, "half");
+        let w = g.w();
+        for i in 0..5 {
+            assert!(w.debug_village_lights(GREY.0, GREY.1) < 8);
+            w.debug_note_village_torch(GREY.0 + i * 3, 20, GREY.1);
+        }
+        assert_eq!(w.debug_village_lights(GREY.0, GREY.1), 8);
+        for _ in 0..400 {
+            w.update(&unsafe { std::mem::zeroed() }, 0.05);
+        }
+        assert_eq!(w.debug_region_sat(GREY.0 >> 4, GREY.1 >> 4), 1.0);
+        let dir = g.dir.clone();
+        g.close();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -369,6 +369,8 @@ struct Creature {
     // behaviour state machine, and the throttled A* path. Logic lives in
     // creature_ai.rs; this is just the per creature data riding along.
     ai: creature_ai::CreatureAi,
+    // Seconds of being glad that the village is awake (#364): run to the player and wave.
+    cheer: f32,
     // #254 deterministic profession routine. This is transient like every other
     // creature field: villagers are repopulated after load, so old saves need no
     // migration and a missing workstation simply falls back to home.
@@ -526,6 +528,7 @@ impl Default for Creature {
             dialogue_held: false,
             guarding: false,
             guard_progress: 0.0,
+            cheer: 0.0,
         }
     }
 }
@@ -640,6 +643,9 @@ pub struct World<'c> {
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,
+    patches: Vec<wake::Circle>,               // colour around the torches of grey villages
+    waves: Vec<wake::Circle>,                 // colour going through villages that just woke
+    colour_here: f32,                         // for the light and the air: follows the player slowly
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,

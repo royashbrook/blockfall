@@ -151,10 +151,15 @@ impl<'c> World<'c> {
             self.toast("You already have 16 totems! Break one to place another.");
             return;
         }
+        // Grass and flowers make way: what is put down goes where the player points (#364).
+        let on = self.target;
+        let below = self.block_at(IVec3 { y: on.y - 1, ..on });
+        let grass = matches!(self.block_at(on), 36 | 37 | 38 | 41) && Self::solid_block(below);
+        let place = if grass { on } else { self.place };
         let solid = !(pb == AIR || pb == WATER || (36..=47).contains(&pb));
         if self.mode == bf_game_mode::BF_MODE_SURVIVAL
             && solid
-            && self.voxel_in_player_box(self.place)
+            && self.voxel_in_player_box(place)
         {
             return;
         }
@@ -164,7 +169,6 @@ impl<'c> World<'c> {
                 return;
             }
         }
-        let place = self.place;
         self.paying = if self.mode == bf_game_mode::BF_MODE_SURVIVAL { sel.item } else { 0 };
         self.set_block_internal(place, pb);
         self.paying = 0;

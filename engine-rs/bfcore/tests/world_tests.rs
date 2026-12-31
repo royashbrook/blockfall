@@ -3429,6 +3429,10 @@ fn eight_village_torches_restore_a_boundary_safe_persistent_ward() {
             assert!(w.debug_region_sat(center.0, center.1) < 0.99);
         }
     }
+    // #364: the colour goes through the village as a wave.
+    for _ in 0..200 {
+        w.update(&unsafe { std::mem::zeroed() }, 0.05);
+    }
     for dz in -1..=1 {
         for dx in -1..=1 {
             assert!(

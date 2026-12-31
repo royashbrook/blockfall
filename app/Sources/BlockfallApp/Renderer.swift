@@ -1146,6 +1146,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             ambientBirdSystem.disturb(at: SIMD3<Float>(Float(ev.pos.x), Float(ev.pos.y), Float(ev.pos.z)))
         case 9: audio?.play(.hurt)         // player took damage
         case 20: onDialogue?(Int(ev.j))    // #82 right-clicked a villager: open dialogue (npc_id = j)
+        case 21:                           // #364 a village wakes, the last torch is at pos
+            audio?.playTorch(8)
+            ambientBirdSystem.flyUp(from: SIMD3<Float>(Float(ev.pos.x), Float(ev.pos.y), Float(ev.pos.z)))
+        case 22: audio?.playTorch(Int(ev.j))   // #364 the j-th torch brings colour back
         default: break
         }
     }
@@ -1556,6 +1560,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             wu.voxOrigin = voxOriginU           // world-space voxel sun-shadow grid
             wu.voxDims   = voxDimsU
             wu.weatherPack = weatherPack        // #162 water reflection mirrors the weather sky
+            wu.circles = ColourCircles(e)       // #364 colour coming back
             enc.setFragmentBytes(&wu, length: MemoryLayout<WaterUniforms>.stride, index: 2)
             if let occ = shadowVolTex { enc.setFragmentTexture(occ, index: 0) }  // world occupancy grid (fine)
             if let occc = shadowVolCoarseTex { enc.setFragmentTexture(occc, index: 1) }  // coarse mip (empty-space skip)
@@ -1663,7 +1668,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 wallClock: wallClock,
                 timeOfDay: frame.camera.time_of_day,
                 camPos: SIMD3<Float>(camPosW.x, camPosW.y, camPosW.z),
-                birdsVisible: isUnderwater < 0.5,
+                birdsVisible: isUnderwater < 0.5 && frame.camera.local_sat > 0.5,   // none in the Grey
                 entities: frame.entities,
                 entityCount: Int(frame.entity_count),
                 greyAmt: max(0, 1 - frame.camera.local_sat))   // #: Grey ash density
@@ -2412,8 +2417,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             : []
 
         // --- Birds (daytime flight, world perches, local flee reactions) ---
-        for i in 0..<birdCount {
-            let pose = birdPoses[i]
+        for (i, pose) in birdPoses.enumerated() {
             // Staggered continuous fade: later birds disappear earlier, while the
             // final one approaches zero before dayLight itself reaches zero.
             let fadeStart = Float(i) * 0.018

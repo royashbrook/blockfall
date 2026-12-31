@@ -24,12 +24,33 @@ final class AmbientBirdSystem {
     }
 
     private static let worldPeriod: Float = 32_768
+    private let usual: Int
+    private var flockLeaves: Float = 0   // seconds until the flock of a woken village is gone
     private var birds: [Bird]
     private var disturbance: SIMD3<Float>?
     private var disturbanceTTL: Float = 0
 
     init(count: Int = 3) {
+        usual = count
         birds = Array(repeating: Bird(), count: count)
+    }
+
+    /// #364 a village wakes: a flock flies up from around this place, and stays for a while.
+    func flyUp(from place: SIMD3<Float>) {
+        birds.removeLast(birds.count - usual)
+        for i in 0..<9 {
+            let angle = Float(i) * 2.4, out = 6 + Float(i) * 1.7
+            var bird = Bird()
+            bird.position = place + SIMD3<Float>(cos(angle) * out, 1 + Float(i % 3), sin(angle) * out)
+            bird.target = bird.position + SIMD3<Float>(cos(angle + 0.8) * 22, 17 + Float(i % 4) * 2, sin(angle + 0.8) * 22)
+            bird.heading = simd_normalize(bird.target - bird.position)
+            bird.mode = .flee
+            bird.timer = 3.5
+            bird.cycle = i + 1
+            bird.initialized = true
+            birds.append(bird)
+        }
+        flockLeaves = 75
     }
 
     var count: Int { birds.count }
@@ -44,6 +65,10 @@ final class AmbientBirdSystem {
                 surface: (Int, Int) -> SIMD3<Float>?) -> [AmbientBirdPose] {
         let dt = max(0, min(rawDT, 0.10))
         disturbanceTTL = max(0, disturbanceTTL - dt)
+        flockLeaves -= dt
+        if flockLeaves <= 0, birds.count > usual, simd_length(Self.delta(from: camera, to: birds[birds.count - 1].position)) > 45 {
+            birds.removeLast()   // far enough away that nobody sees it go
+        }
         var threats = baseThreats
         if disturbanceTTL > 0, let disturbance { threats.append(disturbance) }
 

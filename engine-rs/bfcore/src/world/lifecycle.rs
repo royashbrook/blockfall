@@ -73,6 +73,9 @@ impl<'c> World<'c> {
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
             first_village: None,
+            patches: Vec::new(),
+            waves: Vec::new(),
+            colour_here: 1.0,
             edited: HashSet::new(),
             gen_queue: Vec::new(),
             last_center: ChunkCoord { x: 0, y: 0, z: 0 },
@@ -515,6 +518,7 @@ impl<'c> World<'c> {
         if start.is_none() {
             self.restore_homeland(sx, sz);
         }
+        self.colour_here = self.colour_at(self.pos.x, self.pos.z);
         self.last_center = Self::to_chunk(IVec3 {
             x: Self::ifloor(self.pos.x),
             y: Self::ifloor(self.pos.y),

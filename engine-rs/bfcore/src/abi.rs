@@ -1,7 +1,7 @@
 //! Blockfall engine C ABI, ported to Rust #[repr(C)].
 //!
 //! This is a faithful, byte-for-byte port of `contract/engine_c_api.h` (the
-//! frozen C ABI, currently BF_ABI_VERSION 31). Every typedef, enum, and struct here
+//! frozen C ABI, currently BF_ABI_VERSION 32). Every typedef, enum, and struct here
 //! mirrors the C declaration: same field names, same types, same order. The
 //! layout must match the C structs exactly so the Swift app reads the same
 //! bytes whether the engine is the C++ core or this Rust port.
@@ -41,7 +41,9 @@ use core::ffi::{c_char, c_void};
 /// v29: replicated player appearance setter + entity sidecar (#264).
 /// v30: appended equipment action + three HUD equipment slots (#325).
 /// v31: appended temporary touch-point interaction aim action (#352).
-pub const BF_ABI_VERSION: u32 = 31;
+/// v32: achievement_toast grew to BF_MESSAGE_BYTES, so no message is cut off; appended
+///      bf_colour_circles (#364).
+pub const BF_ABI_VERSION: u32 = 32;
 
 // ---------------------------------------------------------------------------
 // Primitive types
@@ -421,6 +423,18 @@ pub struct bf_quest_target {
     pub label: [u8; 48],
 }
 
+/// #364 (v32): colour that came back in a circle, around a torch or going through a village.
+/// It is all there up to `full` blocks from the middle and ends at `radius`. x and z are near
+/// the camera, like everything that is drawn.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct bf_colour_circle {
+    pub x: f32,
+    pub z: f32,
+    pub full: f32,
+    pub radius: f32,
+}
+
 /// The whole frame, borrowed from the engine between acquire/end.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -711,6 +725,7 @@ mod parity {
         assert_eq!(size_of::<bf_player_appearance>(), 12, "bf_player_appearance");
         assert_eq!(size_of::<bf_entity_appearance_view>(), 16, "bf_entity_appearance_view");
         assert_eq!(size_of::<bf_prop_instance>(), 24, "bf_prop_instance");
+        assert_eq!(size_of::<bf_colour_circle>(), 16, "bf_colour_circle");
         assert_eq!(size_of::<bf_camera>(), 188, "bf_camera");
         assert_eq!(size_of::<bf_hud_slot>(), 8, "bf_hud_slot");
         assert_eq!(size_of::<bf_hud_state>(), 904, "bf_hud_state");

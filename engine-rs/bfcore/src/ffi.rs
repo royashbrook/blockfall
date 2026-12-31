@@ -717,6 +717,21 @@ pub unsafe extern "C" fn bf_entity_appearances(
     bf_result::BF_OK
 }
 
+/// #364 (v32): the circles of colour near the player, the nearest first. Returns how many
+/// were written. The draw items and entities of the frame have their colour already; only
+/// what draws the ground between the corners of a chunk needs these.
+#[no_mangle]
+pub unsafe extern "C" fn bf_colour_circles(e: bf_engine, out: *mut bf_colour_circle, cap: u32) -> u32 {
+    let Some(e) = engine_ref(e).filter(|e| e.world_ready && !out.is_null()) else { return 0 };
+    let circles = e.world.colour_circles();
+    let n = circles.len().min(cap as usize);
+    for (i, &[x, z, full, radius]) in circles[..n].iter().enumerate() {
+        // SAFETY: the caller guarantees room for `cap` circles.
+        unsafe { *out.add(i) = bf_colour_circle { x, z, full, radius } };
+    }
+    n as u32
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn bf_frame_end(e: bf_engine) {
     if let Some(e) = engine_mut(e) {

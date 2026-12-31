@@ -329,7 +329,7 @@ impl<'c> World<'c> {
             let (Some(tier), Some(lights), Some(fortified)) = (r.u8(), r.u8(), r.u8()) else { return };
             if self.is_village(x, z) {
                 let tier = tier.min(3);
-                villages.insert((x, z), VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0 });
+                villages.insert((x, z), VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0, torches: Vec::new() });
             }
         }
         let mut found = Vec::new();

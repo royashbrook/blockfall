@@ -9,6 +9,9 @@ pub(super) struct VillageState {
     pub(super) wood_cells: i32,
     pub(super) progress: i32,
     pub(super) fortified: bool,
+    /// Where the torches stand that brought back colour, at most eight (#364). A torch from
+    /// before that is only in `lights`.
+    pub(super) torches: Vec<(i32, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +69,7 @@ impl<'c> World<'c> {
     const LAMP: BlockId = 35; // crystal_lamp
     const WOOD_BEAM: BlockId = 51;
     const VILLAGER_GLOBAL_CAP: i32 = 10;
-    const VILLAGE_VILLAGERS: i32 = 3;
+    pub(super) const VILLAGE_VILLAGERS: i32 = 3;
     const TOWN_VILLAGERS: i32 = 5;
     const CITY_VILLAGERS: i32 = 6;
     const FORTRESS_GUARDS: i32 = 4;
@@ -903,7 +906,7 @@ impl<'c> World<'c> {
     pub(super) fn note_village_torch(&mut self, place: IVec3) -> bool {
         if self.asks_the_host() {
             // The host counts it when it hears of the torch, and says how many there are.
-            return worldgen::worldgen_settlement_near(place.x, place.z, 32, self.seed).is_some();
+            return worldgen::worldgen_settlement_near(place.x, place.z, wake::TORCH_REACH, self.seed).is_some();
         }
         let (near, text) = self.count_village_torch(place);
         self.toast(&text);
@@ -911,23 +914,26 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn count_village_torch(&mut self, place: IVec3) -> (bool, String) {
-        let Some((_typ, ax, az)) = worldgen::worldgen_settlement_near(place.x, place.z, 32, self.seed) else {
-            return (false, "This torch makes a safe pocket. A village ward needs eight torches around a settlement.".into());
+        let Some((_typ, ax, az)) = worldgen::worldgen_settlement_near(place.x, place.z, wake::TORCH_REACH, self.seed) else {
+            return (false, String::new());
         };
-        let (lights, completed_now) = {
-            let state = self.village_state_mut(ax, az);
-            let before = state.lights;
-            state.lights = state.lights.saturating_add(1).min(Self::VILLAGE_WARD_LIGHTS);
-            (state.lights, before < Self::VILLAGE_WARD_LIGHTS && state.lights == Self::VILLAGE_WARD_LIGHTS)
-        };
-        if completed_now {
-            self.restore_village_ward(ax, az);
-            return (true, "The village light ward flares to life — the Grey retreats and the music lifts!".into());
+        let at = (Self::wrap_block(place.x), Self::wrap_block(place.z));
+        let state = self.village_state_mut(ax, az);
+        if state.lights >= Self::VILLAGE_WARD_LIGHTS {
+            return (true, String::new()); // awake already
         }
+        state.lights += 1;
+        let lights = state.lights;
+        if !state.torches.contains(&at) && state.torches.len() < usize::from(Self::VILLAGE_WARD_LIGHTS) {
+            state.torches.push(at);
+        }
+        self.add_patches(true);
         if lights < Self::VILLAGE_WARD_LIGHTS {
-            return (true, format!("Village light ward: {}/{} torches.", lights, Self::VILLAGE_WARD_LIGHTS));
+            self.fx(22, place, i32::from(lights));
+            return (true, format!("{lights} of {}! The color is coming back.", Self::VILLAGE_WARD_LIGHTS));
         }
-        (true, "This village's light ward is already shining.".into())
+        self.wake_village((Self::wrap_block(ax), Self::wrap_block(az)), at);
+        (true, "The village is awake! Thank you!".into())
     }
 
     pub(super) fn restore_village_ward(&mut self, ax: i32, az: i32) {
@@ -1322,6 +1328,9 @@ impl<'c> World<'c> {
             return;
         }
 
+        if self.all_inside((Self::wrap_block(ax), Self::wrap_block(az))) {
+            return;
+        }
         let budget = self.villager_roster_budget(self.settlement_class_at(ax, az), ax, az);
         if budget > 0 {
             self.spawn_villager_at(ax, ay, az, budget);

@@ -263,6 +263,15 @@ impl<'c> World<'c> {
                 buf.extend_from_slice(&v.progress.to_le_bytes());
                 buf.push(u8::from(v.fortified));
             }
+            // #364: where the torches are. A game from before that stops reading above.
+            buf.extend_from_slice(b"BFTO");
+            let lit = self.villages.iter().filter(|(_, v)| !v.torches.is_empty());
+            buf.extend_from_slice(&(lit.clone().count() as u32).to_le_bytes());
+            for (&at, v) in lit {
+                buf.extend_from_slice(&at.0.to_le_bytes());
+                buf.extend_from_slice(&at.1.to_le_bytes());
+                buf.extend_from_slice(&Self::pack_torches(at, &v.torches));
+            }
             files.push(("villages.dat".into(), buf));
         }
         // #182 world map + warp totems: explored bits + markers.
@@ -556,8 +565,18 @@ impl<'c> World<'c> {
                             wood_cells,
                             progress,
                             fortified,
+                            torches: Vec::new(),
                         },
                     );
+                }
+                if cr.trailer(b"BFTO") {
+                    for _ in 0..cr.u32().unwrap_or(0) {
+                        let (Some(x), Some(z), Some(torches)) = (cr.i32(), cr.i32(), Self::read_torches(&mut cr)) else { break };
+                        let at = (Self::wrap_block(x), Self::wrap_block(z));
+                        if let Some(v) = self.villages.get_mut(&at) {
+                            v.torches = Self::torches_around(at, &torches);
+                        }
+                    }
                 }
             }
             if !known || !cr.whole() {
@@ -572,6 +591,8 @@ impl<'c> World<'c> {
         for (ax, az) in wards {
             self.restore_village_ward(ax, az);
         }
+        self.add_patches(false);
+        self.colour_here = self.colour_at(self.pos.x, self.pos.z);
         // #319: saves made before the raised portcullis fix have solid bars in
         // the only city exit. Move that exact legacy layout overhead on load.
         self.repair_legacy_city_gates();

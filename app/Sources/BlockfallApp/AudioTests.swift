@@ -12,6 +12,7 @@ final class AudioTests {
         sameSound()
         otherDevice()
         noDeviceWhenTheTrackShouldChange()
+        wakingAVillage()
         print(failures == 0 ? "AUDIOTEST OK" : "AUDIOTEST FAIL: \(failures) problem(s)")
         return failures == 0
     }
@@ -113,6 +114,27 @@ final class AudioTests {
         check(audio.currentTrackIndex != first, "the music never goes on to another track")
         audio.stop()
         print("audiotest: no device when the track should change")
+    }
+
+    /// #364 a note for each of seven torches, each higher than the last, and a tune with the 8th.
+    private func wakingAVillage() {
+        let tunes = GameAudio(offline: true).makeWakeTunes()
+        check(tunes.count == 8, "seven notes and a tune, not \(tunes.count)")
+        guard tunes.count == 8 else { return }
+        var pitch: [Int] = []
+        for (i, tune) in tunes.enumerated() {
+            guard let samples = tune.floatChannelData?[0] else { continue }
+            let n = Int(tune.frameLength)
+            var loudest: Float = 0, crossings = 0
+            for k in 0..<n { loudest = max(loudest, abs(samples[k])) }
+            for k in 1..<min(n, 13_000) where samples[k - 1] < 0 && samples[k] >= 0 { crossings += 1 }
+            check(loudest > 0.1 && loudest <= 0.91, "tune \(i + 1) is too quiet or too loud: \(loudest)")
+            if i < 7 { pitch.append(crossings) }
+        }
+        check(pitch == pitch.sorted() && Set(pitch).count == 7, "every note must be higher: \(pitch)")
+        let seconds = Double(tunes[7].frameLength) / 44_100
+        check(seconds > 3 && seconds < 8, "the tune takes \(seconds) seconds")
+        print("audiotest: waking a village, \(seconds) seconds of music")
     }
 
     private func render(_ buffers: [AVAudioPCMBuffer]) -> [Float] {
