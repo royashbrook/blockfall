@@ -72,6 +72,7 @@ impl<'c> World<'c> {
             dirty: HashSet::new(),
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
+            numbers: Numbers::default(),
             first_village: None,
             next_village: None,
             patches: Vec::new(),
@@ -176,6 +177,7 @@ impl<'c> World<'c> {
             place: IVec3::default(),
             touch_aim: None,
             stream_r: render_units_to_chunk_radius(6),
+            view_setting: 6,
             stream_active_r: 2,
             hyperspeed: false,
             surf_cy_cache: HashMap::new(),
@@ -214,7 +216,9 @@ impl<'c> World<'c> {
         self.mode = m;
     }
     pub fn set_render_distance(&mut self, chunks: i32) {
-        self.stream_r = render_units_to_chunk_radius(chunks);
+        self.view_setting = chunks;
+        let units = if self.numbers.view_far > 0 { self.numbers.view_far } else { chunks };
+        self.stream_r = render_units_to_chunk_radius(units);
         self.stream_active_r = self.stream_active_r.clamp(2, self.stream_r);
     }
     pub fn apply_render_distance(&mut self, chunks: i32) {
@@ -391,7 +395,7 @@ impl<'c> World<'c> {
         self.mode = old.mode;
         self.time_mode = old.time_mode;
         self.hyperspeed = old.hyperspeed;
-        self.stream_r = old.stream_r;
+        self.set_render_distance(old.view_setting);
         self.sync_stream = old.sync_stream;
         self.content = old.content;
         self.extra = old.extra;

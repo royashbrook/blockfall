@@ -10,19 +10,17 @@ use super::*;
 /// and a new world begins between them.
 pub(super) const TORCH_REACH: i32 = 48;
 /// Nothing hostile comes this close to the middle of an awake village, or to home.
-const SAFE_R: i32 = 56;
-/// And no boss wanders this close.
-const NO_BOSS_R: i32 = 160;
-/// Where a patch ends, and how fast it spreads, in blocks and seconds.
-const PATCH_R: f32 = 11.0;
-const PATCH_SPEED: f32 = 8.0;
+/// (the number safe.near), and no boss wanders as close as boss.far.
+/// A patch ends at torch.color and spreads at torch.speed. This wide is its edge.
 const PATCH_EDGE: f32 = 2.5;
+/// This close to its middle the player has come to a village.
+const NEAR_R: i32 = 56;
 /// By then the wave is over all of the village's land: 3 regions square.
 const WAVE_END: f32 = 420.0;
 const WAVE_EDGE: f32 = 6.0;
 /// Whoever is farther from a village than this does not see its wave.
 const WAVE_SEEN: i32 = 256;
-const CHEER_SECONDS: f32 = 16.0;
+
 /// Until the first village is awake the sun stops here, in the afternoon.
 const LATEST_PHASE: f32 = 0.40;
 /// The arc of the quests that only a world that begins grey has.
@@ -76,7 +74,7 @@ impl<'c> World<'c> {
         near(region.x, home.x) && near(region.z, home.z)
     }
 
-    /// The colour of a place: DIM_SAT where all is grey, 1 where it is all there.
+    /// The colour of a place: hardly any where all is grey, 1 where it is all there.
     pub(super) fn colour_at(&self, x: f32, z: f32) -> f32 {
         let cc = Self::to_chunk(IVec3 { x: Self::ifloor(x), y: 0, z: Self::ifloor(z) });
         let land = self.region_sat(cc);
@@ -152,6 +150,7 @@ impl<'c> World<'c> {
     /// Patches for the torches that have none, all there at once or spreading.
     pub(super) fn add_patches(&mut self, spreading: bool) {
         let (villages, waves) = (&self.villages, &self.waves);
+        let end = self.numbers.torch_colour;
         self.patches.retain(|c| {
             let there = villages.get(&c.village).is_some_and(|v| v.torches.contains(&(c.x, c.z)));
             let awake = villages.get(&c.village).is_some_and(|v| v.lights >= Self::VILLAGE_WARD_LIGHTS);
@@ -160,7 +159,7 @@ impl<'c> World<'c> {
         for (&village, v) in self.villages.iter().filter(|(_, v)| v.lights < Self::VILLAGE_WARD_LIGHTS) {
             for &(x, z) in &v.torches {
                 if !self.patches.iter().any(|c| c.village == village && (c.x, c.z) == (x, z)) {
-                    self.patches.push(Circle { village, x, z, r: if spreading { 0.0 } else { PATCH_R } });
+                    self.patches.push(Circle { village, x, z, r: if spreading { 0.0 } else { end } });
                 }
             }
         }
@@ -168,11 +167,11 @@ impl<'c> World<'c> {
 
     pub(super) fn spread_colour(&mut self, dt: f32) {
         for c in &mut self.patches {
-            c.r = (c.r + PATCH_SPEED * dt).min(PATCH_R);
+            c.r = (c.r + self.numbers.torch_speed * dt).min(self.numbers.torch_colour);
         }
         for w in &mut self.waves {
             // Slow enough at first to see it take the houses around you, then faster and faster.
-            w.r += (7.0 + w.r * 0.55) * dt;
+            w.r += (7.0 + w.r * self.numbers.wave_speed) * dt;
         }
         if self.waves.iter().any(|w| w.r >= WAVE_END) {
             let (done, going) = std::mem::take(&mut self.waves).into_iter().partition(|w| w.r >= WAVE_END);
@@ -200,10 +199,11 @@ impl<'c> World<'c> {
             self.add_patches(false);
             return;
         }
-        self.waves.push(Circle { village, x: from.0, z: from.1, r: PATCH_R });
+        self.waves.push(Circle { village, x: from.0, z: from.1, r: self.numbers.torch_colour });
         let y = worldgen::worldgen_surface_height(from.0, from.1, self.seed) + 1;
         self.fx(21, IVec3 { x: from.0, y, z: from.1 }, 0);
-        self.creatures.retain(|c| !c.hostile || !Self::within(village, c.pos, SAFE_R));
+        let safe = self.numbers.safe_near;
+        self.creatures.retain(|c| !c.hostile || !Self::within(village, c.pos, safe));
         self.come_out(village);
     }
 
@@ -225,7 +225,7 @@ impl<'c> World<'c> {
         let y = ground(village.0, village.1);
         for _ in 0..8 {
             let here = |c: &Creature| c.model == 20 && (c.home_x, c.home_z) == village;
-            let missing = Self::VILLAGE_VILLAGERS - self.creatures.iter().filter(|c| here(c)).count() as i32;
+            let missing = self.numbers.village_people - self.creatures.iter().filter(|c| here(c)).count() as i32;
             if missing <= 0 || self.spawn_villager_at(village.0, y, village.1, missing) == 0 {
                 break;
             }
@@ -237,7 +237,7 @@ impl<'c> World<'c> {
                 continue;
             }
             let scale = c.scale;
-            self.creatures[i].cheer = CHEER_SECONDS;
+            self.creatures[i].cheer = self.numbers.cheer_time;
             let door = doors.by_ref().find_map(|(x, z)| {
                 let feet = self.floor_below(x, worldgen::worldgen_surface_height(x, z, self.seed) + 4, z);
                 let at = V3::new(x as f32 + 0.5, feet as f32, z as f32 + 0.5);
@@ -313,17 +313,17 @@ impl<'c> World<'c> {
 
     /// At home and in an awake village nothing hostile appears, and nothing comes in.
     pub(super) fn is_safe(&self, x: i32, z: i32) -> bool {
-        self.near_a_safe_place(V3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5), SAFE_R)
+        self.near_a_safe_place(V3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5), self.numbers.safe_near)
     }
 
     pub(super) fn boss_may_come(&self) -> bool {
-        !self.near_a_safe_place(self.pos, NO_BOSS_R)
+        !self.near_a_safe_place(self.pos, self.numbers.boss_far)
     }
 
     /// No night before the first village is awake: the sun waits.
     pub(super) fn hold_the_sun(&mut self) {
         let waiting = self.first_village.is_some_and(|at| !self.is_awake(at));
-        if waiting && self.time_mode == 0 {
+        if waiting && self.time_mode == 0 && self.numbers.sun_waits != 0 {
             self.world_clock = self.world_clock.min(Self::clock_for_phase(LATEST_PHASE));
         }
     }
@@ -369,7 +369,7 @@ impl<'c> World<'c> {
         let Some(at) = self.village_to_wake() else { return };
         let lights = self.villages.get(&at).map_or(0, |v| u32::from(v.lights));
         *self.obj_progress.last_mut().unwrap() = lights;
-        if finding && (lights > 0 || Self::within(at, self.pos, SAFE_R)) {
+        if finding && (lights > 0 || Self::within(at, self.pos, NEAR_R)) {
             self.obj_progress[0] = 1;
         }
     }
@@ -403,7 +403,7 @@ impl<'c> World<'c> {
     /// Where the gold sparks are: the nearest good place that has no torch near it yet. It
     /// stays there until a torch stands there, however the player walks.
     pub(super) fn aim_sparks(&mut self) {
-        let Some(village) = self.village_to_wake().filter(|&at| Self::within(at, self.pos, SAFE_R + 24)) else {
+        let Some(village) = self.village_to_wake().filter(|&at| Self::within(at, self.pos, NEAR_R + 24)) else {
             self.sparks_at = None;
             return;
         };
@@ -411,7 +411,7 @@ impl<'c> World<'c> {
             let torches = w.villages.get(&village).map(|v| v.torches.as_slice()).unwrap_or_default();
             torches.iter().any(|&(x, z)| Self::wrap_signed_block(x - p.x).pow(2) + Self::wrap_signed_block(z - p.z).pow(2) < 49)
         };
-        if self.sparks_at.is_some_and(|p| !lit(self, p) && Self::within(village, V3::new(p.x as f32, 0.0, p.z as f32), SAFE_R)) {
+        if self.sparks_at.is_some_and(|p| !lit(self, p) && Self::within(village, V3::new(p.x as f32, 0.0, p.z as f32), NEAR_R)) {
             return;
         }
         let ground = worldgen::worldgen_surface_height(village.0, village.1, self.seed);
@@ -470,7 +470,7 @@ impl<'c> World<'c> {
                 bits.push((at, gold, 0.11));
             }
         }
-        for c in self.patches.iter().filter(|c| c.r < PATCH_R).chain(&self.waves).filter(|c| c.r < 90.0) {
+        for c in self.patches.iter().filter(|c| c.r < self.numbers.torch_colour).chain(&self.waves).filter(|c| c.r < 90.0) {
             // As dense near the player on a wide ring as on a small one.
             let to_player = Self::wrap_signed_f(cam.z - c.z as f32).atan2(Self::wrap_signed_f(cam.x - c.x as f32));
             let span = std::f32::consts::PI.min(30.0 / c.r.max(1.0));

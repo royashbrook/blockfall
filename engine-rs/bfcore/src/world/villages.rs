@@ -16,13 +16,13 @@ pub(super) struct VillageState {
 
 #[derive(Clone, Copy)]
 pub(super) struct FortressGateAnimation {
-    ax: i32,
-    az: i32,
-    x_gate: bool,
-    side: i32,
-    step: i32,
-    opening: bool,
-    elapsed: f32,
+    pub(super) ax: i32,
+    pub(super) az: i32,
+    pub(super) x_gate: bool,
+    pub(super) side: i32,
+    pub(super) step: i32,
+    pub(super) opening: bool,
+    pub(super) elapsed: f32,
 }
 
 /// #256: player-facing settlement size is derived, never separately saved.
@@ -61,20 +61,16 @@ impl<'c> World<'c> {
     const FORTRESS_WALL_HEIGHT: i32 = 5;
     const FORTRESS_GATE_HALF_WIDTH: i32 = 2;
     const FORTRESS_GATE_TRAVEL: i32 = 6;
-    const FORTRESS_GATE_STEP_SECONDS: f32 = 0.08;
+
     const PALISADE_CELLS: i32 = 8 * Self::PALISADE_R - 2;
     const WALL_WOOD: BlockId = 21; // oak_log
     const WALL_STONE: BlockId = 8; // stone_brick
     const IRON_GATE: BlockId = 53; // iron_bars
     const LAMP: BlockId = 35; // crystal_lamp
     const WOOD_BEAM: BlockId = 51;
-    const VILLAGER_GLOBAL_CAP: i32 = 10;
-    pub(super) const VILLAGE_VILLAGERS: i32 = 3;
-    const TOWN_VILLAGERS: i32 = 5;
-    const CITY_VILLAGERS: i32 = 6;
-    const FORTRESS_GUARDS: i32 = 4;
+
     pub(super) const VILLAGE_WARD_LIGHTS: u8 = 8;
-    const FORTRESS_IRON_NEEDED: i32 = 32;
+
 
     pub fn village_view_nearest(&self) -> Option<(i32, i32, u8, i32, i32, i32, i32, u8)> {
         let px = Self::ifloor(self.pos.x);
@@ -508,8 +504,8 @@ impl<'c> World<'c> {
             gate.opening = true;
         }
         gate.elapsed += dt;
-        while gate.elapsed >= Self::FORTRESS_GATE_STEP_SECONDS {
-            gate.elapsed -= Self::FORTRESS_GATE_STEP_SECONDS;
+        while gate.elapsed >= self.numbers.gate_step {
+            gate.elapsed -= self.numbers.gate_step;
             gate.step += if gate.opening { 1 } else { -1 };
             gate.step = gate.step.clamp(0, Self::FORTRESS_GATE_TRAVEL);
             self.apply_fortress_gate_step(gate);
@@ -1049,7 +1045,7 @@ impl<'c> World<'c> {
                 ((built * 2) as u16, text.into())
             }
             5 => {
-                const STONE_NEEDED: i32 = 16;
+                let stone_needed = self.numbers.village_stone;
                 if self.effective_village_tier(ax, az) >= 3 {
                     return (0, "Stone Mason: We have all the stone we need. Thank you!".into());
                 }
@@ -1063,9 +1059,9 @@ impl<'c> World<'c> {
                 if tier >= 2 {
                     return (0, "Stone Mason: The stone wall is done! Now ask the blacksmith.".into());
                 }
-                let (used, progress) = self.add_progress(ax, az, stack.count, STONE_NEEDED);
-                if progress < STONE_NEEDED {
-                    return (used, format!("Stone Mason: Good stone! {progress} of {STONE_NEEDED}."));
+                let (used, progress) = self.add_progress(ax, az, stack.count, stone_needed);
+                if progress < stone_needed {
+                    return (used, format!("Stone Mason: Good stone! {progress} of {stone_needed}."));
                 }
                 self.with_wall_land(ax, az, |w| {
                     w.upgrade_palisade_material(ax, az, Self::WALL_STONE);
@@ -1075,7 +1071,7 @@ impl<'c> World<'c> {
                 (used, "Stone Mason: A stone wall! Now the blacksmith can make a gate.".into())
             }
             _ => {
-                const IRON_NEEDED: i32 = 8;
+
                 if !["iron_ingot", "raw_iron"].contains(&name.as_str()) {
                     return (0, "Blacksmith: I need iron!".into());
                 }
@@ -1087,7 +1083,7 @@ impl<'c> World<'c> {
                 if fortifying && self.city_is_fortified(ax, az) {
                     return (0, "Blacksmith: Our castle is done, and the guards are here!".into());
                 }
-                let needed = if fortifying { Self::FORTRESS_IRON_NEEDED } else { IRON_NEEDED };
+                let needed = if fortifying { self.numbers.castle_iron } else { self.numbers.village_iron };
                 let (used, progress) = self.add_progress(ax, az, stack.count, needed);
                 if progress < needed {
                     let what = if fortifying { "castle" } else { "gate" };
@@ -1096,7 +1092,8 @@ impl<'c> World<'c> {
                 if !fortifying {
                     self.with_wall_land(ax, az, |w| w.stamp_iron_gate_and_lamps(ax, az));
                     self.promote_village(ax, az, 3);
-                    return (used, "Blacksmith: The gate is done! With 32 more iron I can build a castle.".into());
+                    let more = self.numbers.castle_iron.to_string();
+                    return (used, "Blacksmith: The gate is done! With 32 more iron I can build a castle.".replace("32", &more));
                 }
                 self.stamp_fortress(ax, az);
                 let state = self.village_state_mut(ax, az);
@@ -1201,9 +1198,9 @@ impl<'c> World<'c> {
             .unwrap_or_default();
         let tier = self.effective_village_tier(ax, az);
         let (progress_needed, progress) = match tier {
-            1 => (16, vs.progress),
-            2 => (8, vs.progress),
-            3 if !vs.fortified => (Self::FORTRESS_IRON_NEEDED, vs.progress),
+            1 => (self.numbers.village_stone, vs.progress),
+            2 => (self.numbers.village_iron, vs.progress),
+            3 if !vs.fortified => (self.numbers.castle_iron, vs.progress),
             _ => (0, 0),
         };
         Some((
@@ -1347,20 +1344,26 @@ impl<'c> World<'c> {
             .filter(|c| c.model == 20 && c.home_x == ax && c.home_z == az)
             .count() as i32;
         let target = match class {
-            SettlementClass::Village => Self::VILLAGE_VILLAGERS,
-            SettlementClass::Town => Self::TOWN_VILLAGERS,
+            SettlementClass::Village => self.numbers.village_people,
+            SettlementClass::Town => self.numbers.town_people,
             SettlementClass::City => {
-                Self::CITY_VILLAGERS
+                self.numbers.city_people
                     + if self.city_is_fortified(ax, az) {
-                        Self::FORTRESS_GUARDS
+                        self.numbers.castle_guards
                     } else {
                         0
                     }
             }
         };
         (target - at_home)
-            .min(Self::VILLAGER_GLOBAL_CAP - have)
+            .min(self.numbers.people_most - have)
             .max(0)
+    }
+
+    /// How many people would come to an empty settlement at 8, 8.
+    #[cfg(test)]
+    pub(super) fn debug_roster(&self, class: SettlementClass) -> i32 {
+        self.villager_roster_budget(class, 8, 8)
     }
 
     // #240: kid-friendly villager given names, indexed by the stable villager
@@ -1405,14 +1408,14 @@ impl<'c> World<'c> {
     //
     // Both orders are pure functions of (is_city, idx): deterministic, no RNG, so the
     // same villager index in the same settlement always gets the same role.
-    pub(super) fn villager_npc_for_index(is_city: bool, idx: i32) -> i32 {
+    pub(super) fn villager_npc_for_index(is_city: bool, idx: i32, city_people: i32) -> i32 {
         // npc_id roster: 1 Elder, 2 Builder, 3 Herbalist, 4 Woodcutter (wood),
         // 5 Stone Mason (stone), 6 Blacksmith (iron).
         let city_order = [4, 5, 6, 1, 2, 3];
         let village_order = [4, 1, 5, 2, 6, 3];
         let order = if is_city { &city_order } else { &village_order };
         let i = if idx < 0 { 0 } else { idx as usize };
-        if i >= Self::CITY_VILLAGERS as usize {
+        if i >= city_people as usize {
             return 7;
         }
         order[i % order.len()]
@@ -1470,8 +1473,10 @@ impl<'c> World<'c> {
             c.yaw = self.rand01() * 6.2831853;
             c.model = d.model;
             let vidx = idx_in_settlement;
-            c.npc_id = Self::villager_npc_for_index(is_city, idx_in_settlement);
-            c.guard_post = (idx_in_settlement - Self::CITY_VILLAGERS).clamp(0, 3) as u8;
+            // Guards are what a castle has beyond the people of a city.
+            let guards_from = self.numbers.city_people.max(6);
+            c.npc_id = Self::villager_npc_for_index(is_city, idx_in_settlement, guards_from);
+            c.guard_post = (idx_in_settlement - guards_from).clamp(0, 3) as u8;
             c.home_x = Self::wrap_block(ax);
             c.home_z = Self::wrap_block(az);
             c.name = d.name.clone();
@@ -1529,7 +1534,7 @@ impl<'c> World<'c> {
                 continue;
             }
             idx_in_settlement += 1;
-            self.creatures.push(c);
+            self.add_creature(c);
             made += 1;
         }
         made
@@ -1617,8 +1622,8 @@ mod tests {
         for i in start..(start + count) {
             let mut c = Creature::default();
             c.model = 20;
-            c.npc_id = World::villager_npc_for_index(is_city, i);
-            c.guard_post = (i - World::CITY_VILLAGERS).clamp(0, 3) as u8;
+            c.npc_id = World::villager_npc_for_index(is_city, i, 6);
+            c.guard_post = (i - 6).clamp(0, 3) as u8;
             c.home_x = World::wrap_block(ax);
             c.home_z = World::wrap_block(az);
             w.creatures.push(c);

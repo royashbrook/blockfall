@@ -521,7 +521,7 @@ impl<'c> World<'c> {
     // (city = full chain, village = ordered prefix) without driving a full settlement
     // spawn. Returns the npc_id role for the villager at `idx` within the settlement.
     pub fn debug_villager_npc_for_index(is_city: bool, idx: i32) -> i32 {
-        Self::villager_npc_for_index(is_city, idx)
+        Self::villager_npc_for_index(is_city, idx, Numbers::default().city_people)
     }
     pub fn debug_boss_count(&self) -> i32 {
         self.creatures.iter().filter(|c| c.is_boss).count() as i32
@@ -600,9 +600,9 @@ impl<'c> World<'c> {
     // fast fly/run ~5x the survival sprint).
     pub fn debug_sprint_speed(&self) -> f32 {
         if self.mode == bf_game_mode::BF_MODE_CREATIVE {
-            42.5
+            self.numbers.fly_fast
         } else {
-            8.5
+            self.numbers.run_speed
         }
     }
     pub fn debug_day_time(&self) -> f32 {

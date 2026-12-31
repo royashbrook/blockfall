@@ -19,6 +19,8 @@
 //! creature state + seed the result is identical, so the determinism tests stay
 //! stable.
 
+use crate::numbers::Numbers;
+
 /// Terrain queries the AI needs. Implemented by the world at the call site so this
 /// module never touches the world's internals.
 pub trait WorldQuery {
@@ -115,9 +117,7 @@ impl Default for CreatureAi {
 const ACCEL: f32 = 8.0;
 /// Deceleration when the target speed is below the current speed (blocks/sec^2).
 const DECEL: f32 = 12.0;
-/// Max heading turn rate (radians/sec). Creatures rotate toward their movement
-/// direction over time rather than flipping instantly.
-const TURN_RATE: f32 = 6.0;
+
 /// How close (blocks) a creature must get to a waypoint before advancing to the
 /// next one.
 const WAYPOINT_REACH: f32 = 0.6;
@@ -348,13 +348,13 @@ pub fn wrap_angle(mut a: f32) -> f32 {
     a
 }
 
-/// Rotate `heading` toward `desired` by at most TURN_RATE*dt, the short way around.
+/// Rotate `heading` toward `desired` by at most rate*dt (radians), the short way around.
 /// Returns the new heading. No snapping: a 180 degree about face takes ~half a
 /// second instead of flipping in one tick.
 #[inline]
-pub fn turn_toward(heading: f32, desired: f32, dt: f32) -> f32 {
+pub fn turn_toward(heading: f32, desired: f32, rate: f32, dt: f32) -> f32 {
     let diff = wrap_angle(desired - heading);
-    let step = TURN_RATE * dt;
+    let step = rate * dt;
     if diff.abs() <= step {
         wrap_angle(desired)
     } else {
@@ -380,12 +380,13 @@ pub fn approach_speed(speed: f32, target: f32, dt: f32) -> f32 {
 /// caller still owns collision, climb, gravity and writing the result back, so the
 /// existing climb step keeps working untouched.
 pub fn step_locomotion(
+    numbers: &Numbers,
     ai: &CreatureAi,
     desired_heading: f32,
     desired_speed: f32,
     dt: f32,
 ) -> (f32, f32, f32, f32) {
-    let heading = turn_toward(ai.heading, desired_heading, dt);
+    let heading = turn_toward(ai.heading, desired_heading, numbers.creature_turn, dt);
     let speed = approach_speed(ai.speed, desired_speed, dt);
     // Move along the *current* (smoothed) heading, not the desired one, so a turning
     // creature curves through its arc instead of strafing sideways.
@@ -415,21 +416,15 @@ pub struct Decision {
     pub path_goal: Option<(i32, i32)>,
 }
 
-/// Distance (blocks) at which a passive creature notices and flees the player.
-pub const FLEE_RADIUS: f32 = 6.0;
-/// Distance at which a hunter starts seeking the player.
-pub const SEEK_RADIUS: f32 = 16.0;
-/// Distance at which a hunter is "on top of" the player and stops pathing (the
-/// existing melee code takes over).
-pub const SEEK_STOP: f32 = 1.3;
-/// A pet that is farther than this follows the player; closer than this it idles so
-/// it keeps a comfortable spacing instead of crowding onto the player.
-pub const PET_FOLLOW: f32 = 2.2;
+// How close the player is when animals flee (animals.flee), hunters start seeking
+// (monsters.see) and stop to fight (monster.reach), and pets start to follow (pet.follow)
+// are numbers of the world, see numbers.rs.
 
 /// Decide behaviour for one tick. Pure given its inputs + the rng seed, so tests are
 /// stable. `cx,cz` is the creature position, `px,pz` the player, `to_player_d` the
 /// horizontal distance to the player. `temper` selects the per type behaviour.
 pub fn decide(
+    numbers: &Numbers,
     ai: &mut CreatureAi,
     temper: Temperament,
     cx: f32,
@@ -456,7 +451,7 @@ pub fn decide(
     // ---- pick the state ----
     let new_state = match temper {
         Temperament::Passive => {
-            if to_player_d < FLEE_RADIUS {
+            if to_player_d < numbers.animals_flee {
                 AiState::Flee
             } else if ai.state == AiState::Flee {
                 // Just escaped: settle into a wander rather than freezing.
@@ -473,7 +468,7 @@ pub fn decide(
             }
         }
         Temperament::Hunter => {
-            if to_player_d < SEEK_RADIUS {
+            if to_player_d < numbers.monsters_see {
                 AiState::Seek
             } else if ai.state_timer <= 0.0 {
                 AiState::Wander
@@ -494,7 +489,7 @@ pub fn decide(
         }
         Temperament::Pet => {
             // Follow when far; idle (settle) when close enough.
-            if to_player_d > PET_FOLLOW {
+            if to_player_d > numbers.pet_follow {
                 AiState::Seek
             } else {
                 AiState::Idle
@@ -547,7 +542,7 @@ pub fn decide(
             }
         }
         AiState::Seek => {
-            if to_player_d < SEEK_STOP {
+            if to_player_d < numbers.monster_reach {
                 // Close enough: face the player, let melee take over, stop pathing.
                 let toward = (px - cx).atan2(pz - cz);
                 Decision {
@@ -768,7 +763,7 @@ mod tests {
     fn turn_is_smooth_not_instant() {
         // Facing +Z (0), desired about-face to -Z (pi). One short tick must NOT snap.
         let h0 = 0.0f32;
-        let h1 = turn_toward(h0, std::f32::consts::PI, 0.05);
+        let h1 = turn_toward(h0, std::f32::consts::PI, 6.0, 0.05);
         assert!(h1.abs() > 0.0, "should have begun turning");
         assert!(
             (h1 - std::f32::consts::PI).abs() > 0.5,
@@ -777,7 +772,7 @@ mod tests {
         // After enough ticks it converges.
         let mut h = h0;
         for _ in 0..40 {
-            h = turn_toward(h, std::f32::consts::PI, 0.05);
+            h = turn_toward(h, std::f32::consts::PI, 6.0, 0.05);
         }
         assert!(
             (wrap_angle(h - std::f32::consts::PI)).abs() < 0.05,
@@ -812,7 +807,7 @@ mod tests {
         };
         // Desired hard turn; one step should move mostly forward along current
         // heading, not teleport sideways toward the desired heading.
-        let (dx, dz, nh, _ns) = step_locomotion(&ai, std::f32::consts::FRAC_PI_2, 2.0, 0.05);
+        let (dx, dz, nh, _ns) = step_locomotion(&Numbers::default(), &ai, std::f32::consts::FRAC_PI_2, 2.0, 0.05);
         assert!(
             dz.abs() > dx.abs(),
             "should still move mostly along current +Z heading"
@@ -831,6 +826,7 @@ mod tests {
         let pz = 5.0f32;
         let d = ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt();
         let dec = decide(
+            &Numbers::default(),
             &mut ai,
             Temperament::Passive,
             cx,
@@ -857,6 +853,7 @@ mod tests {
         let mut seed = 0xBEEF1u32;
         // Player far away: never Flee; settles into Idle or Wander.
         let dec = decide(
+            &Numbers::default(),
             &mut ai,
             Temperament::Passive,
             0.0,
@@ -877,6 +874,7 @@ mod tests {
         let mut seed = 7u32;
         // Player within seek radius but not melee range.
         let dec = decide(
+            &Numbers::default(),
             &mut ai,
             Temperament::Hunter,
             0.0,
@@ -904,6 +902,7 @@ mod tests {
             let mut states = Vec::new();
             for _ in 0..50 {
                 decide(
+                    &Numbers::default(),
                     &mut ai,
                     Temperament::Villager,
                     0.0,

@@ -7,7 +7,7 @@ const SETTLEMENT_CORE_R: i32 = 8;
 const SETTLEMENT_GATE_R: i32 = 9;
 const SETTLEMENT_ROUTE_ZONE_R: i32 = 56;
 const CARAVAN_FP: u32 = 256;
-const CARAVAN_SPEED_FP: u64 = 384; // 1.5 road cells / second
+
 const CARAVAN_TIME_HZ: u64 = 1_000_000;
 const CARAVAN_ACTIVE_RADIUS: f32 = 128.0;
 const CARAVAN_STOCK_BATCH: u8 = 3;
@@ -318,13 +318,15 @@ impl RoadRoute {
         true
     }
 
-    fn advance_caravan(&mut self, dt: f32) {
+    /// `speed` in road cells a second, the number cart.speed.
+    fn advance_caravan(&mut self, dt: f32, speed: f64) {
         let max = self.caravan_max_progress();
         if max == 0 || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         let ticks = (dt.min(0.1) as f64 * CARAVAN_TIME_HZ as f64).round() as u64;
-        let scaled = ticks * CARAVAN_SPEED_FP + self.caravan_time_remainder as u64;
+        let speed_fp = (speed * f64::from(CARAVAN_FP)) as u64;
+        let scaled = ticks * speed_fp + self.caravan_time_remainder as u64;
         let mut step = (scaled / CARAVAN_TIME_HZ) as u32;
         self.caravan_time_remainder = (scaled % CARAVAN_TIME_HZ) as u32;
         while step > 0 {
@@ -656,7 +658,8 @@ impl<'c> World<'c> {
 
     pub(super) fn update_route_caravan(&mut self, dt: f32) {
         if let Some(index) = self.nearby_route_index() {
-            self.road_routes[index].advance_caravan(dt);
+            let speed = self.numbers.cart_speed;
+            self.road_routes[index].advance_caravan(dt, speed);
         }
     }
 
@@ -1036,8 +1039,8 @@ mod tests {
         a.caravan_progress = a.caravan_max_progress() - 10;
         a.stock_to = CARAVAN_STOCK_MAX - 1;
         let mut b = a.clone();
-        a.advance_caravan(0.1);
-        b.advance_caravan(0.1);
+        a.advance_caravan(0.1, 1.5);
+        b.advance_caravan(0.1, 1.5);
         assert_eq!(a, b);
         assert!(!a.caravan_forward);
         assert_eq!(
@@ -1052,10 +1055,10 @@ mod tests {
         let mut coarse = RoadRoute::from_geometry((0, 0), (64, 0), (128, 0), 2, 1);
         let mut fine = coarse.clone();
         for _ in 0..10 {
-            coarse.advance_caravan(0.1);
+            coarse.advance_caravan(0.1, 1.5);
         }
         for _ in 0..100 {
-            fine.advance_caravan(0.01);
+            fine.advance_caravan(0.01, 1.5);
         }
         assert_eq!(
             coarse, fine,

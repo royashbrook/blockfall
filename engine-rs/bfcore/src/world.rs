@@ -24,6 +24,7 @@ use crate::creature_ai;
 use crate::inventory::Inventory;
 use crate::lighting;
 use crate::mesher::{self, GreedyMesher};
+use crate::numbers::{Numbers, Own};
 use crate::store::ChunkStore;
 use crate::types::{BlockId, ChunkCoord, IVec3, ItemId, ItemStack, CHUNK_DIM, REGION_CHUNKS};
 use crate::worldgen::{self, TerrainGen};
@@ -49,6 +50,7 @@ mod lifecycle;
 mod map;
 mod trade;
 mod meshing;
+mod own_numbers;
 mod persistence;
 mod player_update;
 mod quests;
@@ -426,18 +428,18 @@ impl Default for VillagerRoutine {
     fn default() -> Self {
         Self {
             state: VillagerRoutineState::Idle,
-            timer: VILLAGER_IDLE_SECONDS,
+            timer: 3.0, // the first rest
             station_y: NO_FLOOR,
         }
     }
 }
 
 impl VillagerRoutine {
-    fn progress(&self) -> f32 {
+    fn progress(&self, numbers: &Numbers) -> f32 {
         let total = match self.state {
-            VillagerRoutineState::Idle => VILLAGER_IDLE_SECONDS,
+            VillagerRoutineState::Idle => numbers.rest_time,
             VillagerRoutineState::TravelToStation => VILLAGER_TRAVEL_SECONDS,
-            VillagerRoutineState::Work => VILLAGER_WORK_SECONDS,
+            VillagerRoutineState::Work => numbers.work_time,
             VillagerRoutineState::ReturnHome => VILLAGER_RETURN_SECONDS,
         };
         (1.0 - self.timer / total).clamp(0.0, 1.0)
@@ -602,7 +604,6 @@ impl Default for MeshRec {
 type FxCb = Box<dyn FnMut(i32, IVec3, i32)>;
 
 
-const DIM_SAT: f32 = 0.18;
 const WORLD_Y_MIN_BLOCK: i32 = -16;
 const WORLD_Y_MAX_BLOCK: i32 = worldgen::WORLD_TOP_Y;
 const CY_MIN: i32 = floor_div_const(WORLD_Y_MIN_BLOCK, KCHUNK_DIM);
@@ -619,9 +620,7 @@ const STREAM_BUDGET: std::time::Duration = std::time::Duration::from_micros(500)
 /// a slow machine still fills the view.
 const STREAM_FLOOR: usize = 8;
 const NO_FLOOR: i32 = -1000000;
-const VILLAGER_IDLE_SECONDS: f32 = 3.0;
 const VILLAGER_TRAVEL_SECONDS: f32 = 24.0;
-const VILLAGER_WORK_SECONDS: f32 = 5.0;
 const VILLAGER_RETURN_SECONDS: f32 = 18.0;
 
 const fn floor_div_const(a: i32, b: i32) -> i32 {
@@ -652,6 +651,8 @@ pub struct World<'c> {
     // block stayed visible indefinitely. Urgent chunks remesh first, outside the caps.
     urgent_dirty: HashSet<ChunkCoord>,
     region_sat: HashMap<RegionKey, f32>,
+    // How everything here works (#368). They belong to this world, see numbers.rs.
+    numbers: Numbers,
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,
@@ -805,6 +806,7 @@ pub struct World<'c> {
 
     // Streaming.
     stream_r: i32,
+    view_setting: i32, // what the settings of the app say, see the number view.far
     stream_active_r: i32,
     // #184: creative hyperspeed flight (100x sprint) for circumnavigation testing.
     pub(super) hyperspeed: bool,
@@ -872,5 +874,7 @@ impl<'c> creature_ai::WorldQuery for World<'c> {
     }
 }
 
+#[cfg(test)]
+mod numbers_tests;
 #[cfg(test)]
 mod time_mode_tests;

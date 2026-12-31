@@ -75,7 +75,7 @@ impl<'c> World<'c> {
                 p
             };
             if !pool.is_empty() {
-                let pick = (self.rand01() * pool.len() as f32) as usize % pool.len();
+                let Some(pick) = self.pick_kind(&pool) else { return false };
                 let d = &pool[pick];
                 c.name = d.name.clone();
                 c.color = Self::color_for(if boss { "boss" } else { &d.disposition }, d.id);
@@ -112,7 +112,7 @@ impl<'c> World<'c> {
             c.hp = if boss { 10 } else { 5 };
         }
         c.scale = scale;
-        self.creatures.push(c);
+        self.add_creature(c);
         true
     }
 
@@ -161,7 +161,7 @@ impl<'c> World<'c> {
                     Self::mod16(gy) as usize,
                     Self::mod16(Self::ifloor(cz)) as usize,
                 );
-                if bl >= 7 {
+                if i32::from(bl) >= self.numbers.monsters_light {
                     return false;
                 }
             }
@@ -203,7 +203,7 @@ impl<'c> World<'c> {
             })
             .unwrap_or_default();
         if !pool.is_empty() {
-            let pick = (self.rand01() * pool.len() as f32) as usize % pool.len();
+            let Some(pick) = self.pick_kind(&pool) else { return false };
             let d = &pool[pick];
             c.name = d.name.clone();
             c.model = d.model;
@@ -233,7 +233,7 @@ impl<'c> World<'c> {
                 "monster".into()
             };
         }
-        self.creatures.push(c);
+        self.add_creature(c);
         true
     }
 
@@ -324,7 +324,8 @@ impl<'c> World<'c> {
             .unwrap_or(false);
         let hard_bonus = if self.difficulty == 2 { 2 } else { 0 };
         let ward_reduction = if ward_lit { 1 } else { 0 };
-        (2 + tier as i32 + hard_bonus - ward_reduction).max(2)
+        let least = self.numbers.attack_size;
+        (least + tier as i32 + hard_bonus - ward_reduction).max(least)
     }
 
     pub(super) fn spawn_settlement_assault(&mut self, ax: i32, az: i32, tier: u8) -> i32 {
@@ -408,6 +409,7 @@ impl<'c> World<'c> {
                 c.speed *= 0.8;
             }
             c.atk_cd = 0.8 + spawned as f32 * 0.25;
+            self.adapt(index);
             spawned += 1;
         }
         if spawned > 0 {
@@ -451,7 +453,7 @@ impl<'c> World<'c> {
         if wy == NO_FLOOR {
             return false;
         }
-        let pick = (self.rand01() * pool.len() as f32) as usize % pool.len();
+        let Some(pick) = self.pick_kind(&pool) else { return false };
         let d = &pool[pick];
         let mut c = Creature::default();
         c.pos = V3::new(wx as f32 + 0.5, wy as f32, wz as f32 + 0.5);
@@ -471,7 +473,7 @@ impl<'c> World<'c> {
         };
         c.scale = 0.55;
         c.color = Self::color_for("aquatic", d.id);
-        self.creatures.push(c);
+        self.add_creature(c);
         true
     }
 
@@ -496,7 +498,7 @@ impl<'c> World<'c> {
         if self.creature_timer > 0.0 {
             return;
         }
-        let kdespawn2 = 90.0f32 * 90.0;
+        let kdespawn2 = self.numbers.creatures_leave * self.numbers.creatures_leave;
         let px = self.pos.x;
         let pz = self.pos.z;
         let mut abandoned_sites = Vec::new();
@@ -526,7 +528,8 @@ impl<'c> World<'c> {
         let hard = self.difficulty == 2;
         let quest_unlocked = self.quests_completed > 0
             || (hard && self.mode == bf_game_mode::BF_MODE_CREATIVE);
-        let monsters_active = !easy && (night || dark_cave) && quest_unlocked;
+        let always = self.numbers.monsters_always != 0 && spawn_hostiles;
+        let monsters_active = !easy && (((night || dark_cave) && quest_unlocked) || always);
         if !night {
             // A new night gets a prompt first wave; the in-night cooldown only
             // prevents constant harassment after one group has been cleared.
@@ -576,7 +579,8 @@ impl<'c> World<'c> {
         self.creature_timer = 1.0;
         if monsters_active {
             // Hard: twice the cap, checked more than twice as often.
-            self.creature_timer = if hard { 1.0 } else { 2.5 };
+            let every = self.numbers.monsters_every;
+            self.creature_timer = if hard { every * 0.4 } else { every };
             // An awake village is left alone, except that a fortress is worth a siege outside.
             let settlement = if night {
                 self.village_protects(Self::ifloor(self.pos.x), Self::ifloor(self.pos.z))
@@ -594,23 +598,24 @@ impl<'c> World<'c> {
                 if !active && self.assault_cooldown <= 0.0 {
                     let tier = self.effective_village_tier(ax, az).max(1);
                     let spawned = self.spawn_settlement_assault(ax, az, tier);
-                    self.assault_cooldown = if spawned > 0 { 90.0 } else { 5.0 };
+                    self.assault_cooldown = if spawned > 0 { self.numbers.attack_every } else { 5.0 };
                 }
             }
             // While the player is inside a settlement, the bounded assault replaces
             // ambient trickle-spawns. This keeps the fight readable and the cap honest.
-            if !settlement_wave && hostiles < if hard { 8 } else { 4 } {
-                self.spawn_hostile(10.0, 22.0);
+            let most = self.numbers.monsters_most;
+            if !settlement_wave && hostiles < if hard { most * 2 } else { most } {
+                self.spawn_hostile(self.numbers.monsters_near, self.numbers.monsters_far);
             }
-        } else if ambient < 9 {
+        } else if ambient < self.numbers.animals_most {
             self.creature_timer = if ambient < 6 { 0.1 } else { 0.5 };
-            self.spawn_ring_creature(false, 8.0, 26.0);
-        } else if bosses < 2 {
+            self.spawn_ring_creature(false, self.numbers.animals_near, self.numbers.animals_far);
+        } else if bosses < self.numbers.bosses_most {
             self.creature_timer = 1.0;
             self.spawn_ring_creature(true, 18.0, 40.0);
         }
         let fish = self.creatures.iter().filter(|c| c.aquatic).count();
-        if fish < 4 && self.rand01() < 0.5 {
+        if fish < self.numbers.fish_most as usize && self.rand01() < 0.5 {
             self.spawn_fish(6.0, 22.0);
         }
     }
