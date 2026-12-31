@@ -17,7 +17,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     ONLY_ACTIVE_ARCH: false
     SWIFT_VERSION: "5.9"
-    TARGETED_DEVICE_FAMILY: "2"
+    TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   BlockfallPad:
     productName: Blockfall
@@ -60,7 +60,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.blockfall.game
         PRODUCT_NAME: Blockfall
         SUPPORTS_MACCATALYST: false
-        TARGETED_DEVICE_FAMILY: "2"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: ""
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
