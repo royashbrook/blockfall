@@ -104,12 +104,21 @@ impl Game {
 
 pub fn at(x: i32, y: i32, z: i32) -> IVec3 { IVec3 { x, y, z } }
 
-/// Every file in a folder with its bytes and when it was changed.
+/// Every file in a folder with its bytes and when it was changed. A game may be saving there
+/// right now, so this looks until nothing changes.
 pub fn folder(dir: &str) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
-    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten()
-        .map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap(), f.metadata().unwrap().modified().unwrap())).collect();
-    v.sort();
-    v
+    let look = || {
+        let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+            .map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).ok(), f.metadata().ok().and_then(|m| m.modified().ok()))).collect();
+        v.sort();
+        v
+    };
+    loop {
+        let (seen, again) = (look(), look());
+        if seen == again && seen.iter().all(|f| f.1.is_some() && f.2.is_some()) {
+            return seen.into_iter().map(|(name, bytes, at)| (name, bytes.unwrap(), at.unwrap())).collect();
+        }
+    }
 }
 
 pub fn scratch(name: &str) -> String {
