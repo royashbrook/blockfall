@@ -557,7 +557,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func buildPipeline(colorFormat: MTLPixelFormat) {
         let src = Renderer.shaderSource
         let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: src, options: nil) }
+        do { lib = try device.makeLibrary(source: src, options: Renderer.lookOptions(Renderer.look)) }
         catch { fatalError("shader compile failed: \(error)") }
 
         // ---- Terrain pipeline (renders into rgba16Float HDR target) ----------

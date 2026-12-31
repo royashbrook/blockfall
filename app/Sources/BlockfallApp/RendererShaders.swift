@@ -5,6 +5,7 @@ extension Renderer {
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+    \(Renderer.lookCommon)
 
     // =========================================================
     // TERRAIN STRUCTS & HELPERS
@@ -169,6 +170,9 @@ extension Renderer {
         uint   material  [[flat]];
         float  lod       [[flat]];
         float  ao;               // 0=fully occluded, 1=fully open (from bits [3:5])
+    #if BF_LOOK > 0
+        float2 lk;               // light from the sky and from lamps, each 0..1
+    #endif
     };
 
     // AmbientSprite: 48 bytes, matches Swift AmbientSpritePod.
@@ -1060,6 +1064,10 @@ extension Renderer {
         return float3(mix(0.88, 1.12, n));
     }
 
+    #if BF_LOOK > 0
+    \(Renderer.lookMaterial)
+    #endif
+
     // =========================================================
     // WIND SWAY — foliage block classification + displacement
     // =========================================================
@@ -1177,6 +1185,10 @@ extension Renderer {
         o.material = uint(p.material);
         o.lod      = u.dimSatN.w;
         o.ao       = ao;
+    #if BF_LOOK > 0
+        o.color = lkMaterial(uint(p.material));
+        o.lk = float2(float(p.sky) / 15.0, blockC);
+    #endif
         // Sun shadows are now computed in the fragment shader by marching the world
         // occupancy grid from o.worldPos toward the sun; no per-vertex light-space
         // projection is needed (no shadow map).
@@ -1294,6 +1306,7 @@ extension Renderer {
         return lit / 5.0;
     }
 
+    #if BF_LOOK == 0
     // =========================================================
     // TERRAIN FRAGMENT SHADER
     // =========================================================
@@ -2484,6 +2497,10 @@ extension Renderer {
         return float4(skyCol, 1.0);
     }
 
+    #else   // a look under study (#362) draws land, water and sky its own way
+    \(Renderer.lookScene)
+    #endif
+
     // =========================================================
     // UNDERWATER POST PASS — unchanged
     // =========================================================
@@ -2565,6 +2582,9 @@ extension Renderer {
         // actually bloom.  This eliminates the sky-rotation washout.
         float lum = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
         float bright = smoothstep(1.60, 2.80, lum);   // only true HDR highlights bloom
+    #if BF_LOOK > 0
+        bright = smoothstep(1.05, 1.90, lum);         // a look keeps its sky and land below 1
+    #endif
         return float4(c.rgb * bright, 1.0);
     }
 
@@ -2900,6 +2920,9 @@ extension Renderer {
         return float4(u, r.y, min(r.z, 60000.0), 1.0);
     }
 
+    #if BF_LOOK > 0
+    \(Renderer.lookPost)
+    #endif
     fragment float4 compositeFrag(FSVOut in [[stage_in]],
                                   texture2d<float> hdrTex   [[texture(0)]],
                                   texture2d<float> bloomTex [[texture(1)]],
@@ -3008,7 +3031,7 @@ extension Renderer {
         // position the flare fades (a flare from a hidden sun looks wrong). Everything is
         // additive into hdr (so it shares the exposure + ACES + final clamp wash guards) and
         // hard-clamped to FLARE_MAX_ADD on top of that.
-        if (pu.lensFlareStr > 0.001) {
+        if (pu.lensFlareStr > 0.001 && BF_LOOK == 0) {
             float2 sunUV = float2(pu.sunScreenX, pu.sunScreenY);
             // OCCLUSION: only the untouched far-plane clear value is sky. Perspective
             // depth is non-linear, so distant mountains also sit close to 1; the old
@@ -3088,6 +3111,10 @@ extension Renderer {
         // view) off the ACES white point, so facing the sun no longer washes out.
         float3 combined = (hdr + bloomClamped) * 0.80;
 
+    #if BF_LOOK > 0
+        float3 tonemapped = lkTone(hdr + clamp(bloom * pu.bloomStrength * 5.0, 0.0, 0.45));
+        float3 preContrast = tonemapped;
+    #else
         // ACES filmic tone-map
         float3 tonemapped = ACESFilmic(combined);
 
@@ -3102,6 +3129,7 @@ extension Renderer {
         // Light contrast only.
         float3 preContrast = tonemapped;
         tonemapped   = clamp((tonemapped - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+    #endif
 
         // #130 PUNCHIER PALETTE. When cel-shade is on, add modest saturation on top of
         // the base grade so colours read graphic and bold. Do not add another contrast
@@ -3121,6 +3149,9 @@ extension Renderer {
         float2 centred = in.uv - 0.5;
         float vigRad = dot(centred, centred);
         float vignette = 1.0 - smoothstep(0.20, 0.70, vigRad * 4.0) * pu.vignetteStr;
+    #if BF_LOOK > 0
+        vignette = mix(1.0, vignette, 0.45);
+    #endif
         tonemapped *= vignette;
 
         // ---- Precipitation is now ENVIRONMENTAL (world-space particles) ------
@@ -3136,12 +3167,16 @@ extension Renderer {
         // pull the WHOLE frame toward a cold desaturated grey + darken slightly, so
         // being in The Grey is unmistakable (not just guessable) instead of blending
         // with other dull areas. Only darkens/desaturates, so it can't wash out.
+    #if BF_LOOK > 0
+        tonemapped = lkGreyWash(tonemapped, pu.greyHaze, in.uv);
+    #else
         if (pu.greyHaze > 0.001) {
             float gl = dot(tonemapped, float3(0.2126, 0.7152, 0.0722));
             float3 cold = float3(gl) * float3(0.84, 0.88, 0.97);   // cool slate grey
             tonemapped = mix(tonemapped, cold, clamp(pu.greyHaze, 0.0, 1.0) * 0.55);
             tonemapped *= (1.0 - clamp(pu.greyHaze, 0.0, 1.0) * 0.12);
         }
+    #endif
 
         // #130 BOLD INK OUTLINES. Screen-space edge pass from the scene depth. Sample a
         // cross of linearized-depth neighbours and look for a discontinuity (a silhouette
@@ -3548,7 +3583,11 @@ extension Renderer {
     // geometry rebuild, so prop count is nearly free (scales to dense grass).
     // =========================================================
     struct PropUniforms { float4x4 viewProj; float4 params; float4 camPosH; };  // params.x day, y time, z foliage, w verts/part; camPosH = #180 horizon curvature
-    struct PropVOut { float4 position [[position]]; float3 nrm; float3 col; };
+    struct PropVOut { float4 position [[position]]; float3 nrm; float3 col;
+    #if BF_LOOK > 0
+        float3 wp; float3 info;   // world position; kind, height in the block, region colour
+    #endif
+    };
     // Matches bf_prop_instance (24 bytes): position(12) + type(4) + seed(4) + sat(4).
     struct PropInstanceGPU { packed_float3 position; uint type; uint seed; float sat; };
     // One part of a model: centre, half-extent, colour (all in 0..1 block space), and
@@ -3633,6 +3672,9 @@ extension Renderer {
         float3(0.88, 0.50, 0.18)    // orange
     };
 
+    #if BF_LOOK > 0
+    \(Renderer.lookProps)
+    #endif
     vertex PropVOut propInstVmain(uint vid [[vertex_id]],
                                   uint iid [[instance_id]],
                                   const device PropInstanceGPU* insts  [[buffer(0)]],
@@ -3815,14 +3857,22 @@ extension Renderer {
         float lum = dot(base, float3(0.30, 0.59, 0.11));
         float3 drained = float3(0.22, 0.25, 0.32) * (0.45 + lum * 0.85);
         o.col = (drained + (base - drained) * clamp(inst.sat, 0.0, 1.0)) * u.params.x;
+    #if BF_LOOK > 0
+        o.nrm = nm;
+        o.wp = float3(inst.position) + lp;
+        o.info = float3(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 : row == 4 ? 4.0 : 0.0, lp.y, inst.sat);
+        o.col = lkPropColor(row, cuboidIdx, base, o.wp);
+    #endif
         return o;
     }
+    #if BF_LOOK == 0
     fragment float4 propFmain(PropVOut in [[stage_in]]) {
         // Flat toy shading: up-faces brighter, down-faces a touch darker.
         float up = clamp(in.nrm.y, -1.0, 1.0);
         float shade = 0.80 + 0.20 * max(0.0, up) - 0.12 * max(0.0, -up);
         return float4(clamp(in.col * shade, 0.0, 1.0), 1.0);
     }
+    #endif
 
     // #70 first-person viewmodel: a few cuboids (arm + held item) drawn in VIEW space
     // (camera at origin), so they stay fixed in front of the player. params: x,y = bob
@@ -3860,6 +3910,9 @@ extension Renderer {
     fragment float4 viewModelFmain(PropVOut in [[stage_in]]) {
         float up = clamp(in.nrm.y, -1.0, 1.0);
         float shade = 0.74 + 0.26 * max(0.0, up) - 0.10 * max(0.0, -up);
+    #if BF_LOOK > 0
+        return float4(lkLegacy(in.col * shade), 1.0);
+    #endif
         return float4(clamp(in.col * shade, 0.0, 1.0), 1.0);
     }
     """

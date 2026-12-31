@@ -396,9 +396,9 @@ final class EntityRenderer {
     }
 
     // -----------------------------------------------------------------------
-    init(device: MTLDevice, colorFormat: MTLPixelFormat) {
+    init(device: MTLDevice, colorFormat: MTLPixelFormat, look: Int = Renderer.look) {
         let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: EntityRenderer.shaderSource, options: nil) }
+        do { lib = try device.makeLibrary(source: EntityRenderer.shaderSource, options: Renderer.lookOptions(look)) }
         catch { fatalError("entity shader compile failed: \(error)") }
         let pd = MTLRenderPipelineDescriptor()
         pd.vertexFunction   = lib.makeFunction(name: "evmain")
