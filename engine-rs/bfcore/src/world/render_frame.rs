@@ -570,6 +570,7 @@ impl<'c> World<'c> {
                 .push(bf_entity_role_action::default());
             self.entity_appearances.push(bf_player_appearance::default());
         }
+        self.push_sparks();
         for (index, (a, appearance)) in self
             .remote_avatars
             .iter()

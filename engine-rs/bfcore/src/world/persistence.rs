@@ -638,7 +638,7 @@ impl<'c> World<'c> {
             z: Self::ifloor(self.pos.z),
         });
         if !quest_loaded {
-            self.start_quest(0);
+            self.start_quest(self.first_quest());
         }
         self.recompute_stream_set();
         Ok(())

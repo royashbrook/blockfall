@@ -27,6 +27,7 @@ targets:
       - path: BlockfallPad
       - path: ../app/Sources/BlockfallApp/AmbientBirdSystem.swift
       - path: ../app/Sources/BlockfallApp/CharacterAppearance.swift
+      - path: ../app/Sources/BlockfallApp/Dialogue.swift
       - path: ../app/Sources/BlockfallApp/EngineInterop.swift
       - path: ../app/Sources/BlockfallApp/EntityRenderer.swift
       - path: ../app/Sources/BlockfallApp/EntityRendererMath.swift

@@ -266,7 +266,7 @@ typedef struct bf_entity_draw {
     bf_vec3  color;       /* base tint                                       */
     float    scale;       /* model scale (world units)                       */
     uint32_t kind;        /* archetype id (renderer may vary the model)      */
-    float    sat;         /* per-region Dim saturation at the entity         */
+    float    sat;         /* Dim saturation at the entity; below 0 it glows  */
     uint32_t _pad;        /* stable renderer animation identity; 0 = unavailable */
 } bf_entity_draw;
 
@@ -447,7 +447,8 @@ BF_API bf_result bf_entity_appearances(bf_engine e, bf_entity_appearance_view* o
 BF_API uint32_t bf_colour_circles(bf_engine e, bf_colour_circle* out, uint32_t cap);
 
 /* Fill `out` (capacity `cap`) with the FULL quest progression list and return the
- * total quest count (may exceed cap; only min(count,cap) are written). Powers the
+ * total quest count (may exceed cap; only min(count,cap) are written). Only those of this
+ * world: one that begins grey has other first quests (#364). Powers the
  * quest/achievement overview screen. Order = the quest chain; states reflect what's
  * done / active / upcoming. */
 BF_API uint32_t bf_quest_list(bf_engine e, bf_quest_entry* out, uint32_t cap);
@@ -458,6 +459,9 @@ BF_API uint8_t bf_quest_target_get(bf_engine e, bf_quest_target* out);
 /* #324: accept/inspect/turn in a side quest through the villager currently
  * held by dialogue. Returns 0 for main-arc IDs or invalid dialogue state. */
 BF_API uint8_t bf_side_quest_talk(bf_engine e, uint32_t quest_id);
+/* v32: how far a side quest is: 0 nobody asked yet, 1 the player is on it, 2 they have all
+ * of it and can come back, 3 done. */
+BF_API uint8_t bf_side_quest_state(bf_engine e, uint32_t quest_id);
 /* [MAIN] Release the borrow. After this, pointers from acquire are invalid. */
 BF_API void      bf_frame_end(bf_engine e);
 
@@ -701,7 +705,8 @@ BF_API void bf_chest_close(bf_engine e);
  * ------------------------------------------------------------------------ */
 typedef struct bf_village_view {
     bf_ivec3 anchor;          /* settlement anchor: x in .x, z in .z, .y = 0   */
-    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0)  */
+    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0), 2 = in range, */
+                              /* but the quest is to wake one: don't show this now (v32) */
     uint8_t  tier;            /* 0 none, 1 wood, 2 stone, 3 iron (complete)    */
     uint8_t  lights;          /* nearby torches counted toward the 8-light ward */
     uint8_t  ward_active;     /* 1 once the ward has restored the settlement    */

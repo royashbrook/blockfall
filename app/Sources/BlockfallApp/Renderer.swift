@@ -2224,6 +2224,35 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     #endif
 
+    /// Where a place in the world is on a screen of this size, or which way it is from there.
+    static func marker(at worldPos: SIMD3<Float>, color: BlockfallColor, label: String, viewProj: simd_float4x4,
+                       camPos: SIMD3<Float>, camRight: SIMD3<Float>, camUp: SIMD3<Float>, size: CGSize) -> HUDView.PeerMarker {
+        let to = worldPos - camPos
+        let distM = Int(simd_length(to).rounded())
+        let clip = viewProj * SIMD4<Float>(worldPos.x, worldPos.y, worldPos.z, 1)
+        var onScreen = false
+        var screenPt = CGPoint.zero
+        if clip.w > 0.0001 {
+            let ndcX = clip.x / clip.w, ndcY = clip.y / clip.w
+            if abs(ndcX) <= 1 && abs(ndcY) <= 1 {
+                onScreen = true
+                screenPt = CGPoint(x: (CGFloat(ndcX) * 0.5 + 0.5) * size.width,
+                                   y: (CGFloat(ndcY) * 0.5 + 0.5) * size.height)
+            }
+        }
+        var edgeDir = CGVector(dx: 0, dy: 1)
+        if !onScreen {
+            var dx = CGFloat(simd_dot(to, camRight))
+            var dy = CGFloat(simd_dot(to, camUp))
+            let len = (dx * dx + dy * dy).squareRoot()
+            if len < 1e-5 { dx = 0; dy = 1 } else { dx /= len; dy /= len }
+            edgeDir = CGVector(dx: dx, dy: dy)
+        }
+        return HUDView.PeerMarker(onScreen: onScreen, screenPt: screenPt,
+                                  edgeDir: edgeDir, distM: distM,
+                                  color: color, label: label)
+    }
+
     // ---- #13: Multiplayer compass builder -----------------------------------
     // Scans frame.entities for remote players (kind == 100). For each it decides
     // whether the peer is on-screen-and-in-front (project through view*proj and
@@ -2260,31 +2289,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         // uses raw right/up dot products (not w-divided clip) so it stays stable when
         // the target is behind the camera.
         func marker(at worldPos: SIMD3<Float>, color: BlockfallColor, label: String) -> HUDView.PeerMarker {
-            let to = worldPos - camPos
-            let distM = Int(simd_length(to).rounded())
-            let clip = viewProj * SIMD4<Float>(worldPos.x, worldPos.y, worldPos.z, 1)
-            var onScreen = false
-            var screenPt = CGPoint.zero
-            if clip.w > 0.0001 {
-                let ndcX = clip.x / clip.w, ndcY = clip.y / clip.w
-                if abs(ndcX) <= 1 && abs(ndcY) <= 1 {
-                    onScreen = true
-                    screenPt = CGPoint(x: (CGFloat(ndcX) * 0.5 + 0.5) * vw,
-                                       y: (CGFloat(ndcY) * 0.5 + 0.5) * vh)
-                }
-            }
-            var edgeDir = CGVector(dx: 0, dy: 1)
-            if !onScreen {
-                var dx = CGFloat(simd_dot(to, camRight))
-                var dy = CGFloat(simd_dot(to, camUp))
-                let len = (dx * dx + dy * dy).squareRoot()
-                if len < 1e-5 { dx = 0; dy = 1 } else { dx /= len; dy /= len }
-                edgeDir = CGVector(dx: dx, dy: dy)
-            }
-            return HUDView.PeerMarker(onScreen: onScreen, screenPt: screenPt,
-                                      edgeDir: edgeDir, distM: distM,
-                                      color: color, label: label)
+            Renderer.marker(at: worldPos, color: color, label: label, viewProj: viewProj, camPos: camPos,
+                            camRight: camRight, camUp: camUp, size: CGSize(width: vw, height: vh))
         }
+
 
         var markers: [HUDView.PeerMarker] = []
 

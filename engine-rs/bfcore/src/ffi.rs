@@ -792,6 +792,13 @@ pub unsafe extern "C" fn bf_side_quest_talk(e: bf_engine, quest_id: u32) -> u8 {
     }
 }
 
+/// #364 (v32): a side quest: 0 nobody asked yet, 1 the player is on it, 2 they have all of it
+/// and can come back, 3 done.
+#[no_mangle]
+pub unsafe extern "C" fn bf_side_quest_state(e: bf_engine, quest_id: u32) -> u8 {
+    engine_ref(e).filter(|e| e.world_ready).map_or(0, |e| e.world.side_quest_state(quest_id))
+}
+
 // ---------------------------------------------------------------------------
 // 3. DISCRETE INPUT / ACTIONS
 // ---------------------------------------------------------------------------
@@ -1313,7 +1320,8 @@ pub unsafe extern "C" fn bf_village_query(e: bf_engine, out: *mut bf_village_vie
         e.world.village_view_nearest()
     {
         view.anchor = bf_ivec3 { x: ax, y: 0, z: az };
-        view.present = 1;
+        // One thing at a time (#364): while villages have to wake, that is on the screen.
+        view.present = if e.world.waking_is_the_quest() { 2 } else { 1 };
         view.tier = tier;
         view.wood_cells = wood_cells.max(0) as u32;
         view.wood_total = wood_total.max(0) as u32;

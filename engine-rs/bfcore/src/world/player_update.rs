@@ -48,10 +48,22 @@ impl<'c> World<'c> {
         self.fx(6, pv, 0);
     }
 
-    // Small helper: set the achievement-toast banner with the standard 3s timer.
+    /// Show a message now, for as long as it takes a child to read it.
     pub(crate) fn toast(&mut self, msg: &str) {
+        if msg.is_empty() {
+            return;
+        }
         self.ach_toast = msg.into();
-        self.ach_toast_timer = 3.0;
+        self.ach_toast_timer = 2.5 + msg.len() as f32 * 0.04;
+    }
+
+    /// Show a message once the one on screen has had its time.
+    pub(super) fn toast_next(&mut self, msg: &str) {
+        if self.ach_toast_timer > 0.0 {
+            self.toasts_next.push_back(msg.into());
+        } else {
+            self.toast(msg);
+        }
     }
 
     // ---- per-frame update ------------------------------------------------
@@ -75,6 +87,8 @@ impl<'c> World<'c> {
         // Hold the sun fixed when always-day / always-night is active (no-op in auto).
         self.apply_time_pin();
         self.spread_colour(dtf);
+        self.follow_villages();
+        self.aim_sparks();
         if self.hurt_cd > 0.0 {
             self.hurt_cd -= dtf;
         }
@@ -83,6 +97,8 @@ impl<'c> World<'c> {
         }
         if self.ach_toast_timer > 0.0 {
             self.ach_toast_timer -= dtf;
+        } else if let Some(next) = self.toasts_next.pop_front() {
+            self.toast(&next);
         }
         if self.regen_cd <= 0.0 && self.health < 20.0 {
             self.health = (self.health + 1.2 * dtf).min(20.0);

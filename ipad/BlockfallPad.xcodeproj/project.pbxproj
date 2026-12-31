@@ -16,6 +16,7 @@
 		34B72F4217EFBDB770F072F9 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = B0B12B455D540966488A1220 /* LICENSE */; };
 		41FD1FC1F81FE985E40C7F9A /* AmbientBirdSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3997CD0930C0CCAD8F44C7A3 /* AmbientBirdSystem.swift */; };
 		4AFCBCE99D248E9CB61C546F /* TownNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49A685C2D38961D336E9D8DE /* TownNames.swift */; };
+		16D30BE0CFA751DEC658EC45 /* Dialogue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CE21FE25D181B496D87F8D6 /* Dialogue.swift */; };
 		4F5E69ED8486E88CEF21E5F6 /* EntityRendererSpecies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02A8F23157C6D7879AA2A3A7 /* EntityRendererSpecies.swift */; };
 		508BC2ADC88E92D50C487394 /* HUDView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879BFBD24F9FB74B50C1E9E6 /* HUDView.swift */; };
 		53062CAA128EBD98D971DCDB /* CBlockcore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5DA0887F81EF252DA32B4D8E /* CBlockcore.xcframework */; };
@@ -45,6 +46,7 @@
 		3BFC087D182F247DDF5AFD51 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		3F8BAF66B529AEA8F13EA270 /* RendererTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendererTypes.swift; sourceTree = "<group>"; };
 		49A685C2D38961D336E9D8DE /* TownNames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TownNames.swift; sourceTree = "<group>"; };
+		5CE21FE25D181B496D87F8D6 /* Dialogue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogue.swift; sourceTree = "<group>"; };
 		4C49E6ED6ECA5CB912D0ECFB /* EntityRendererShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRendererShaders.swift; sourceTree = "<group>"; };
 		51E9DCE400D98A5F04C29347 /* HUDItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HUDItems.swift; sourceTree = "<group>"; };
 		51FC717B71C7BEF0178F154B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -102,6 +104,7 @@
 				9E9773B2E39E09221BF45BCE /* RendererShaders.swift */,
 				3F8BAF66B529AEA8F13EA270 /* RendererTypes.swift */,
 				49A685C2D38961D336E9D8DE /* TownNames.swift */,
+				5CE21FE25D181B496D87F8D6 /* Dialogue.swift */,
 			);
 			name = BlockfallApp;
 			path = ../app/Sources/BlockfallApp;
@@ -258,6 +261,7 @@
 				542576079163CD2F7A528BE6 /* RendererTypes.swift in Sources */,
 				EE04FCD85032F5BA9BD667F3 /* TouchControls.swift in Sources */,
 				4AFCBCE99D248E9CB61C546F /* TownNames.swift in Sources */,
+				16D30BE0CFA751DEC658EC45 /* Dialogue.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

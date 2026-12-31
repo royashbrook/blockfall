@@ -144,6 +144,69 @@ impl<'c> World<'c> {
         }
     }
 
+    /// The quests of this world one after the other, without those of villagers. A world that
+    /// begins grey begins with waking villages, and has no need for quest 2, which is the same.
+    fn main_quests(&self) -> Vec<usize> {
+        let all = self.extra.map(|x| x.quests()).unwrap_or_default();
+        let of = |f: &dyn Fn(&QuestDefX) -> bool| (0..all.len()).filter(|&i| f(&all[i])).collect::<Vec<_>>();
+        if self.first_village.is_none() {
+            return of(&|q| q.arc != "side" && q.arc != wake::WAKE_ARC);
+        }
+        [of(&|q| q.arc == wake::WAKE_ARC), of(&|q| q.arc != "side" && q.arc != wake::WAKE_ARC && q.id != 2)].concat()
+    }
+
+    pub(super) fn first_quest(&self) -> usize {
+        self.main_quests().first().copied().unwrap_or(0)
+    }
+
+    /// Hand out the rewards of the active quest, say so, and go on to the next one.
+    pub(super) fn quest_is_done(&mut self) {
+        let Some(q) = self.extra.and_then(|x| x.quests().get(self.active_quest)) else { return };
+        self.give_rewards(&q.rewards);
+        self.quests_completed += 1;
+        if q.arc != wake::WAKE_ARC {
+            let pv = self.player_voxel();
+            self.fx(6, pv, 0); // a village that wakes has its own music
+        }
+        let quests = self.main_quests();
+        let now = quests.iter().position(|&i| i == self.active_quest);
+        match now.and_then(|n| quests.get(n + 1)) {
+            Some(&next) => self.start_quest(next),
+            None => self.all_quests_done = true,
+        }
+    }
+
+    fn give_rewards(&mut self, rewards: &[(String, u32)]) {
+        let mut got = Vec::new();
+        for (name, count) in rewards {
+            let item = self.item_id_by_name(name);
+            if item == 0 {
+                continue;
+            }
+            // What does not fit in the backpack waits until it does.
+            self.owed.push(ItemStack { item, count: *count as u16, durability: 0xFFFF });
+            got.push(Self::so_many(*count, name));
+        }
+        self.pay_what_is_owed();
+        if !got.is_empty() {
+            self.toast_next(&format!("You got {}!", got.join(" and ")));
+        }
+    }
+
+    /// 8 torches, 1 honey cake, 16 oak planks.
+    fn so_many(count: u32, item: &str) -> String {
+        let name = item.replace('_', " ");
+        let as_it_is = ["s", "dust", "coal", "stone", "glass", "stew", "fiber", "iron"];
+        let end = if count == 1 || as_it_is.iter().any(|e| name.ends_with(e)) {
+            ""
+        } else if name.ends_with("ch") {
+            "es"
+        } else {
+            "s"
+        };
+        format!("{count} {name}{end}")
+    }
+
     fn quest_done(q: &QuestDefX, prog: &[u32]) -> bool {
         if prog.len() != q.objectives.len() {
             return false;
@@ -169,8 +232,7 @@ impl<'c> World<'c> {
             if self.ach_progress[i] >= a.count {
                 self.ach_done[i] = true;
                 self.ach_done_count += 1;
-                self.ach_toast = format!("Achievement: {}", a.title);
-                self.ach_toast_timer = 4.0;
+                self.toast_next(&format!("Achievement: {}", a.title));
                 let pv = self.player_voxel();
                 self.fx(6, pv, 0);
             }
@@ -198,34 +260,7 @@ impl<'c> World<'c> {
                 }
             }
             if changed && Self::quest_done(q, &self.obj_progress) {
-                let rewards: Vec<(String, u32)> = q.rewards.clone();
-                let next = extra
-                    .quests()
-                    .iter()
-                    .enumerate()
-                    .skip(self.active_quest + 1)
-                    .find(|(_, candidate)| candidate.arc != "side")
-                    .map(|(i, _)| i);
-                for (item, cnt) in rewards {
-                    let id = self.item_id_by_name(&item);
-                    if id != 0 {
-                        if let Some(inv) = self.inv.as_mut() {
-                            inv.add(ItemStack {
-                                item: id,
-                                count: cnt as u16,
-                                durability: 0xFFFF,
-                            });
-                        }
-                    }
-                }
-                self.quests_completed += 1;
-                let pv = self.player_voxel();
-                self.fx(6, pv, 0);
-                if let Some(next) = next {
-                    self.start_quest(next);
-                } else {
-                    self.all_quests_done = true;
-                }
+                self.quest_is_done();
             }
         }
 
@@ -245,9 +280,19 @@ impl<'c> World<'c> {
                     }
                 }
                 if Self::quest_done(q, &self.side_obj_progress) {
-                    self.toast("Side quest ready — return to the villager.");
+                    self.toast("You did it! Go back and tell them.");
                 }
             }
+        }
+    }
+
+    pub fn side_quest_state(&self, quest_id: u32) -> u8 {
+        let active = self.active_side_quest.and_then(|i| self.extra?.quests().get(i)).filter(|q| q.id == quest_id);
+        match active {
+            _ if self.side_quests_done.contains(&quest_id) => 3,
+            Some(q) if Self::quest_done(q, &self.side_obj_progress) => 2,
+            Some(_) => 1,
+            None => 0,
         }
     }
 
@@ -276,40 +321,27 @@ impl<'c> World<'c> {
             None => return false,
         };
         if self.side_quests_done.contains(&quest_id) {
-            self.toast("You already completed that side quest.");
+            self.toast("You helped with that already. Thank you!");
             return true;
         }
         if self.active_side_quest == Some(quest_i) {
             let q = &extra.quests()[quest_i];
             if !Self::quest_done(q, &self.side_obj_progress) {
-                self.toast("That side quest is still in progress.");
+                self.toast("You are not done yet. Keep going!");
                 return true;
-            }
-            let rewards = q.rewards.clone();
-            let title = q.title.clone();
-            for (item, count) in rewards {
-                let id = self.item_id_by_name(&item);
-                if id != 0 {
-                    if let Some(inv) = self.inv.as_mut() {
-                        inv.add(ItemStack {
-                            item: id,
-                            count: count as u16,
-                            durability: 0xFFFF,
-                        });
-                    }
-                }
             }
             self.side_quests_done.insert(quest_id);
             self.active_side_quest = None;
             self.side_obj_progress.clear();
             self.quests_completed += 1;
-            self.toast(&format!("Side quest complete: {title}"));
+            self.toast(&format!("Done: {}", q.title));
+            self.give_rewards(&q.rewards);
             let pv = self.player_voxel();
             self.fx(6, pv, 0);
             return true;
         }
         if self.active_side_quest.is_some() {
-            self.toast("Finish your current side quest first.");
+            self.toast("First finish what you are doing for someone else.");
             return true;
         }
         self.active_side_quest = Some(quest_i);
@@ -317,10 +349,7 @@ impl<'c> World<'c> {
         self.side_quest_giver_npc = giver.0;
         self.side_quest_home_x = giver.1;
         self.side_quest_home_z = giver.2;
-        self.toast(&format!(
-            "Side quest accepted: {}",
-            extra.quests()[quest_i].title
-        ));
+        self.toast(&extra.quests()[quest_i].objectives[0].text);
         true
     }
 
@@ -330,11 +359,11 @@ impl<'c> World<'c> {
             None => return 0,
         };
         let qs = x.quests();
-        let n = qs.len() as u32;
-        let cap = out.len();
-        for i in 0..(n as usize).min(cap) {
+        let main = self.main_quests();
+        let active = main.iter().position(|&i| i == self.active_quest);
+        let order: Vec<usize> = main.iter().copied().chain((0..qs.len()).filter(|&i| qs[i].arc == "side")).collect();
+        for (n, (&i, e)) in order.iter().zip(out.iter_mut()).enumerate() {
             let q = &qs[i];
-            let e = &mut out[i];
             *e = bf_quest_entry {
                 title: [0; 64],
                 objective: [0; 96],
@@ -350,7 +379,7 @@ impl<'c> World<'c> {
                 )
             } else {
                 (
-                    self.all_quests_done || i < self.active_quest,
+                    self.all_quests_done || active.is_some_and(|a| n < a),
                     !self.all_quests_done && i == self.active_quest,
                     &self.obj_progress,
                 )
@@ -395,7 +424,7 @@ impl<'c> World<'c> {
                 }
             }
         }
-        n
+        order.len() as u32
     }
 
     pub fn fill_quest_target(&self, out: &mut bf_quest_target) -> bool {
@@ -410,7 +439,8 @@ impl<'c> World<'c> {
             distance: 0.0,
             label: [0; 48],
         };
-        self.fill_creature_quest_target(out)
+        self.fill_wake_target(out)
+            || self.fill_creature_quest_target(out)
             || self.fill_side_quest_giver_target(out)
             || self.fill_growth_artisan_target(out)
     }

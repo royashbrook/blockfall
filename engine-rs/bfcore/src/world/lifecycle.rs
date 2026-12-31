@@ -73,9 +73,11 @@ impl<'c> World<'c> {
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
             first_village: None,
+            next_village: None,
             patches: Vec::new(),
             waves: Vec::new(),
             colour_here: 1.0,
+            sparks_at: None,
             edited: HashSet::new(),
             gen_queue: Vec::new(),
             last_center: ChunkCoord { x: 0, y: 0, z: 0 },
@@ -156,6 +158,7 @@ impl<'c> World<'c> {
             ach_done_count: 0,
             ach_toast: String::new(),
             ach_toast_timer: 0.0,
+            toasts_next: Default::default(),
             news_cb: None,
             finds_told: HashSet::new(),
             owed: Vec::new(),
@@ -531,7 +534,8 @@ impl<'c> World<'c> {
         // #233: anchor the movement sweep at spawn so even the first hop away
         // reveals its whole path.
         self.last_reveal_pos = Some((Self::wrap_block(sx), Self::wrap_block(sz)));
-        self.start_quest(0);
+        self.start_quest(self.first_quest());
+        self.follow_villages();
         self.ensure_clear_spawn();
     }
 

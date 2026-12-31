@@ -929,6 +929,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
             if ProcessInfo.processInfo.environment["BF_NOSHADOW"] == "1" { wu.shadowScale = 0.0 } // perf ceiling
             if ProcessInfo.processInfo.environment["BF_SHADOW_DEBUG"] == "1" { wu.shadowScale = 2.0 } // #72 debug view
             wu.celShade = celShot   // #130 toon-band the terrain in --shot when BF_CEL=1
+            wu.circles = ColourCircles(e)   // #364
             if let sv = shadowVol { wu.voxOrigin = sv.voxOrigin; wu.voxDims = sv.voxDims }
             enc.setFragmentBytes(&wu, length: MemoryLayout<WaterUniforms>.stride, index: 2)
             enc.setFragmentBytes(&windU, length: MemoryLayout<WindUniforms>.stride, index: 3)
@@ -1313,6 +1314,129 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
             let s = renderOneFrame(yaw: 0, forward: flying ? 1 : 0)
             return (s.frameMs, s.engineMs, s.acquireMs)
         }
+    }
+
+    // #364 the opening as a player sees it, HUD and all: the start, a torch, the wave and the
+    // village awake. BF_SHOT_WAKE=1 --shot <folder>. Also prints the longest frame of the wave.
+    if let folder = shotPath, ProcessInfo.processInfo.environment["BF_SHOT_WAKE"] == "1" {
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let hud = HUDView(frame: NSRect(x: 0, y: 0, width: W, height: H))
+        func frame() -> bf_render_frame {
+            var f = bf_render_frame()
+            _ = bf_frame_acquire_render(e, &f)
+            bf_frame_end(e)
+            return f
+        }
+        func picture(_ name: String) {
+            let f = frame()
+            let view = Renderer.mat(f.camera.view)
+            let proj = Renderer.perspective(fovy: 1.20, aspect: Float(W) / Float(H), near: 0.05, far: 512)
+            hud.update(from: f.hud)
+            hud.setTimeOfDay(Renderer.clockPhase(f.camera.time_of_day))
+            var village = bf_village_view()
+            hud.setVillage(bf_village_query(e, &village) == BF_OK && village.present != 0 ? village : nil)
+            var target = bf_quest_target()
+            var markers: [HUDView.PeerMarker] = []
+            if bf_quest_target_get(e, &target) == 1 {
+                let label = withUnsafeBytes(of: target.label) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+                markers = [Renderer.marker(at: SIMD3(target.position.x, target.position.y + 1, target.position.z),
+                                           color: NSColor(red: 1, green: 0.8, blue: 0.2, alpha: 1), label: label,
+                                           viewProj: proj * view,
+                                           camPos: SIMD3(f.camera.position.x, f.camera.position.y, f.camera.position.z),
+                                           camRight: SIMD3(view.columns.0.x, view.columns.1.x, view.columns.2.x),
+                                           camUp: SIMD3(view.columns.0.y, view.columns.1.y, view.columns.2.y),
+                                           size: hud.bounds.size)]
+            }
+            hud.setPeers(markers)
+            writeTexturePNG(output, to: folder + "/" + name + "-plain.png")
+            guard let scene = NSImage(contentsOfFile: folder + "/" + name + "-plain.png"),
+                  let rep = hud.bitmapImageRepForCachingDisplay(in: hud.bounds) else { return }
+            hud.cacheDisplay(in: hud.bounds, to: rep)
+            let both = NSImage(size: hud.bounds.size, flipped: false) { all in
+                scene.draw(in: all)
+                rep.draw(in: all, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+                return true
+            }
+            if let tiff = both.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: folder + "/" + name + ".png"))
+            }
+        }
+        func play(_ seconds: Double) -> [PerfFrameStats] {
+            let end = CACurrentMediaTime() + seconds
+            var all: [PerfFrameStats] = []
+            while CACurrentMediaTime() < end { all.append(renderOneFrame(yaw: 0, forward: 0)) }
+            return all
+        }
+        func torches() -> UInt16 { frame().hud.hotbar.0.count }
+        /// Put one down at the marker, looking at it from a side where nothing is in the way.
+        func putTorch(_ before: () -> Void = {}) {
+            var t = bf_quest_target()
+            guard bf_quest_target_get(e, &t) == 1 else { return }
+            let me = frame().camera.position, had = torches()
+            let toward = atan2(t.position.x - me.x, t.position.z - me.z)
+            for turn in 0..<8 where torches() == had {
+                let yaw = toward + Float(turn) * 0.785
+                let stand = { bf_debug_set_camera(e, t.position.x - sin(yaw) * 4.5, t.position.y + 1.7, t.position.z - cos(yaw) * 4.5, yaw, -0.36) }
+                stand(); _ = play(0.15); stand(); _ = play(0.05)
+                before()
+                var a = bf_action(); a.kind = BF_ACT_PLACE
+                _ = bf_input_action(e, &a)
+            }
+        }
+        _ = play(12)
+        picture("1-start")
+        var stream: (active: Int32, target: Int32, backlog: UInt32) = (0, 1, 1)
+        for _ in 0..<60 where stream.active < stream.target || stream.backlog > 0 {
+            _ = play(1)
+            _ = bf_debug_stream_status(e, &stream.active, &stream.target, &stream.backlog)
+        }
+        let calm = play(4)
+        for n in 1...8 {
+            putTorch { if n == 8 { picture("4-before-the-last") } }
+            if n == 1 {
+                _ = play(0.7); picture("2-torch-spreading")
+                _ = play(2.0); picture("3-torch")
+            }
+            if n < 8 { _ = play(0.4) }
+        }
+        // Look up and at the houses while it goes through.
+        let me = frame().camera.position
+        var village = bf_village_view()
+        _ = bf_village_query(e, &village)
+        let middle = SIMD2(Float(village.anchor.x) - me.x, Float(village.anchor.z) - me.z)
+        bf_debug_set_camera(e, me.x, me.y + 1, me.z, atan2(middle.x, middle.y), -0.08)
+        var wave: [PerfFrameStats] = []
+        for (i, wait) in [0.8, 0.9, 0.9, 1.0, 1.2].enumerated() {
+            wave += play(wait); picture("5-wave-\(i + 1)")
+        }
+        wave += play(3)
+        // Where the player would look by now: at the villagers.
+        var some = frame()
+        let now = SIMD2(some.camera.position.x, some.camera.position.z)
+        let people = UnsafeBufferPointer(start: some.entities, count: Int(some.entity_count)).filter { $0.kind == 20 }
+            .map { SIMD2($0.position.x, $0.position.z) - now }.sorted { simd_length($0) < simd_length($1) }
+        print("villagers in the world: \(people.map { Int(simd_length($0)) }) blocks away")
+        if let first = people.first {
+            some = frame()
+            let p = some.camera.position
+            bf_debug_set_camera(e, p.x, p.y, p.z, atan2(first.x, first.y), -0.1)
+            _ = play(0.3)
+        }
+        picture("6-awake")
+        _ = play(5)
+        picture("7-next")
+        for (name, all) in [("standing still", calm), ("the wave", wave)] {
+            func worst(_ of: (PerfFrameStats) -> Double) -> String { String(format: "%.1f", all.map(of).max() ?? 0) }
+            func middle(_ of: (PerfFrameStats) -> Double) -> String { String(format: "%.1f", all.map(of).sorted()[all.count / 2]) }
+            let slow = all.enumerated().sorted { $0.element.frameMs > $1.element.frameMs }.prefix(4).map {
+                String(format: "#%d %.1f = update %.1f + frame %.1f + encode %.1f + gpu", $0.offset, $0.element.frameMs, $0.element.updateMs,
+                       $0.element.acquireMs, $0.element.encodeMs)
+            }
+            print("\(name), the slowest: \(slow.joined(separator: "; "))")
+            print("\(name): \(all.count) frames, longest \(worst(\.frameMs)) ms, engine \(worst(\.engineMs)) ms, gpu \(worst(\.gpuMs)) ms; "
+                  + "middle \(middle(\.frameMs)), \(middle(\.engineMs)), \(middle(\.gpuMs)) ms")
+        }
+        return true
     }
 
     // Warm up: stream the world in for ~3 s before measuring.

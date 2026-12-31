@@ -586,6 +586,11 @@ fn quest_engine() {
         w3.set_mode(bf_game_mode::BF_MODE_CREATIVE);
         w3.init_world(11);
         w3.debug_notify("befriend_creature", "platypus");
+        // It is the second one at once, so it comes after the first.
+        assert_eq!(w3.debug_ach_toast(), "Achievement: Best Friends Furever");
+        for _ in 0..100 {
+            w3.update(&unsafe { std::mem::zeroed() }, 0.05);
+        }
         assert_eq!(
             w3.debug_ach_toast(),
             "Achievement: Perry the Platypus",
@@ -713,7 +718,7 @@ fn quest_loop_end_to_end() {
             let t = &o.target;
             let ok = if o.trigger == "befriend_creature" || o.trigger == "calm_boss" {
                 creature_exists(t)
-            } else if o.trigger == "restore_region" || o.trigger == "reach_location" {
+            } else if ["restore_region", "reach_location", "find_village", "wake_village"].contains(&o.trigger.as_str()) {
                 true
             } else {
                 c.item_by_name(t).is_some() || c.block_by_name(t).is_some()
@@ -758,7 +763,7 @@ fn quest_loop_end_to_end() {
         assert!(w.debug_all_quests_done(), "campaign is winnable");
         assert_eq!(
             w.debug_quests_completed(),
-            x.quests().iter().filter(|q| q.arc != "side").count() as i32,
+            x.quests().iter().filter(|q| q.arc != "side" && q.arc != "wake").count() as i32,
             "completed-quest count matches the main campaign"
         );
     }

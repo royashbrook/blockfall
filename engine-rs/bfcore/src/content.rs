@@ -1003,7 +1003,7 @@ mod tests {
         let mut x = ContentExtra::new();
         assert!(x.load(CONTENT));
         assert_eq!(x.creatures().len(), 38);   // #313: +1 Crooked Herald
-        assert_eq!(x.quests().len(), 15);
+        assert_eq!(x.quests().len(), 17);   // #364: +2 to wake villages
         assert_eq!(x.quests()[0].id, 1);
         assert_eq!(x.quests()[0].title, "First Light");
     }

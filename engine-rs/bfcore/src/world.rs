@@ -643,9 +643,11 @@ pub struct World<'c> {
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,
+    next_village: Option<Option<(i32, i32)>>, // the grey one to go to after it, once looked for
     patches: Vec<wake::Circle>,               // colour around the torches of grey villages
     waves: Vec<wake::Circle>,                 // colour going through villages that just woke
     colour_here: f32,                         // for the light and the air: follows the player slowly
+    sparks_at: Option<IVec3>,                 // the place for the next torch
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,
@@ -765,6 +767,7 @@ pub struct World<'c> {
     ach_done_count: i32,
     ach_toast: String,
     ach_toast_timer: f32,
+    toasts_next: std::collections::VecDeque<String>, // shown after the one on screen
 
     // Co-op + fx.
     news_cb: Option<together::NewsCb>,

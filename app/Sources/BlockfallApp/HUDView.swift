@@ -130,6 +130,13 @@ final class HUDView: NSView {
         if changed { needsDisplay = true }
     }
 
+    /// #364 what to press next, while there is a village to wake.
+    var torchStep: TorchStep? {
+        guard villageView?.present == 2 else { return nil }
+        let items = withUnsafeBytes(of: hud.hotbar) { $0.bindMemory(to: bf_hud_slot.self).map(\.item) }
+        return TorchStep(hotbar: items, selected: Int(hud.selected_slot))
+    }
+
     // --- #29: FPS counter ---
     // Derived purely from the time between draw(_:) calls (the renderer already
     // drives one redraw per frame), so no timer is added. We keep an exponential
@@ -842,7 +849,7 @@ final class HUDView: NSView {
         // Sits under the quest panel when a quest is active so they don't
         // overlap; otherwise tucks into the top-left corner. Compact: a coord
         // line + a cardinal direction badge.
-        do {
+        if torchStep == nil {   // #364: at first only what matters for the village
             let xi = Int(playerX.rounded())
             let yi = Int(playerY.rounded())
             let zi = Int(playerZ.rounded())
@@ -875,7 +882,7 @@ final class HUDView: NSView {
         // labels. Lines: game mode (coloured), FPS, weather, the Grey indicator,
         // and the biome. The box is sized to the widest line and anchored to the
         // top-right with a margin so it never overlaps the top-left quest panel.
-        drawStatusBox(in: b)
+        if torchStep == nil { drawStatusBox(in: b) }
 
         // Always-visible hints (bottom-right) so kids discover the helpers:
         // the Guide companion (G) and the new quest log (#42, L). Stacked.
@@ -884,9 +891,19 @@ final class HUDView: NSView {
             .foregroundColor: NSColor.white.withAlphaComponent(0.8),
             .strokeColor: NSColor.black.withAlphaComponent(0.8), .strokeWidth: -3.0,
         ] }
-        let ghAttrs = hintAttrsFor(fs(12))
-        let guideHint = "❓ Stuck? Press G for the Guide"
-        let questHint = "📜 Press L for the Quest Log"
+        var ghAttrs = hintAttrsFor(fs(12))
+        var guideHint = "❓ Stuck? Press G for the Guide"
+        var questHint = "📜 Press L for the Quest Log"
+        // While a village is to be woken these say which buttons that takes, bigger (#364).
+        if let step = torchStep {
+            ghAttrs = hintAttrsFor(fs(16))
+            guideHint = "Walk: W A S D     Look: move the mouse"
+            switch step {
+            case .place: questHint = "Put down a torch: right mouse button"
+            case .hold(let slot): questHint = "Hold your torches: press \(slot + 1)"
+            case .make: questHint = "Make more torches: press E"
+            }
+        }
         // #194: bottom-LEFT so they never sit under the corner minimap (#187).
         let qhSz = (questHint as NSString).size(withAttributes: ghAttrs)
         (questHint as NSString).draw(at: NSPoint(x: 14, y: 14), withAttributes: ghAttrs)
@@ -924,7 +941,7 @@ final class HUDView: NSView {
     // #95: a compact bottom-center panel showing the nearest village's tier, what the
     // next villager wants, and a progress bar. Hidden when no village is in range.
     private func drawVillagePanel(in b: NSRect) {
-        guard let v = villageView, v.present != 0 else { return }
+        guard let v = villageView, v.present == 1 else { return }   // 2: first it has to wake (#364)
         // Read the requested item name (a C char[16]).
         let want = withUnsafeBytes(of: v.want) { raw -> String in
             String(cString: raw.bindMemory(to: CChar.self).baseAddress!)

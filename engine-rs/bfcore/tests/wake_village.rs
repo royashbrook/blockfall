@@ -251,3 +251,47 @@ fn colour_is_there_again_after_loading() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn there_is_always_one_next_thing_to_do() {
+    let (mut kid, village) = begin("next", 24);
+    let marker = kid.marker().expect("a marker from the start");
+    let near = |t: &bf_quest_target, at: (i32, i32)| (t.position.x - at.0 as f32).hypot(t.position.z - at.1 as f32);
+    assert!(near(&marker, village) < 40.0 && marker.distance < 40.0, "a place for the first torch, {} away", marker.distance);
+    assert!(kid.quest().1.contains("torch"), "{:?}", kid.quest());
+    // It moves on once a torch is there, and never points at one that stands already.
+    for n in 1..=8 {
+        let m = kid.marker().unwrap();
+        let (x, z) = (m.position.x.floor() as i32, m.position.z.floor() as i32);
+        torch(&mut kid, x, z);
+        for _ in 0..30 {
+            kid.step(&idle());
+        }
+        assert_eq!(kid.game.w().debug_village_lights(village.0, village.1), n);
+    }
+    // Awake. Now the next grey village, far out of the loaded land.
+    let w = kid.game.w();
+    for _ in 0..300 {
+        kid.step(&idle());
+    }
+    let next = kid.marker().expect("a marker to the next village");
+    let (tx, tz) = (next.position.x as i32, next.position.z as i32);
+    let (typ, nx, nz) = worldgen_settlement_near(tx & 32767, tz & 32767, 4, 24).expect("it points at a village");
+    assert!(!worldgen_is_city(typ) && (nx, nz) != village && next.distance > 300.0 && next.distance < 1100.0, "{} away", next.distance);
+    assert!(kid.torches() == 8, "with eight new torches in hand, not {}", kid.torches());
+    assert!(kid.quest().1.contains("village"), "{:?}", kid.quest());
+    // There, it is the same again.
+    let y = worldgen_surface_height(nx, nz, 24);
+    w.debug_set_camera(nx as f32 + 14.5, y as f32 + 12.0, nz as f32 + 0.5, 0.0, 0.0);
+    for _ in 0..120 {
+        kid.step(&idle());
+    }
+    assert!(kid.marker().is_some_and(|m| near(&m, (nx, nz)) < 40.0) && kid.quest().1.contains("torch"));
+    wake(&mut kid, (nx, nz));
+    for _ in 0..200 {
+        kid.step(&idle());
+    }
+    assert_eq!(w.debug_region_sat(nx >> 4, nz >> 4), 1.0);
+    assert_eq!(kid.quest().0, 1, "after that the quests go on");
+    kid.close();
+}
+

@@ -21,6 +21,9 @@ const WAVE_EDGE: f32 = 6.0;
 /// Whoever is farther from a village than this does not see its wave.
 const WAVE_SEEN: i32 = 256;
 const CHEER_SECONDS: f32 = 16.0;
+/// The arc of the quests that only a world that begins grey has.
+pub(super) const WAKE_ARC: &str = "wake";
+
 /// Colour spreading in a circle, from a torch or, for a whole village, from the last one.
 pub(super) struct Circle {
     village: (i32, i32),
@@ -296,6 +299,178 @@ impl<'c> World<'c> {
     fn within(middle: (i32, i32), p: V3, blocks: i32) -> bool {
         let far = |a: i32, v: f32| Self::wrap_signed_f(v - a as f32 - 0.5).abs() > blocks as f32;
         !far(middle.0, p.x) && !far(middle.1, p.z)
+    }
+
+    // ---- what to do next -----------------------------------------------------
+
+    pub(crate) fn waking_is_the_quest(&self) -> bool {
+        self.village_to_wake().is_some()
+    }
+
+    /// The village the player is to wake now, while that is what the quest asks.
+    pub(super) fn village_to_wake(&self) -> Option<(i32, i32)> {
+        let quest = self.extra?.quests().get(self.active_quest).filter(|q| q.arc == WAKE_ARC && !self.all_quests_done)?;
+        if quest.objectives.len() == 1 {
+            return self.first_village;
+        }
+        self.next_village.flatten()
+    }
+
+    /// The quests of the first village and the next one follow the villages, so they are right
+    /// for everyone in the world, whoever placed the torches.
+    pub(super) fn follow_villages(&mut self) {
+        let Some(first) = self.first_village else { return };
+        // Not in the middle of a wave: looking far takes longer than a frame.
+        if self.next_village.flatten().is_none_or(|at| self.is_awake(at)) && self.next_village != Some(None) && self.waves.is_empty() {
+            let skip = |at| at == first || self.is_awake(at);
+            let look = |far| worldgen::worldgen_village_near(first.0, first.1, far, self.seed, skip);
+            self.next_village = Some([1000, 2000, 4000].into_iter().find_map(look));
+        }
+        let Some(quest) = self.extra.and_then(|x| x.quests().get(self.active_quest)) else { return };
+        if quest.arc != WAKE_ARC || self.all_quests_done || self.obj_progress.len() != quest.objectives.len() {
+            return;
+        }
+        let finding = quest.objectives.len() > 1;
+        // Any other village will do. It may be the one that was just taken off the list.
+        let other = self.villages.keys().any(|&at| at != first && self.is_awake(at));
+        let done = if finding { other || self.next_village == Some(None) } else { self.is_awake(first) };
+        if done {
+            self.obj_progress = quest.objectives.iter().map(|o| o.count).collect();
+            self.quest_is_done();
+            return;
+        }
+        let Some(at) = self.village_to_wake() else { return };
+        let lights = self.villages.get(&at).map_or(0, |v| u32::from(v.lights));
+        *self.obj_progress.last_mut().unwrap() = lights;
+        if finding && (lights > 0 || Self::within(at, self.pos, SAFE_R)) {
+            self.obj_progress[0] = 1;
+        }
+    }
+
+    /// Eight good places for the torches, all around the village, where a player can walk.
+    fn torch_places(&self, village: (i32, i32)) -> Vec<IVec3> {
+        let start = self.spawn;
+        let toward = Self::wrap_signed_f(start.z - village.1 as f32).atan2(Self::wrap_signed_f(start.x - village.0 as f32));
+        let toward = if Some(village) == self.first_village { toward } else { 0.0 };
+        let mut places: Vec<IVec3> = Vec::new();
+        for i in 0..8 {
+            let angle = toward + i as f32 * std::f32::consts::TAU / 8.0;
+            let rings: [i32; 6] = if i % 2 == 0 { [22, 24, 19, 26, 16, 13] } else { [13, 15, 11, 17, 19, 22] };
+            let found = rings.iter().find_map(|&r| {
+                let x = Self::wrap_block(village.0 + (angle.cos() * r as f32).round() as i32);
+                let z = Self::wrap_block(village.1 + (angle.sin() * r as f32).round() as i32);
+                let y = worldgen::worldgen_surface_height(x, z, self.seed) + 1;
+                // Open to the sky, so not in a house, and with room to stand all around.
+                let open = |dx: i32, dz: i32| {
+                    let free = |b| b == AIR || Self::is_plant(b);
+                    (y..y + 6).all(|y| free(self.block_at(IVec3 { x: x + dx, y, z: z + dz })))
+                };
+                let ground = Self::solid_block(self.block_at(IVec3 { x, y: y - 1, z }));
+                (ground && open(0, 0) && open(1, 0) && open(-1, 0) && open(0, 1) && open(0, -1)).then_some(IVec3 { x, y, z })
+            });
+            places.extend(found);
+        }
+        places
+    }
+
+    /// Where the gold sparks are: the nearest good place that has no torch near it yet. It
+    /// stays there until a torch stands there, however the player walks.
+    pub(super) fn aim_sparks(&mut self) {
+        let Some(village) = self.village_to_wake().filter(|&at| Self::within(at, self.pos, SAFE_R + 24)) else {
+            self.sparks_at = None;
+            return;
+        };
+        let lit = |w: &World, p: IVec3| {
+            let torches = w.villages.get(&village).map(|v| v.torches.as_slice()).unwrap_or_default();
+            torches.iter().any(|&(x, z)| Self::wrap_signed_block(x - p.x).pow(2) + Self::wrap_signed_block(z - p.z).pow(2) < 49)
+        };
+        if self.sparks_at.is_some_and(|p| !lit(self, p) && Self::within(village, V3::new(p.x as f32, 0.0, p.z as f32), SAFE_R)) {
+            return;
+        }
+        let ground = worldgen::worldgen_surface_height(village.0, village.1, self.seed);
+        if !self.store.is_resident(Self::to_chunk(IVec3 { x: village.0, y: ground, z: village.1 })) {
+            return;
+        }
+        let places = self.torch_places(village);
+        let away = |p: &IVec3| {
+            Self::wrap_signed_f(p.x as f32 + 0.5 - self.pos.x).hypot(Self::wrap_signed_f(p.z as f32 + 0.5 - self.pos.z))
+        };
+        let next = |free: bool| places.iter().filter(|&&p| !free || !lit(self, p)).min_by(|a, b| away(a).total_cmp(&away(b))).copied();
+        self.sparks_at = next(true).or_else(|| next(false));
+    }
+
+    /// The gold marker: at the sparks, or from far away at the village, loaded or not.
+    pub(super) fn fill_wake_target(&self, out: &mut bf_quest_target) -> bool {
+        let Some(village) = self.village_to_wake() else { return false };
+        let (at, label) = match self.sparks_at {
+            Some(p) => (V3::new(p.x as f32 + 0.5, p.y as f32, p.z as f32 + 0.5), "Torch"),
+            None => {
+                let y = worldgen::worldgen_surface_height(village.0, village.1, self.seed) + 4;
+                (V3::new(village.0 as f32 + 0.5, y as f32, village.1 as f32 + 0.5), "Village")
+            }
+        };
+        let d = V3::new(Self::wrap_signed_f(at.x - self.pos.x), at.y - self.pos.y, Self::wrap_signed_f(at.z - self.pos.z));
+        out.active = 1;
+        out.position = bf_vec3 { x: self.pos.x + d.x, y: at.y, z: self.pos.z + d.z };
+        out.distance = dot(d, d).sqrt();
+        Self::cstr_copy(&mut out.label, label);
+        true
+    }
+
+    // ---- sparks: what shows in the world itself ---------------------------------
+
+    /// Glowing bits, drawn like the pieces of a broken block: rising from the place for the
+    /// next torch, floating ahead on the way to a far village, and dancing along the wave.
+    pub(super) fn push_sparks(&mut self) {
+        let cam = self.pos;
+        let t = self.world_clock as f32;
+        let gold = V3::new(1.0, 0.78, 0.22);
+        let mut bits: Vec<(V3, V3, f32)> = Vec::new();
+        if let Some(p) = self.sparks_at {
+            for i in 0..14 {
+                let up = (t * 0.45 + i as f32 / 14.0).fract();
+                let turn = i as f32 * 2.4 + t * 1.6;
+                let wide = 0.45 * (1.0 - up * 0.6);
+                let at = V3::new(p.x as f32 + 0.5 + turn.cos() * wide, p.y as f32 + up * 5.0, p.z as f32 + 0.5 + turn.sin() * wide);
+                bits.push((at, gold, 0.17 * (1.0 - up * 0.7)));
+            }
+        } else if let Some(v) = self.village_to_wake() {
+            let (dx, dz) = (Self::wrap_signed_f(v.0 as f32 - cam.x), Self::wrap_signed_f(v.1 as f32 - cam.z));
+            let far = dx.hypot(dz).max(0.01);
+            for i in 0..5 {
+                let ahead = 4.0 + i as f32 * 1.6 + (t * 1.2).fract() * 1.6;
+                let at = V3::new(cam.x + dx / far * ahead, cam.y - 0.5 + (t * 2.0 + i as f32).sin() * 0.15, cam.z + dz / far * ahead);
+                bits.push((at, gold, 0.11));
+            }
+        }
+        for c in self.patches.iter().filter(|c| c.r < PATCH_R).chain(&self.waves).filter(|c| c.r < 90.0) {
+            // As dense near the player on a wide ring as on a small one.
+            let to_player = Self::wrap_signed_f(cam.z - c.z as f32).atan2(Self::wrap_signed_f(cam.x - c.x as f32));
+            let span = std::f32::consts::PI.min(30.0 / c.r.max(1.0));
+            for i in 0..26 {
+                let a = to_player + (i as f32 / 25.0 * 2.0 - 1.0) * span;
+                let (x, z) = (c.x as f32 + 0.5 + a.cos() * c.r, c.z as f32 + 0.5 + a.sin() * c.r);
+                let ground = self.floor_below(Self::ifloor(x), Self::ifloor(cam.y) + 8, Self::ifloor(z));
+                if ground == NO_FLOOR {
+                    continue;
+                }
+                let hop = ((i * 7 % 13) as f32 / 13.0 + t * 1.3).fract();
+                bits.push((V3::new(x, ground as f32 + 0.2 + hop * 2.6, z), Self::hue_rgb(i as f32 / 26.0), 0.20 * (1.0 - hop * 0.6)));
+            }
+        }
+        for (i, (p, colour, scale)) in bits.into_iter().enumerate() {
+            self.entities.push(bf_entity_draw {
+                position: bf_vec3 { x: cam.x + Self::wrap_signed_f(p.x - cam.x), y: p.y, z: cam.z + Self::wrap_signed_f(p.z - cam.z) },
+                yaw: t * 2.0 + i as f32,
+                color: bf_vec3 { x: colour.x, y: colour.y, z: colour.z },
+                scale,
+                kind: 22,
+                sat: -1.0, // it glows
+                _pad: 0,
+            });
+            self.entity_role_actions.push(bf_entity_role_action::default());
+            self.entity_appearances.push(bf_player_appearance::default());
+        }
     }
 
     // ---- where the torches are, in saves and on the network ------------------------
