@@ -78,6 +78,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var classicPasses, lookPasses: ScenePipelines?
     private var scene: ScenePipelines { (painted == nil ? classicPasses : lookPasses)! }
     private var preparing = false
+    /// How often a frame had to wait for shaders. While somebody plays, never.
+    private(set) var waits = 0
     /// Which shaders are loaded: Classic's, and those of the other looks.
     var loaded: (classic: Bool, looks: Bool) { (classicPasses != nil, lookPasses != nil) }
     /// How the world is painted (#362). The picture follows at once, but never flashes.
@@ -622,7 +624,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if painted { lookPasses = made.0; entityRenderer.lookPipeline = made.1 }
             else { classicPasses = made.0; entityRenderer.classicPipeline = made.1 }
         }
-        if waiting { keep(make()); return true }
+        if waiting { waits += 1; keep(make()); return true }
         preparing = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let made = make()

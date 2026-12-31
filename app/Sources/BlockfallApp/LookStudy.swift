@@ -581,6 +581,22 @@ func runLookWireTest() -> Bool {
         for (n, other) in sky { check(far(k, other) > 0.02, String(format: "%@ and %@ have a different sky, %.3f apart", choice.name, n, far(k, other))) }
         land.append((choice.name, l)); sky.append((choice.name, k))
     }
+    // The Grey by night has no stripes (they belong in the shade of a day): how much the ground changes from one point to the next.
+    stage.view.awake = false; stage.view.pitch = -0.6
+    func stripes(_ time: Float) -> Float {
+        stage.view.time = time; stage.frame()
+        guard let p = stage.bytes() else { return 1 }
+        let row = Int(Stage.size.width) * 4, rows = p.count / row
+        var sum: Float = 0, n: Float = 0
+        for y in stride(from: rows * 6 / 10, to: rows * 9 / 10, by: 12) { for i in stride(from: y * row + row / 4, to: y * row + row * 3 / 4, by: 48) { sum += abs(Float(p[i + 1]) - Float(p[i + 1 + 32])); n += 1 } }
+        return sum / max(n, 1)
+    }
+    stage.actors = { f in
+        f.prop_instance_count = 0; f.entity_count = 0; f.camera.local_sat = 0
+        let draws = UnsafeMutablePointer(mutating: f.draws)
+        for i in 0..<Int(f.draw_count) { draws?[i].dim_saturation = 0; draws?[i].dim_sat_px = 0; draws?[i].dim_sat_pz = 0; draws?[i].dim_sat_pxz = 0 }
+    }
+    for look in Look.all { stage.renderer.look = look; let s = stripes(0.75); check(s < 1.2, String(format: "%@: no stripes in the Grey at night, %.2f from one point to the next", look.name, s)) }
     // While playing nothing waits: the choice shows as soon as the shaders are there.
     stage.close()
     setenv("BF_LOOK", "fresh-morning", 1)
@@ -589,10 +605,10 @@ func runLookWireTest() -> Bool {
     play.renderer.changesCalmly = true
     for _ in 0..<3 { play.frame() }
     play.renderer.look = nil
-    let asked = CACurrentMediaTime(); play.frame(); let took = CACurrentMediaTime() - asked
-    check(!play.renderer.loaded.classic || took < 0.2, String(format: "choosing another look does not stop the game, the next frame took %.0f ms", took * 1000))
+    let asked = CACurrentMediaTime(), waited = play.renderer.waits
     while !play.renderer.loaded.classic, CACurrentMediaTime() - asked < 120 { play.frame() }
-    check(play.renderer.loaded.classic, String(format: "Classic was there %.1f seconds later", CACurrentMediaTime() - asked))
+    check(play.renderer.loaded.classic, "Classic comes after it is chosen")
+    check(play.renderer.waits == waited, "choosing another look does not stop the game")
     play.close()
 
     // Someone beside a lamp under the ground is lit by it.
