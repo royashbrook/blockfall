@@ -150,6 +150,8 @@ impl<'c> World<'c> {
             ach_toast: String::new(),
             ach_toast_timer: 0.0,
             edit_cb: None,
+            chest_cb: None,
+            owed: Vec::new(),
             fx_cb: None,
             step_timer: 0.0,
             remote_avatars: Vec::new(),
@@ -207,9 +209,10 @@ impl<'c> World<'c> {
     pub fn set_edit_callback(&mut self, cb: EditCb) {
         self.edit_cb = Some(cb);
     }
-    /// Remove the local-edit callback (co-op teardown: stop replicating edits).
+    /// Nobody listens any more: co-op is over, and chests are ours to open.
     pub fn clear_edit_callback(&mut self) {
         self.edit_cb = None;
+        self.chest_cb = None;
     }
     pub fn set_extra(&mut self, x: &'c ContentExtra) {
         self.extra = Some(x);
@@ -391,6 +394,7 @@ impl<'c> World<'c> {
         self.selected = old.selected;
         self.inv_open = old.inv_open;
         self.edit_cb = old.edit_cb;
+        self.chest_cb = old.chest_cb;
         self.fx_cb = old.fx_cb;
         // The renderer re-uploads when this number changes, so it keeps counting.
         self.shadow.revision = old.shadow.revision;

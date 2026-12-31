@@ -1,5 +1,8 @@
 use super::*;
 
+/// Chests a guest keeps in mind.
+const MOST_CHESTS: usize = 100_000;
+
 // #109 per-chest container state, keyed in the world by the chest block's world
 // position. Contents roll lazily from seed+position, then persist through chests.dat.
 #[derive(Clone)]
@@ -17,7 +20,44 @@ impl Default for ChestData {
     }
 }
 
+/// What a player who is a guest wants done with a chest. The host does it, one request
+/// after the other, so two people at one chest can't take the same thing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ChestWish {
+    /// This much of what the guest saw in the slot.
+    Take(u8, ItemStack),
+    /// Out of the guest's backpack already.
+    Put(ItemStack),
+    /// The guest breaks it.
+    Empty,
+}
+
+/// What the session has to hear about chests.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ChestNews {
+    Changed(IVec3),
+    Wish(IVec3, ChestWish),
+}
+
 impl ChestData {
+    /// Onto stacks of the same item first, then into empty slots. Returns how many are left.
+    fn put(&mut self, stack: ItemStack, max: u16) -> u16 {
+        let mut left = stack.count;
+        for s in self.slots.iter_mut().filter(|s| !s.is_empty() && s.item == stack.item && s.count < max) {
+            let take = left.min(max - s.count);
+            s.count += take;
+            left -= take;
+        }
+        for s in self.slots.iter_mut().filter(|s| s.is_empty()) {
+            let take = left.min(max);
+            if take > 0 {
+                *s = ItemStack { count: take, ..stack };
+                left -= take;
+            }
+        }
+        left
+    }
+
     fn has_contents(&self) -> bool {
         self.slots.iter().any(|slot| !slot.is_empty())
     }
@@ -149,6 +189,10 @@ impl<'c> World<'c> {
         if self.last_chest_open == Some(t) {
             self.last_chest_open = None;
         }
+        if self.asks_the_host() {
+            self.tell_about_chest(ChestNews::Wish(t, ChestWish::Empty));
+            return;
+        }
         self.ensure_chest(t);
         if let Some(data) = self.chests.get(&(t.x, t.y, t.z)).cloned() {
             let mut leftover = ChestData::default();
@@ -185,6 +229,7 @@ impl<'c> World<'c> {
             } else {
                 self.chests.remove(&(t.x, t.y, t.z));
             }
+            self.tell_about_chest(ChestNews::Changed(t));
         }
     }
 
@@ -220,22 +265,17 @@ impl<'c> World<'c> {
         if src.is_empty() {
             return false;
         }
-        let inv = match self.inv.as_mut() {
-            Some(i) => i,
-            None => return false,
-        };
-        let mut remaining = src.count;
-        while remaining > 0 {
-            let one = ItemStack {
-                item: src.item,
-                count: 1,
-                durability: src.durability,
-            };
-            if !inv.add(one) {
-                break;
+        if self.asks_the_host() {
+            // Only what there is room for now, the rest stays where it is.
+            let room = self.inv.clone().map_or(0, |mut inv| src.count - Self::add_to(&mut inv, src));
+            if room > 0 {
+                let part = ItemStack { count: room, ..src };
+                self.tell_about_chest(ChestNews::Wish(w, ChestWish::Take(slot as u8, part)));
             }
-            remaining -= 1;
+            return room > 0;
         }
+        let Some(inv) = self.inv.as_mut() else { return false };
+        let remaining = Self::add_to(inv, src);
         let moved = remaining != src.count;
         if moved {
             let c = self.chests.get_mut(&key).expect("chest present");
@@ -247,6 +287,7 @@ impl<'c> World<'c> {
             let nm = self.item_name(src.item);
             self.notify_quest("collect_item", &nm);
             self.dirty_chest_if_occupancy_changed(w, was_nonempty);
+            self.tell_about_chest(ChestNews::Changed(w));
         }
         moved
     }
@@ -265,39 +306,11 @@ impl<'c> World<'c> {
         if held.is_empty() {
             return false;
         }
-        let max_s = self
-            .content
-            .map(|c| c.item_max_stack(held.item))
-            .filter(|&m| m > 0)
-            .unwrap_or(64);
-        let mut remaining = held.count;
-        {
-            let c = self.chests.get_mut(&key).expect("chest present");
-            for s in c.slots.iter_mut() {
-                if remaining == 0 {
-                    break;
-                }
-                if !s.is_empty() && s.item == held.item && s.count < max_s {
-                    let take = remaining.min(max_s - s.count);
-                    s.count += take;
-                    remaining -= take;
-                }
-            }
-            for s in c.slots.iter_mut() {
-                if remaining == 0 {
-                    break;
-                }
-                if s.is_empty() {
-                    let take = remaining.min(max_s);
-                    *s = ItemStack {
-                        item: held.item,
-                        count: take,
-                        durability: held.durability,
-                    };
-                    remaining -= take;
-                }
-            }
-        }
+        let max = self.max_stack(held.item);
+        let asks = self.asks_the_host();
+        let c = self.chests.get_mut(&key).expect("chest present");
+        // A guest only tries whether it fits. The host puts it in.
+        let remaining = if asks { c.clone().put(held, max) } else { c.put(held, max) };
         let moved = remaining != held.count;
         if moved {
             if let Some(inv) = self.inv.as_mut() {
@@ -309,9 +322,132 @@ impl<'c> World<'c> {
                     inv.set(inv_slot, s);
                 }
             }
-            self.dirty_chest_if_occupancy_changed(w, was_nonempty);
+            if asks {
+                let part = ItemStack { count: held.count - remaining, ..held };
+                self.tell_about_chest(ChestNews::Wish(w, ChestWish::Put(part)));
+            } else {
+                self.dirty_chest_if_occupancy_changed(w, was_nonempty);
+                self.tell_about_chest(ChestNews::Changed(w));
+            }
         }
         moved
+    }
+
+    fn max_stack(&self, item: ItemId) -> u16 {
+        self.content.map(|c| c.item_max_stack(item)).filter(|&m| m > 0).unwrap_or(64)
+    }
+
+    /// Returns how many did not fit.
+    fn add_to(inv: &mut Inventory, stack: ItemStack) -> u16 {
+        (0..stack.count).find(|_| !inv.add(ItemStack { count: 1, ..stack })).map_or(0, |n| stack.count - n)
+    }
+
+    // ---- playing together (#359) -----------------------------------------
+
+    fn asks_the_host(&self) -> bool {
+        self.guest && self.chest_cb.is_some()
+    }
+
+    fn tell_about_chest(&mut self, news: ChestNews) {
+        if let Some(cb) = self.chest_cb.as_mut() {
+            cb(news);
+        }
+    }
+
+    pub fn set_chest_callback(&mut self, cb: ChestCb) {
+        self.chest_cb = Some(cb);
+    }
+
+    /// As the host: do what a guest wishes. Returns what the guest gets, which for Put is
+    /// what did not fit.
+    pub(crate) fn grant_chest_wish(&mut self, w: IVec3, wish: ChestWish) -> Vec<ItemStack> {
+        let w = Self::canon_block(w);
+        let back = match wish {
+            ChestWish::Put(stack) => vec![stack],
+            _ => Vec::new(),
+        };
+        // The guest may be far away, where nothing is loaded here.
+        let cc = Self::to_chunk(w);
+        let [x, y, z] = [w.x, w.y, w.z].map(|v| Self::mod16(v) as usize);
+        let block = match self.store.get(cc) {
+            Some(ch) => ch.get(x, y, z),
+            None if self.takes_from_others(w.y, cc) => self.gen_chunk(cc).map_or(AIR, |ch| ch.get(x, y, z)),
+            None => AIR,
+        };
+        let max = match wish {
+            ChestWish::Take(_, s) | ChestWish::Put(s) => self.max_stack(s.item),
+            ChestWish::Empty => 0,
+        };
+        // A stack that no backpack can hold is not from one.
+        let real = |s: ItemStack| s.count <= max && self.content.is_none_or(|c| c.item_by_id(s.item).is_some());
+        if block != CHEST || !back.iter().all(|&s| real(s)) {
+            return back;
+        }
+        self.ensure_chest(w);
+        let was_nonempty = self.chest_has_contents(w);
+        let c = self.chests.get_mut(&(w.x, w.y, w.z)).expect("chest present");
+        let mut gets = match wish {
+            ChestWish::Take(slot, seen) => match c.slots.get_mut(slot as usize) {
+                Some(s) if s.item == seen.item && s.durability == seen.durability => {
+                    let count = s.count.min(seen.count);
+                    s.count -= count;
+                    vec![ItemStack { count, ..seen }]
+                }
+                _ => return Vec::new(), // somebody was faster
+            },
+            ChestWish::Put(stack) => vec![ItemStack { count: c.put(stack, max), ..stack }],
+            ChestWish::Empty => std::mem::take(&mut c.slots).to_vec(),
+        };
+        c.slots.iter_mut().filter(|s| s.is_empty()).for_each(|s| *s = ItemStack::default());
+        gets.retain(|s| !s.is_empty());
+        self.dirty_chest_if_occupancy_changed(w, was_nonempty);
+        self.tell_about_chest(ChestNews::Changed(w));
+        gets
+    }
+
+    /// As a guest: what the host gave us, or gave back.
+    pub(crate) fn take_from_host(&mut self, wish: ChestWish, gets: Vec<ItemStack>) {
+        for stack in gets {
+            self.owed.push(stack);
+            if !matches!(wish, ChestWish::Put(_)) {
+                let name = self.item_name(stack.item);
+                self.notify_quest("collect_item", &name);
+            }
+        }
+        self.pay_what_is_owed();
+    }
+
+    /// Into the backpack with what had no room in it before.
+    pub(super) fn pay_what_is_owed(&mut self) {
+        if let Some(inv) = self.inv.as_mut() {
+            for stack in self.owed.iter_mut() {
+                stack.count = Self::add_to(inv, *stack);
+            }
+            self.owed.retain(|s| s.count > 0);
+        }
+    }
+
+    /// Everything anyone has opened, and what is in it.
+    pub(crate) fn known_chests(&self) -> Vec<IVec3> {
+        self.chests.iter().filter(|(_, c)| c.filled).map(|(&(x, y, z), _)| IVec3 { x, y, z }).collect()
+    }
+
+    /// What is in a chest, None when it is as nobody has touched it.
+    pub(crate) fn chest_contents(&self, w: IVec3) -> Option<[ItemStack; CHEST_SLOTS]> {
+        self.chests.get(&(w.x, w.y, w.z)).filter(|c| c.filled).map(|c| c.slots)
+    }
+
+    pub(crate) fn set_chest_contents(&mut self, w: IVec3, slots: Option<[ItemStack; CHEST_SLOTS]>) {
+        let key = (w.x, w.y, w.z);
+        if Self::canon_block(w) != w || (self.chests.len() >= MOST_CHESTS && !self.chests.contains_key(&key)) {
+            return;
+        }
+        let was_nonempty = self.chest_has_contents(w);
+        match slots {
+            Some(slots) => drop(self.chests.insert(key, ChestData { slots, filled: true })),
+            None => drop(self.chests.remove(&key)),
+        }
+        self.dirty_chest_if_occupancy_changed(w, was_nonempty);
     }
 
     pub fn chest_open_pos(&mut self) -> Option<IVec3> {

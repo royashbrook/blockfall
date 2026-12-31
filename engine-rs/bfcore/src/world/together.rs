@@ -13,7 +13,7 @@ const MOST_VILLAGES: usize = 1024;
 
 impl<'c> World<'c> {
     /// Is there room for a block or chunk of another player's here?
-    fn takes_from_others(&self, y: i32, cc: ChunkCoord) -> bool {
+    pub(super) fn takes_from_others(&self, y: i32, cc: ChunkCoord) -> bool {
         HEIGHTS.contains(&y) && (self.edited.len() < MOST_CHUNKS || self.edited.contains(&cc))
     }
 
@@ -110,8 +110,13 @@ impl<'c> World<'c> {
         }
         let grown: Vec<(i32, i32)> =
             villages.iter().filter(|(&(x, z), v)| v.tier > self.raw_village_tier(x, z)).map(|(&at, _)| at).collect();
+        // Laying out the roads takes a tenth of a second, and a torch does not move them.
+        let same_roads = grown.is_empty() && found == self.visited_villages;
         self.villages = villages;
         self.visited_villages = found;
+        if same_roads {
+            return;
+        }
         self.rebuild_road_routes();
         self.refresh_resident_roads();
         for (ax, az) in grown {
@@ -181,6 +186,9 @@ mod tests {
             w.take_places(&[u32::MAX.to_le_bytes().to_vec(), junk].concat());
         }
         assert!(w.villages.is_empty() && w.visited_villages.is_empty(), "no village is at a random place");
+        let start = std::time::Instant::now();
+        (0..100).for_each(|_| w.take_places(&0u32.to_le_bytes()));
+        assert!(start.elapsed().as_millis() < 500, "news without a change took {:?}", start.elapsed() / 100);
 
         for i in 0..MOST_CHUNKS as i32 + 500 {
             w.take_chunk(&flat(i % 2048, 3, i / 2048));

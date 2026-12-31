@@ -18,15 +18,15 @@
 //! `install_edit_callback()`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::abi::{
     bf_entity_draw, bf_entity_role_action, bf_game_mode, bf_player_appearance, bf_vec3,
 };
 use crate::net::NetChannel;
-use crate::types::{BlockId, ChunkCoord, IVec3};
-use crate::world::World;
+use crate::types::{BlockId, ChunkCoord, IVec3, ItemStack};
+use crate::world::{ChestNews, ChestWish, World, CHEST_SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NetRole {
@@ -51,6 +51,14 @@ enum PktType {
     Got = 8,
     /// Host: villages and places, see World::pack_places.
     Places = 9,
+    /// Host: what is in some chests. For each one 3x i32 position, u8 1, and the 9 slots,
+    /// or u8 0 and 9 empty slots when it is as nobody has touched it.
+    Chests = 10,
+    /// Client: u32 number, 3x i32 position, u8 0 take, 1 put or 2 empty it, u8 slot, and
+    /// what. See ChestWish.
+    ChestWish = 11,
+    /// Host: u32 number of the wish, then what the client gets for it.
+    ChestGrant = 12,
 }
 
 /// Bytes of chunks on their way to one client. The next ones wait until it has taken these
@@ -68,6 +76,9 @@ impl PktType {
             7 => Some(PktType::Chunk),
             8 => Some(PktType::Got),
             9 => Some(PktType::Places),
+            10 => Some(PktType::Chests),
+            11 => Some(PktType::ChestWish),
+            12 => Some(PktType::ChestGrant),
             _ => None,
         }
     }
@@ -101,6 +112,11 @@ impl PktWriter {
     fn put_ivec3(&mut self, v: IVec3) {
         for n in [v.x, v.y, v.z] {
             self.buf.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    fn put_stack(&mut self, s: ItemStack) {
+        for n in [s.item, s.count, s.durability] {
+            self.put_u16(n);
         }
     }
 }
@@ -137,6 +153,9 @@ impl<'a> PktReader<'a> {
         let mut n = || self.take().map(i32::from_le_bytes);
         Some(IVec3 { x: n()?, y: n()?, z: n()? })
     }
+    fn get_stack(&mut self) -> Option<ItemStack> {
+        Some(ItemStack { item: self.get_u16()?, count: self.get_u16()?, durability: self.get_u16()? })
+    }
     fn pkt_type(&mut self) -> Option<PktType> {
         PktType::from_u16(self.get_u16()?)
     }
@@ -145,8 +164,11 @@ impl<'a> PktReader<'a> {
 /// Sender: emits a payload toward a peer on a channel.
 pub type Sender = Box<dyn FnMut(u16, NetChannel, &[u8])>;
 
-/// Shared queue of local edits captured by the World edit callback.
-pub type LocalEditQueue = Rc<RefCell<Vec<(IVec3, BlockId)>>>;
+/// What this player did, as the World's callbacks tell it.
+enum Local {
+    Edit(IVec3, BlockId),
+    Chest(ChestNews),
+}
 
 #[derive(Clone, Copy)]
 struct RemotePlayer {
@@ -174,7 +196,7 @@ pub struct NetSession {
     sender: Option<Sender>,
     peers: Vec<u16>,
     remote: HashMap<u16, RemotePlayer>,
-    local_edits: LocalEditQueue,
+    local_edits: Rc<RefCell<Vec<Local>>>,
     snap_timer: f64,
     local_appearance: bf_player_appearance,
 
@@ -189,6 +211,8 @@ pub struct NetSession {
     chunks_here: u32,
     got: u32, // bytes, see PktType::Got
     got_told: u32,
+    wishes: VecDeque<(u32, IVec3, ChestWish)>, // not answered yet
+    next_wish: u32,
 }
 
 impl NetSession {
@@ -209,6 +233,8 @@ impl NetSession {
             chunks_here: 0,
             got: 0,
             got_told: 0,
+            wishes: VecDeque::new(),
+            next_wish: 1,
         }
     }
 
@@ -216,13 +242,13 @@ impl NetSession {
         self.local_appearance = appearance;
     }
 
-    /// Install the World edit callback that funnels local edits into our queue.
+    /// Install the World callbacks that funnel local edits into our queue.
     /// Must be called once after construction (the FFI layer does this).
     pub fn install_edit_callback(&self, world: &mut World) {
         let q = self.local_edits.clone();
-        world.set_edit_callback(Box::new(move |w: IVec3, b: BlockId| {
-            q.borrow_mut().push((w, b));
-        }));
+        world.set_edit_callback(Box::new(move |w, b| q.borrow_mut().push(Local::Edit(w, b))));
+        let q = self.local_edits.clone();
+        world.set_chest_callback(Box::new(move |news| q.borrow_mut().push(Local::Chest(news))));
     }
 
     pub fn set_sender(&mut self, s: Sender) {
@@ -282,6 +308,9 @@ impl NetSession {
             (_, PktType::BlockEdit) => self.on_block_edit(r, world),
             (_, PktType::PlayerState) => self.on_player_state(peer, r, world),
             (NetRole::Host, PktType::Got) => self.on_got(peer, r),
+            (NetRole::Host, PktType::ChestWish) => self.on_chest_wish(peer, r, world),
+            (NetRole::Client, PktType::ChestGrant) => self.on_chest_grant(r, world),
+            (NetRole::Client, PktType::Chests) => Self::on_chests(r, world),
             (NetRole::Client, PktType::Chunk) => {
                 world.take_chunk(r.p);
                 self.chunks_here += 1;
@@ -305,6 +334,9 @@ impl NetSession {
         self.guests.insert(peer, guest);
         self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
         self.send_to(peer, NetChannel::ReliableOrdered, &Self::places(world));
+        for some in world.known_chests().chunks(500) {
+            self.send_to(peer, NetChannel::ReliableOrdered, &Self::chests(some, world));
+        }
         Some(())
     }
 
@@ -328,6 +360,52 @@ impl NetSession {
     fn on_got(&mut self, peer: u16, mut r: PktReader) -> Option<()> {
         self.guests.get_mut(&peer)?.got = r.get_u32()?;
         Some(())
+    }
+
+    fn on_chest_wish(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
+        let (number, at, kind, slot, stack) = (r.get_u32()?, r.get_ivec3()?, r.get_u8()?, r.get_u8()?, r.get_stack()?);
+        let wish = match kind {
+            0 => ChestWish::Take(slot, stack),
+            1 => ChestWish::Put(stack),
+            _ => ChestWish::Empty,
+        };
+        let mut w = PktWriter::new(PktType::ChestGrant);
+        w.put_u32(number);
+        world.grant_chest_wish(at, wish).into_iter().for_each(|s| w.put_stack(s));
+        self.drain_local_edits(world); // everyone hears what is in the chest now
+        self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
+        Some(())
+    }
+
+    fn on_chest_grant(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
+        let number = r.get_u32()?;
+        let i = self.wishes.iter().position(|w| w.0 == number)?;
+        let (_, _, wish) = self.wishes.remove(i)?;
+        let gets = std::iter::from_fn(|| r.get_stack()).take(CHEST_SLOTS).collect();
+        world.take_from_host(wish, gets);
+        Some(())
+    }
+
+    fn on_chests(mut r: PktReader, world: &mut World) -> Option<()> {
+        loop {
+            let (at, touched) = (r.get_ivec3()?, r.get_u8()? != 0);
+            let mut slots = [ItemStack::default(); CHEST_SLOTS];
+            for s in slots.iter_mut() {
+                *s = r.get_stack()?;
+            }
+            world.set_chest_contents(at, touched.then_some(slots));
+        }
+    }
+
+    fn chests(which: &[IVec3], world: &World) -> Vec<u8> {
+        let mut w = PktWriter::new(PktType::Chests);
+        for &at in which {
+            let slots = world.chest_contents(at);
+            w.put_ivec3(at);
+            w.put_u8(u8::from(slots.is_some()));
+            slots.unwrap_or_default().into_iter().for_each(|s| w.put_stack(s));
+        }
+        w.buf
     }
 
     fn on_player_state(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
@@ -423,13 +501,40 @@ impl NetSession {
 
     /// Flush the local-edit queue, replicating each edit. Public so the FFI
     /// layer (and tests) can force a drain right after a local edit.
-    pub fn drain_local_edits(&mut self, _world: &mut World) {
+    pub fn drain_local_edits(&mut self, world: &mut World) {
         let edits = std::mem::take(&mut *self.local_edits.borrow_mut());
-        if self.in_the_same_world() {
-            for (w, b) in edits {
-                self.broadcast_edit(w, b); // a client has one peer, the host
+        if !self.in_the_same_world() {
+            return;
+        }
+        for local in edits {
+            match local {
+                Local::Edit(w, b) => self.broadcast_edit(w, b), // a client has one peer, the host
+                Local::Chest(ChestNews::Changed(at)) => {
+                    self.send_to_all(NetChannel::ReliableOrdered, &Self::chests(&[at], world));
+                }
+                Local::Chest(ChestNews::Wish(at, wish)) => {
+                    let number = self.next_wish;
+                    self.next_wish = number.wrapping_add(1);
+                    self.wishes.push_back((number, at, wish));
+                    self.send_wish(number, at, wish);
+                }
             }
         }
+    }
+
+    fn send_wish(&mut self, number: u32, at: IVec3, wish: ChestWish) {
+        let (kind, slot, stack) = match wish {
+            ChestWish::Take(slot, stack) => (0, slot, stack),
+            ChestWish::Put(stack) => (1, 0, stack),
+            ChestWish::Empty => (2, 0, ItemStack::default()),
+        };
+        let mut w = PktWriter::new(PktType::ChestWish);
+        w.put_u32(number);
+        w.put_ivec3(at);
+        w.put_u8(kind);
+        w.put_u8(slot);
+        w.put_stack(stack);
+        self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
     }
 
     // ---- internals --------------------------------------------------------

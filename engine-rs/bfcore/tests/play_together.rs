@@ -543,7 +543,6 @@ fn guest_digging_down_45_blocks_away_does_not_open_a_void_for_the_host() {
 
 /// Put a diamond in a chest for the other player.
 #[test]
-#[ignore = "#359"]
 fn both_players_see_the_same_things_in_a_chest() {
     let c = registry();
     let mut host = new_world(&c);
@@ -564,6 +563,139 @@ fn both_players_see_the_same_things_in_a_chest() {
     let h: Vec<_> = (0..9).map(|i| p.host.debug_chest_slot(x + 2, y, z + 2, i)).collect();
     let g: Vec<_> = (0..9).map(|i| p.guest.debug_chest_slot(x + 2, y, z + 2, i)).collect();
     assert_eq!(h, g, "host and guest see different chest contents");
+}
+
+/// How many of an item there are: in both backpacks, in the chest, and on the host's side of
+/// a chest that is gone.
+fn count_everywhere(p: &mut Pair, at: (i32, i32, i32), item: u16) -> i32 {
+    let in_chest: i32 = (0..9)
+        .map(|i| p.host.debug_chest_slot(at.0, at.1, at.2, i))
+        .filter(|s| s.0 == item)
+        .map(|s| i32::from(s.1))
+        .sum();
+    p.host.debug_item_count(item) + p.guest.debug_item_count(item) + in_chest
+}
+
+fn slot_of(w: &World, item: u16) -> usize {
+    (0..36).find(|&i| w.debug_inventory_slot(i).0 == item).unwrap_or(35)
+}
+
+/// Both rummage in one chest as fast as they can, over a link that loses one packet in five.
+#[test]
+fn two_people_at_one_chest_never_lose_or_double_an_item() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, y, z) = home(&host);
+    let at = (x + 2, y, z + 2);
+    let pos = bfcore::types::IVec3 { x: at.0, y: at.1, z: at.2 };
+    let mut p = Pair::join(host, new_world(&c));
+    p.guest.debug_edit(at.0, at.1, at.2, world::CHEST); // the guest puts it there
+    p.pump(30);
+    while (0..9).any(|i| p.host.chest_take(pos, i)) {}
+    p.host.debug_clear_inventory();
+    p.guest.debug_clear_inventory();
+    let (gem, coal) = (p.host.debug_item_id("crystal_shard"), p.host.debug_item_id("coal"));
+    p.host.debug_give(gem, 100);
+    p.guest.debug_give(coal, 90);
+    (p.loss, p.delay) = (0.2, 2);
+    let mut dice = 7919u64;
+    let mut moves = [0, 0];
+    for _ in 0..3000 {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        let who = (dice % 2) as usize;
+        let w = if who == 0 { &mut p.host } else { &mut p.guest };
+        let item = if dice >> 8 & 1 == 0 { gem } else { coal };
+        let moved = if dice >> 9 & 1 == 0 {
+            w.chest_take(pos, (dice >> 16) as usize % 9)
+        } else {
+            let slot = slot_of(w, item);
+            w.chest_deposit(pos, slot)
+        };
+        moves[who] += i32::from(moved);
+        p.pump((dice >> 24) as usize % 3);
+    }
+    p.loss = 0.0;
+    p.pump(300);
+    assert!(moves[0] > 100 && moves[1] > 100, "control: both were busy, {moves:?}");
+    let slots = |w: &mut World| (0..9).map(|i| w.debug_chest_slot(at.0, at.1, at.2, i)).collect::<Vec<_>>();
+    assert_eq!(slots(&mut p.host), slots(&mut p.guest), "they see different things in it");
+    assert_eq!((count_everywhere(&mut p, at, gem), count_everywhere(&mut p, at, coal)), (100, 90));
+}
+
+/// Both break it in the same moment. What was in it goes to one of them.
+#[test]
+fn a_chest_that_both_break_gives_its_things_once() {
+    let c = registry();
+    for guest_first in [0, 1, 3, 6] {
+        let mut host = new_world(&c);
+        host.init_world(SEED);
+        let (x, y, z) = home(&host);
+        let at = (x + 2, y, z + 2);
+        let pos = bfcore::types::IVec3 { x: at.0, y: at.1, z: at.2 };
+        host.debug_edit(at.0, at.1, at.2, world::CHEST);
+        while (0..9).any(|i| host.chest_take(pos, i)) {}
+        host.debug_clear_inventory();
+        let gem = host.debug_item_id("crystal_shard");
+        host.debug_give(gem, 40);
+        assert!(host.chest_deposit(pos, 0));
+        let mut p = Pair::join(host, new_world(&c));
+        p.guest.debug_clear_inventory();
+        p.delay = 2;
+        p.guest.debug_break(at.0, at.1, at.2);
+        p.pump(guest_first);
+        p.host.debug_break(at.0, at.1, at.2);
+        p.pump(100);
+        let has = [&p.host, &p.guest].map(|w| w.debug_item_count(gem));
+        assert_eq!(has.iter().sum::<i32>(), 40, "host and guest have {has:?}, the guest was {guest_first} frames ahead");
+        for w in [&p.host, &p.guest] {
+            assert_eq!(w.debug_block_at(at.0, at.1, at.2), world::AIR);
+        }
+    }
+}
+
+/// No room in the backpack, no room in the chest, and a chest far from the host.
+#[test]
+fn a_guest_with_a_full_backpack_loses_nothing_at_a_chest() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, _, z) = home(&host);
+    let at = (x + 3000, 50, z);
+    let pos = bfcore::types::IVec3 { x: at.0, y: at.1, z: at.2 };
+    let mut p = Pair::join(host, new_world(&c));
+    p.guest.debug_edit(at.0, at.1, at.2, world::CHEST);
+    p.guest.debug_clear_inventory();
+    let (gem, dirt) = (p.guest.debug_item_id("crystal_shard"), p.guest.debug_item_id("dirt"));
+    p.pump(30);
+    for _ in 0..9 {
+        for i in 0..9 {
+            p.guest.chest_take(pos, i);
+        }
+        p.pump(30);
+    }
+    assert!((0..9).all(|i| p.guest.debug_chest_slot(at.0, at.1, at.2, i).1 == 0), "the guest can empty it");
+    p.guest.debug_clear_inventory();
+    p.guest.debug_give(gem, 50);
+    assert!(p.guest.chest_deposit(pos, 0));
+    p.pump(30);
+    assert_eq!((p.guest.debug_item_count(gem), p.host.debug_chest_slot(at.0, at.1, at.2, 0)), (0, (gem, 50)));
+    // Full: it stays in the chest.
+    p.guest.debug_fill_inventory(dirt, 64);
+    p.guest.chest_take(pos, 0);
+    p.pump(30);
+    assert_eq!(p.host.debug_chest_slot(at.0, at.1, at.2, 0), (gem, 50));
+    // It fills up while the answer is on its way: they get it when there is room again.
+    p.guest.debug_clear_inventory();
+    assert!(p.guest.chest_take(pos, 0));
+    p.guest.debug_fill_inventory(dirt, 64);
+    p.pump(30);
+    frames(&mut p.guest, 5);
+    p.guest.debug_clear_inventory();
+    frames(&mut p.guest, 5);
+    assert_eq!((p.guest.debug_item_count(gem), p.host.debug_chest_slot(at.0, at.1, at.2, 0).1), (50, 0));
 }
 
 /// The guest leaves and joins again: new UDP port, so the host sees a new peer id.
@@ -757,7 +889,26 @@ fn odd_payloads_never_panic() {
         hs.on_payload(1, NetChannel::Unreliable, &d, &mut host);
         frames(&mut host, 5);
     }
+    // Every kind of message with junk in it, to a host and to a guest.
     let mut rng = 88172645463325252u64;
+    let mut p = Pair::join(host, new_world(&c));
+    for i in 0..30_000usize {
+        let mut d = ((i % 24) as u16).to_le_bytes().to_vec();
+        for _ in 0..(rng >> 40) % 90 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            // Mostly small numbers: they get further.
+            d.push(if rng & 3 == 0 { (rng >> 8) as u8 } else { (rng >> 8) as u8 & 1 });
+        }
+        if i % 24 == 2 {
+            continue; // a welcome starts the world over, which takes long
+        }
+        p.hs.on_payload(1, NetChannel::ReliableOrdered, &d, &mut p.host);
+        p.gs.on_payload(1, NetChannel::ReliableOrdered, &d, &mut p.guest);
+    }
+    frames(&mut p.host, 5);
+    frames(&mut p.guest, 5);
     let mut e = ReliableEndpoint::new(Box::new(|_| {}));
     e.set_receiver(Box::new(|_, _| {}));
     for _ in 0..200_000 {

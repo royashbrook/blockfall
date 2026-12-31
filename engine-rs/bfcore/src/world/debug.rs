@@ -132,6 +132,12 @@ impl<'c> World<'c> {
             _ => (0, 0),
         }
     }
+    pub fn debug_inventory_slot(&self, slot: usize) -> (ItemId, u16) {
+        self.inv.as_ref().map_or((0, 0), |inv| (inv.get(slot).item, inv.get(slot).count))
+    }
+    pub fn debug_break(&mut self, x: i32, y: i32, z: i32) {
+        self.break_block(IVec3 { x, y, z });
+    }
     pub fn debug_creature_count(&self) -> i32 {
         self.creatures.len() as i32
     }
