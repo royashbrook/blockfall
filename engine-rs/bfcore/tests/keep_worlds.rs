@@ -443,6 +443,37 @@ fn a_second_damaged_file_does_not_replace_the_first_copy() {
     assert_eq!(copies, [Some("first".into()), Some("second".into()), None]);
 }
 
+/// Damage is dealt with once. The save after that neither takes away what was built in the
+/// damaged place since, nor puts a copy back that a grown-up has cleared away.
+#[test]
+fn a_damaged_chunk_is_forgotten_after_a_good_save() {
+    let (c, x) = registry();
+    let by_hand = |w: &mut World, d: &str| w.try_save(d);
+    let by_itself = |w: &mut World, _: &str| wait_for_autosave(w);
+    let ways: [(&str, &dyn Fn(&mut World, &str) -> std::io::Result<()>); 2] =
+        [("save", &by_hand), ("autosave", &by_itself)];
+    let mut got = Vec::new();
+    for (name, save) in ways {
+        let d = dir(&format!("forgotten-{name}"));
+        let mut w = new_world(&c, &x);
+        w.init_world(4242);
+        w.debug_edit(5, 40, 5, world::GLOW);
+        assert!(w.save(&d));
+        std::fs::write(format!("{d}/c_0_2_0.chunk"), b"BF").unwrap();
+        let mut back = new_world_from(&c, &x, &d);
+        back.set_save_dir(&d);
+        back.debug_edit(6, 40, 5, world::BRICK);
+        save(&mut back, &d).unwrap();
+        let copy = format!("{d}/c_0_2_0.chunk.damaged-1");
+        std::fs::remove_file(&copy).unwrap();
+        save(&mut back, &d).unwrap();
+        let built = new_world_from(&c, &x, &d).debug_block_at(6, 40, 5);
+        got.push((name, built, std::path::Path::new(&copy).exists()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    assert_eq!(got, [("save", world::BRICK, false), ("autosave", world::BRICK, false)]);
+}
+
 /// What the apps show: nothing for a whole world, one line for each thing that got lost.
 #[test]
 fn the_app_can_ask_what_was_lost() {
