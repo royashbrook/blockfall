@@ -43,6 +43,8 @@ const WINDOW: u32 = 128;
 const MAX_PART: usize = 1200 - NET_HEADER_SIZE;
 /// The longest message there is. A peer that sends more is not one of us.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Others in one game. It is for a family.
+const MOST_PEERS: usize = 8;
 /// Datagrams read in one go, so a flood of them can't stop the game.
 const MAX_PER_POLL: usize = 2048;
 
@@ -367,6 +369,7 @@ type Shared<T> = std::rc::Rc<std::cell::RefCell<Vec<T>>>;
 struct Peer {
     addr: SocketAddr,
     id: u32,
+    heard_at: f64,
     endpoint: ReliableEndpoint,
 }
 
@@ -448,6 +451,11 @@ impl UdpTransport {
         self.other_version
     }
 
+    /// Someone left. If they come back, they are somebody new.
+    pub fn drop_peer(&mut self, peer: u32) {
+        self.peers.retain(|p| p.id != peer);
+    }
+
     /// Send a message to one player, or to all with 0.
     pub fn send(&mut self, ch: NetChannel, payload: &[u8], peer: u32) {
         for p in self.peers.iter_mut().filter(|p| peer == 0 || p.id == peer) {
@@ -465,6 +473,9 @@ impl UdpTransport {
             let Some(Ok((n, from))) = self.socket.as_ref().map(|s| s.recv_from(&mut buf)) else { break };
             self.on_datagram(&buf[..n], from, now);
         }
+        // Whoever joined is watched by the session. This is for others who knock and go.
+        let host = self.is_host;
+        self.peers.retain(|p| !host || now - p.heard_at < 15.0);
         for p in self.peers.iter_mut() {
             p.endpoint.update(now);
         }
@@ -491,10 +502,14 @@ impl UdpTransport {
                 return;
             }
         }
-        let i = known.unwrap_or_else(|| {
+        if known.is_none() {
+            if self.peers.len() >= MOST_PEERS {
+                return;
+            }
             self.add_peer(from);
-            self.peers.len() - 1
-        });
+        }
+        let i = known.unwrap_or(self.peers.len() - 1);
+        self.peers[i].heard_at = now;
         self.peers[i].endpoint.on_datagram(d);
     }
 
@@ -523,7 +538,7 @@ impl UdpTransport {
         endpoint.set_receiver(Box::new(move |ch, message| {
             inbox.borrow_mut().push((id, ch, message.to_vec()));
         }));
-        self.peers.push(Peer { addr, id, endpoint });
+        self.peers.push(Peer { addr, id, heard_at: endpoint.now, endpoint });
     }
 }
 

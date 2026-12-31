@@ -507,12 +507,35 @@ BF_API bf_result bf_set_event_callback(bf_engine e, bf_event_fn fn, void* user);
 /* ==========================================================================
  * 7. NETWORK (co-op) — thin control surface; transport lives in core (§H)
  * ======================================================================== */
-/* [MAIN] Host advertises via Bonjour; clients discover + connect. Detailed
- * snapshot/delta/reconcile is internal (see wire-format.md). */
+/* [MAIN] The app advertises and finds games with Bonjour; what goes over the network is
+ * in formats.md §3. All of it runs in bf_frame_begin, also with real_dt 0, so the others
+ * think a game is gone that does not call it for 10 seconds. Joining saves the player's
+ * own world first and leaves it alone from then on. */
 BF_API bf_result bf_net_host_start(bf_engine e, uint16_t port);
+/* Asks to join. bf_net_status_get says how it goes. */
 BF_API bf_result bf_net_client_connect(bf_engine e, const char* host, uint16_t port);
+/* Says goodbye to the others. bf_engine_destroy does too. */
 BF_API bf_result bf_net_stop(bf_engine e);
+/* How many others are in this world now. */
 BF_API uint32_t  bf_net_peer_count(bf_engine e);
+
+typedef enum bf_net_state {
+    BF_NET_OFF         = 0,
+    BF_NET_HOSTING     = 1,   /* others can join, `others` of them are here       */
+    BF_NET_ASKING      = 2,   /* no answer from the host yet                      */
+    BF_NET_JOINED      = 3,   /* in the host's world, `arrived` of it is here     */
+    /* It is over, or never began, and the game goes on alone. Stays until the next try. */
+    BF_NET_HOST_LEFT   = 10,
+    BF_NET_NO_ANSWER   = 11,
+    BF_NET_STAYED_HOME = 12   /* the player's own world could not be saved        */
+} bf_net_state;
+
+typedef struct bf_net_status {
+    bf_net_state state;
+    uint32_t     others;
+    float        arrived;     /* 0 to 1                                           */
+} bf_net_status;
+BF_API void      bf_net_status_get(bf_engine e, bf_net_status* out);
 BF_API bf_result bf_player_appearance_set(bf_engine e, const bf_player_appearance* appearance);
 
 /* Change the horizontal render/stream distance at runtime (pause-menu slider, #85).

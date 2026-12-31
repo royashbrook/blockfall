@@ -69,11 +69,17 @@ fn a_game_of_its_own() {
         bf_set_gpu_allocator(e, &gpu);
         assert_eq!(bf_world_load(e), bf_result::BF_OK);
         let mut worst = Duration::ZERO;
+        let mut players = 0;
         loop {
             let start = Instant::now();
             bf_frame_begin(e, &input, 1.0 / 60.0);
             let mut frame = std::mem::zeroed();
             bf_frame_acquire_render(e, &mut frame);
+            if frame.entity_count > 0 {
+                let seen = std::slice::from_raw_parts(frame.entities, frame.entity_count as usize);
+                players = seen.iter().filter(|e| e.kind == 100).count();
+            }
+            let toast = String::from_utf8_lossy(&frame.hud.achievement_toast).trim_end_matches('\0').to_string();
             bf_frame_end(e);
             worst = worst.max(start.elapsed());
             while let Ok(line) = told.try_recv() {
@@ -83,6 +89,10 @@ fn a_game_of_its_own() {
                 let answer = match words[0] {
                     "host" => format!("{:?}", bf_net_host_start(e, n[0] as u16)),
                     "join" => format!("{:?}", bf_net_client_connect(e, ip.as_ptr(), n[0] as u16)),
+                    "stop" => format!("{:?}", bf_net_stop(e)),
+                    "others" => bf_net_peer_count(e).to_string(),
+                    "players" => players.to_string(),
+                    "toast" => toast.clone(),
                     "seed" => w.world_seed().to_string(),
                     "block" => w.debug_block_at(n[0], n[1], n[2]).to_string(),
                     "place" => {
@@ -222,6 +232,58 @@ fn a_big_world_arrives_in_seconds_and_nobody_freezes() {
         ms(&quiet[0]), ms(&busy[0]), ms(&quiet[1]), ms(&entering), ms(&busy[1])
     );
     assert_eq!(guest.ask(&format!("block {x} {} {z}", y + 3)), "0", "control");
+}
+
+/// A host and guests in it, all in one world.
+fn together(name: &str, guests: usize) -> Vec<Game> {
+    let mut games = vec![Game::start(&format!("{name}-host"))];
+    let port = port();
+    let seed = games[0].ask("seed");
+    assert_eq!(games[0].ask(&format!("host {port}")), "BF_OK");
+    for i in 0..guests {
+        let mut guest = Game::start(&format!("{name}-guest{i}"));
+        assert_eq!(guest.ask(&format!("join {port}")), "BF_OK");
+        guest.wait_for("seed", &seed, 10.0);
+        games.push(guest);
+    }
+    for g in &mut games {
+        g.wait_for("players", &guests.to_string(), 10.0);
+    }
+    games
+}
+
+/// Going to the menu or quitting: everybody else knows at once.
+#[test]
+fn whoever_quits_is_gone_at_once() {
+    let mut games = together("quits", 2);
+    assert_eq!(games[0].ask("others"), "2");
+    assert_eq!(games[2].ask("quit"), "gone");
+    let seconds = games[0].wait_for("others", "1", 2.0);
+    games[0].wait_for("players", "1", 0.5);
+    games[1].wait_for("players", "1", 0.5);
+    assert_eq!(games[1].ask("toast"), "A friend left.");
+    assert_eq!(games[0].ask("stop"), "BF_OK");
+    let host = games[1].wait_for("others", "0", 2.0);
+    println!("a guest was gone after {seconds:.2} s, the host after {host:.2} s");
+    games[1].wait_for("players", "0", 0.5);
+    assert_eq!(games[0].ask("others"), "0", "a host who stopped is alone");
+}
+
+/// A crash, or no wifi any more: nobody hears anything. After a while they are gone too.
+#[test]
+fn whoever_crashes_is_gone_after_a_while() {
+    let mut games = together("crash", 2);
+    games[2].process.kill().unwrap();
+    let guest = games[0].wait_for("others", "1", 15.0);
+    games[0].wait_for("players", "1", 0.5);
+    games[1].wait_for("players", "1", 0.5);
+    // The one who is left plays on with everybody else, and then alone.
+    assert_eq!(games[0].ask("toast"), "A friend left.");
+    games[0].process.kill().unwrap();
+    let host = games[1].wait_for("others", "0", 15.0);
+    games[1].wait_for("players", "0", 0.5);
+    println!("a guest was gone after {guest:.1} s, the host after {host:.1} s");
+    assert!(guest > 5.0 && host > 5.0, "a short hiccup must not throw anyone out");
 }
 
 fn ms(micros: &str) -> f64 {

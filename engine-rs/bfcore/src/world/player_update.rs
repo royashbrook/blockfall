@@ -49,7 +49,7 @@ impl<'c> World<'c> {
     }
 
     // Small helper: set the achievement-toast banner with the standard 3s timer.
-    pub(super) fn toast(&mut self, msg: &str) {
+    pub(crate) fn toast(&mut self, msg: &str) {
         self.ach_toast = msg.into();
         self.ach_toast_timer = 3.0;
     }

@@ -59,6 +59,23 @@ enum PktType {
     ChestWish = 11,
     /// Host: u32 number of the wish, then what the client gets for it.
     ChestGrant = 12,
+    /// Both: I am leaving.
+    Bye = 13,
+    /// Host: u16 which other client has left.
+    Left = 14,
+}
+
+/// Whoever is silent for this many seconds is gone. Everyone says 20 times a second where
+/// they are.
+const GONE_AFTER: f64 = 10.0;
+
+/// Why a client is not in the host's world, or not any more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ended {
+    HostLeft,
+    NoAnswer,
+    /// Their own world could not be saved, so they stayed in it.
+    StayedHome,
 }
 
 /// Bytes of chunks on their way to one client. The next ones wait until it has taken these
@@ -79,6 +96,8 @@ impl PktType {
             10 => Some(PktType::Chests),
             11 => Some(PktType::ChestWish),
             12 => Some(PktType::ChestGrant),
+            13 => Some(PktType::Bye),
+            14 => Some(PktType::Left),
             _ => None,
         }
     }
@@ -180,6 +199,7 @@ struct RemotePlayer {
     moving: bool,
     action: u32,
     action_progress: f32,
+    silent: f64, // seconds since we heard of them
 }
 
 /// What the host keeps about a client who joined.
@@ -188,13 +208,13 @@ struct Guest {
     to_send: Vec<ChunkCoord>, // the last one goes first
     sent: u32,                // bytes of chunks, wrapping
     got: u32,
+    silent: f64, // seconds since the last message
 }
 
 /// See the top of this file.
 pub struct NetSession {
     role: NetRole,
     sender: Option<Sender>,
-    peers: Vec<u16>,
     remote: HashMap<u16, RemotePlayer>,
     local_edits: Rc<RefCell<Vec<Local>>>,
     snap_timer: f64,
@@ -204,8 +224,12 @@ pub struct NetSession {
     guests: HashMap<u16, Guest>,
     places: Vec<u8>, // as the guests know them
     places_timer: f64,
+    gone: Vec<u16>, // guests who left, for the transport to forget
 
     // As a client.
+    host: Option<u16>,
+    host_silent: f64,
+    ended: Option<Ended>,
     joined: bool,
     chunks_coming: u32,
     chunks_here: u32,
@@ -220,7 +244,6 @@ impl NetSession {
         NetSession {
             role,
             sender: None,
-            peers: Vec::new(),
             remote: HashMap::new(),
             local_edits: Rc::new(RefCell::new(Vec::new())),
             snap_timer: 0.0,
@@ -228,6 +251,10 @@ impl NetSession {
             guests: HashMap::new(),
             places: Vec::new(),
             places_timer: 0.0,
+            gone: Vec::new(),
+            host: None,
+            host_silent: 0.0,
+            ended: None,
             joined: false,
             chunks_coming: 0,
             chunks_here: 0,
@@ -267,36 +294,98 @@ impl NetSession {
         self.chunks_here as f32 / self.chunks_coming as f32
     }
 
+    /// How many others are in this world.
     pub fn peer_count(&self) -> u32 {
-        self.peers.len() as u32
+        match self.role {
+            NetRole::Host => self.guests.len() as u32,
+            NetRole::Client if self.joined => self.remote.len().max(1) as u32,
+            NetRole::Client => 0,
+        }
     }
 
-    /// A peer became reachable (host: a new client id; client: the host, id 0).
-    /// On the client this sends HELLO to the host.
+    /// Set once playing together is over for a client. Whoever owns the session should then
+    /// drop it.
+    pub fn ended(&self) -> Option<Ended> {
+        self.ended
+    }
+
+    /// Guests who left since the last call.
+    pub fn take_gone(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.gone)
+    }
+
+    /// The host can be reached as `peer`: ask to join. (Guests announce themselves.)
     pub fn on_peer_join(&mut self, peer: u16) {
-        self.peers.push(peer);
         if self.role == NetRole::Client {
+            self.host = Some(peer);
+            self.host_silent = 0.0;
             self.send_to(peer, NetChannel::ReliableOrdered, &PktWriter::new(PktType::Hello).buf);
         }
     }
 
-    #[allow(dead_code)]
+    /// A guest is not here any more: take them out of the world, and tell the others.
     pub fn on_peer_leave(&mut self, peer: u16, world: &mut World) {
-        self.peers.retain(|&p| p != peer);
-        self.guests.remove(&peer);
-        self.remote.remove(&peer);
+        if self.guests.remove(&peer).is_none() {
+            return;
+        }
+        self.gone.push(peer);
+        let mut w = PktWriter::new(PktType::Left);
+        w.put_u16(peer);
+        self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
+        self.on_left(peer, world);
+    }
+
+    fn on_left(&mut self, who: u16, world: &mut World) {
+        if self.remote.remove(&who).is_some() {
+            world.toast("A friend left.");
+            self.rebuild_avatars(world);
+        }
+    }
+
+    /// This player leaves. It may get lost, so it is said three times; if all are lost, the
+    /// others find out by the silence.
+    pub fn say_goodbye(&mut self) {
+        for _ in 0..3 {
+            self.send_to_all(NetChannel::Unreliable, &PktWriter::new(PktType::Bye).buf);
+        }
+    }
+
+    /// Nobody else is in this player's world any more.
+    pub fn leave(&mut self, world: &mut World) {
+        self.joined = false;
+        self.guests.clear();
+        self.remote.clear();
         self.rebuild_avatars(world);
+        // What was on its way into a chest goes back where it came from.
+        for (_, _, wish) in std::mem::take(&mut self.wishes) {
+            if let ChestWish::Put(stack) = wish {
+                world.take_from_host(wish, vec![stack]);
+            }
+        }
+    }
+
+    /// It is over for this client. They are alone in what they have of the host's world.
+    fn end(&mut self, why: Ended, world: &mut World) {
+        self.ended = Some(why);
+        self.leave(world);
+        match why {
+            Ended::HostLeft => world.toast("Your friend stopped the game."),
+            Ended::NoAnswer => world.toast("Could not join. Nobody answered."),
+            Ended::StayedHome => {} // the world has said why
+        }
     }
 
     /// Feed a delivered payload from `peer` into the session.
     pub fn on_payload(&mut self, peer: u16, _ch: NetChannel, data: &[u8], world: &mut World) {
-        // Learn peers from their traffic (the UDP transport discovers them on
-        // arrival; this keeps the broadcast set in sync without an explicit join).
-        if !self.peers.contains(&peer) {
-            self.peers.push(peer);
-        }
         let mut r = PktReader::new(data);
         let Some(kind) = r.pkt_type() else { return };
+        if self.ended.is_some() {
+            return;
+        }
+        self.host_silent = 0.0;
+        if let Some(guest) = self.guests.get_mut(&peer) {
+            guest.silent = 0.0;
+        }
         // What was built here before this arrived was built first, so it goes out first.
         self.drain_local_edits(world);
         // A message that is cut short does nothing: the readers below all return None.
@@ -311,6 +400,15 @@ impl NetSession {
             (NetRole::Host, PktType::ChestWish) => self.on_chest_wish(peer, r, world),
             (NetRole::Client, PktType::ChestGrant) => self.on_chest_grant(r, world),
             (NetRole::Client, PktType::Chests) => Self::on_chests(r, world),
+            (NetRole::Host, PktType::Bye) => {
+                self.on_peer_leave(peer, world);
+                Some(())
+            }
+            (NetRole::Client, PktType::Bye) => {
+                self.end(Ended::HostLeft, world);
+                Some(())
+            }
+            (NetRole::Client, PktType::Left) => r.get_u16().map(|who| self.on_left(who, world)),
             (NetRole::Client, PktType::Chunk) => {
                 world.take_chunk(r.p);
                 self.chunks_here += 1;
@@ -346,6 +444,10 @@ impl NetSession {
         self.chunks_coming = coming;
         // Built a moment ago, but at home.
         self.local_edits.borrow_mut().clear();
+        if !self.joined {
+            self.say_goodbye();
+            self.end(Ended::StayedHome, world);
+        }
         Some(())
     }
 
@@ -422,8 +524,15 @@ impl NetSession {
         // Clients can't speak for each other: the host goes by who sent it, and passes it
         // on to all others.
         let origin = if self.role == NetRole::Host { peer } else { claimed_origin };
-        let player = RemotePlayer { x, y, z, yaw, appearance, moving, action, action_progress };
-        self.remote.insert(origin, player);
+        let player = RemotePlayer { x, y, z, yaw, appearance, moving, action, action_progress, silent: 0.0 };
+        if self.remote.insert(origin, player).is_none() {
+            // To a client the host is player 0, and was there first.
+            world.toast(if self.role == NetRole::Client && origin == 0 {
+                "You are in your friend's world!"
+            } else {
+                "A friend joined!"
+            });
+        }
         if self.role == NetRole::Host {
             let relay = Self::player_state(origin, player);
             let others: Vec<u16> = self.guests.keys().copied().filter(|&p| p != peer).collect();
@@ -439,6 +548,7 @@ impl NetSession {
     /// 20 Hz where this player is.
     pub fn update(&mut self, dt: f64, world: &mut World) {
         self.drain_local_edits(world);
+        self.notice_silence(dt, world);
         if !self.in_the_same_world() {
             return;
         }
@@ -459,9 +569,30 @@ impl NetSession {
         let (x, y, z, yaw) = world.get_player();
         let (moving, action, action_progress) = world.player_animation_state();
         let me = RemotePlayer {
-            x, y, z, yaw, appearance: self.local_appearance, moving, action, action_progress,
+            x, y, z, yaw, appearance: self.local_appearance, moving, action, action_progress, silent: 0.0,
         };
         self.send_to_all(NetChannel::Unreliable, &Self::player_state(0, me));
+    }
+
+    fn notice_silence(&mut self, dt: f64, world: &mut World) {
+        self.guests.values_mut().for_each(|g| g.silent += dt);
+        let quiet = |g: &Guest| g.silent > GONE_AFTER;
+        let left: Vec<u16> = self.guests.iter().filter(|(_, g)| quiet(g)).map(|(&p, _)| p).collect();
+        for peer in left {
+            self.on_peer_leave(peer, world);
+        }
+        if self.role == NetRole::Host || self.host.is_none() || self.ended.is_some() {
+            return;
+        }
+        // A client hears of the other clients through the host.
+        self.remote.values_mut().for_each(|p| p.silent += dt);
+        let left: Vec<u16> = self.remote.iter().filter(|(_, p)| p.silent > GONE_AFTER).map(|(&p, _)| p).collect();
+        self.host_silent += dt;
+        if self.host_silent > GONE_AFTER {
+            self.end(if self.joined { Ended::HostLeft } else { Ended::NoAnswer }, world);
+        } else {
+            left.into_iter().for_each(|who| self.on_left(who, world));
+        }
     }
 
     /// The next chunks for every guest who misses some.
@@ -593,7 +724,7 @@ impl NetSession {
     fn send_to_all(&mut self, ch: NetChannel, d: &[u8]) {
         let all: Vec<u16> = match self.role {
             NetRole::Host => self.guests.keys().copied().collect(),
-            NetRole::Client => self.peers.clone(),
+            NetRole::Client => self.host.into_iter().collect(),
         };
         for p in all {
             self.send_to(p, ch, d);
@@ -667,7 +798,7 @@ mod tests {
     }
 
     fn player(appearance: bf_player_appearance, action_progress: f32) -> RemotePlayer {
-        RemotePlayer { x: 1.0, y: 2.0, z: 3.0, yaw: 4.0, appearance, moving: true, action: 11, action_progress }
+        RemotePlayer { x: 1.0, y: 2.0, z: 3.0, yaw: 4.0, appearance, moving: true, action: 11, action_progress, silent: 0.0 }
     }
 
     #[test]
@@ -791,7 +922,7 @@ mod tests {
         let mut world = World::new(None);
         world.init_world(123);
         let mut session = NetSession::new(NetRole::Client);
-        session.peers.push(1);
+        session.host = Some(1);
         session.joined = true;
         let sent = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
         let captured = sent.clone();

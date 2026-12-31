@@ -767,41 +767,85 @@ final class UITests: NSObject {
         }
     }
 
-    /// With the engine's own count of who is here: a guest counts its host at once, and
-    /// nobody after it has left. Nothing has to answer for that.
+    /// With a real friend: another engine, reached over this Mac's own network.
     private func leftAlone(_ device: MTLDevice) {
         begin("playing together, then alone")
+        let friend = Friend()
         let app = newGame(device)
-        defer { app.quitToMenu() }
+        defer { app.quitToMenu(); friend.leave() }
         guard let game = app.gameView, let renderer = app.renderer, let engine = renderer.engine else {
             check(false, "no game"); return
         }
-        func join() { check("127.0.0.1".withCString { bf_net_client_connect(engine, $0, 9) } == BF_OK, "could not join") }
+        /// Real frames of both games until something is so. Only the picture is never shown.
+        func play(drawing: Bool = true, until: () -> Bool) -> Bool {
+            for _ in 0..<150 where !until() {
+                friend.frame()
+                if drawing { renderer.draw(in: game) }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            }
+            return until()
+        }
+        func join() {
+            friend.host()
+            check("127.0.0.1".withCString { bf_net_client_connect(engine, $0, friend.port) } == BF_OK, "could not join")
+            check(play { renderer.othersConnected && friend.others == 1 }, "both must see each other")
+        }
         func leave() { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) }
-        /// A real frame of the game. Only the picture is never shown.
-        func frame() { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
         var active = true
         app.appIsActive = { active }
 
         join()
-        frame()
         active = false
         leave()
-        frame()
-        check(!game.worldIsPaused, "a game with someone in it must go on while the player is away")
-        bf_net_stop(engine)
-        frame()
-        check(game.worldIsPaused && app.pauseOverlay != nil, "nobody is left and the player is away: it must pause")
+        check(!play { game.worldIsPaused }, "a game with someone in it must go on while the player is away")
+        // The window is covered, and macOS asks for no more frames.
+        friend.stop()
+        check(play(drawing: false) { !renderer.othersConnected }, "a game that is not drawn must still hear the others")
+        check(play { game.worldIsPaused } && app.pauseOverlay != nil, "nobody is left and the player is away: it must pause")
 
         // The same with the player there.
         send(.keyDown, esc, to: app)
         active = true
         join()
-        frame()
-        bf_net_stop(engine)
-        frame()
-        check(!game.worldIsPaused, "it must not pause under a player who is there")
+        friend.stop()
+        check(play { !renderer.othersConnected }, "the friend must be gone")
+        check(!play { game.worldIsPaused }, "it must not pause under a player who is there")
         leave()
         check(game.worldIsPaused, "alone again, leaving the app must pause")
+    }
+}
+
+/// Another player's game: the same engine, without a window.
+final class Friend {
+    private var engine: bf_engine!
+    private(set) var port: UInt16 = 0
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bf-friend-\(UUID().uuidString)")
+
+    init() {
+        var cfg = bf_engine_config()
+        cfg.abi_version = BF_ABI_VERSION
+        cfg.start_mode = BF_MODE_CREATIVE
+        cfg.render_distance_chunks = 4
+        cfg.content_dir = persistentCString(Bundle.main.resourcePath! + "/content")
+        cfg.save_dir = persistentCString(folder.path)
+        cfg.player_name = persistentCString("friend")
+        var error = BF_OK
+        engine = bf_engine_create(&cfg, &error)
+        _ = bf_world_new(engine, 99)
+    }
+    /// How many others are in the friend's world.
+    var others: UInt32 { bf_net_peer_count(engine) }
+    func host() {
+        repeat { port = UInt16.random(in: 40_000..<60_000) } while bf_net_host_start(engine, port) != BF_OK
+    }
+    func frame() {
+        var input = bf_frame_input()
+        _ = bf_frame_begin(engine, &input, 0.02)
+    }
+    func stop() { _ = bf_net_stop(engine) }
+    func leave() {
+        bf_engine_destroy(engine)
+        engine = nil
+        try? FileManager.default.removeItem(at: folder)
     }
 }

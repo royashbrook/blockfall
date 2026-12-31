@@ -699,9 +699,7 @@ fn a_guest_with_a_full_backpack_loses_nothing_at_a_chest() {
 }
 
 /// The guest leaves and joins again: new UDP port, so the host sees a new peer id.
-/// Nothing in the engine ever calls on_peer_leave (see ffi.rs), so model just that.
 #[test]
-#[ignore = "#359"]
 fn rejoining_does_not_leave_a_frozen_twin_behind() {
     let c = registry();
     let mut host = new_world(&c);
@@ -714,11 +712,12 @@ fn rejoining_does_not_leave_a_frozen_twin_behind() {
         state.extend_from_slice(&v.to_le_bytes());
     }
     state.extend_from_slice(&[1u8; 10]);
+    state.extend_from_slice(&[0u8; 8]); // standing still, without armor
     for peer in [1u16, 2] {
         hs.on_payload(peer, NetChannel::ReliableOrdered, &hello, &mut host);
-        hs.on_payload(peer, NetChannel::Unreliable, &state, &mut host);
         // ten minutes with nothing from the other peer
         for _ in 0..(600 * 20) {
+            hs.on_payload(peer, NetChannel::Unreliable, &state, &mut host);
             hs.update(0.05, &mut host);
         }
     }
@@ -761,7 +760,6 @@ fn co_op_recovers_after_one_mac_sleeps() {
 
 /// Time the host loses per frame once a guest has gone and edits pile up unacked.
 #[test]
-#[ignore = "#359"]
 fn departed_guest_does_not_cost_the_host_frame_time() {
     let sent = Rc::new(RefCell::new(0u64));
     let s = sent.clone();

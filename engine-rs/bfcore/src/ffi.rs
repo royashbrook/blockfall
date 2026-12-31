@@ -38,6 +38,7 @@ use std::mem::ManuallyDrop;
 
 use crate::abi::*;
 use crate::content::{ContentExtra, ContentRegistry};
+use crate::session::Ended;
 use crate::types::IVec3;
 use crate::world::World;
 use crate::worldgen::TerrainGen;
@@ -123,6 +124,8 @@ struct Engine {
     session: Option<crate::session::NetSession>,
     net_outbox: NetQueue,
     net_inbox: NetQueue,
+    net_pumped: std::time::Instant, // the last time; a paused game goes on hearing others
+    net_ended: Option<Ended>,       // how the last visit to a friend ended
     player_appearance: bf_player_appearance,
 }
 
@@ -131,6 +134,7 @@ type NetQueue = std::rc::Rc<RefCell<Vec<(u16, crate::net::NetChannel, Vec<u8>)>>
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        teardown_net(self); // the others hear it at once
         // The app may quit or delete the folder next.
         let _ = self.world.finish_saving();
         // Drop the World (and the 'static borrows it holds) BEFORE the boxes it
@@ -234,6 +238,8 @@ pub unsafe extern "C" fn bf_engine_create(
         session: None,
         net_outbox: std::rc::Rc::new(RefCell::new(Vec::new())),
         net_inbox: std::rc::Rc::new(RefCell::new(Vec::new())),
+        net_pumped: std::time::Instant::now(),
+        net_ended: None,
         player_appearance: bf_player_appearance::default(),
     });
     let raw = Box::into_raw(engine);
@@ -549,44 +555,33 @@ pub unsafe extern "C" fn bf_frame_begin(
         }
     }
 
-    // NET: pump the transport + session each frame (mirrors the C++
-    // `transport->poll(); session->update(dt)`). The two are decoupled via the
-    // shared inbox/outbox queues (see the Engine struct docs):
-    //   1. poll() drains sockets -> net_inbox (via the recv_cb).
-    //   2. drain net_inbox -> session.on_payload(&mut world).
-    //   3. session.update() drains local edits + emits snapshots -> net_outbox.
-    //   4. drain net_outbox -> transport.send (which flushes to the socket).
-    if e.transport.is_some() {
-        // Borrow the transport only for the poll, then release it so we can also
-        // touch e.session/e.world below (disjoint borrows of the Engine).
-        if let Some(transport) = e.transport.as_mut() {
-            transport.poll();
-        }
-
-        // Deliver received payloads to the session (needs &mut world).
-        let inbound: Vec<(u16, crate::net::NetChannel, Vec<u8>)> = {
-            let mut ib = e.net_inbox.borrow_mut();
-            std::mem::take(&mut *ib)
-        };
-        if let Some(session) = e.session.as_mut() {
-            for (peer, ch, payload) in inbound {
-                session.on_payload(peer, ch, &payload, &mut e.world);
-            }
-            session.update(real_dt, &mut e.world);
-        }
-
-        // Drain anything the session queued (edits, snapshots, welcomes) out.
-        let outbound: Vec<(u16, crate::net::NetChannel, Vec<u8>)> = {
-            let mut ob = e.net_outbox.borrow_mut();
-            std::mem::take(&mut *ob)
-        };
-        if let Some(transport) = e.transport.as_mut() {
-            for (peer, ch, payload) in outbound {
-                transport.send(ch, &payload, peer as u32);
-            }
-        }
-    }
+    pump_net(e);
     bf_result::BF_OK
+}
+
+/// Once a frame, also while the game is paused. The transport and the session only know the
+/// two queues between them, see the Engine struct.
+fn pump_net(e: &mut Engine) {
+    let (Some(transport), Some(session)) = (e.transport.as_mut(), e.session.as_mut()) else { return };
+    // After a long stop (another app was busy, the window was dragged) what the others sent
+    // meanwhile is still waiting here. They were not silent all that time.
+    let dt = e.net_pumped.elapsed().as_secs_f64().min(0.5);
+    e.net_pumped = std::time::Instant::now();
+    transport.poll();
+    for (peer, ch, payload) in std::mem::take(&mut *e.net_inbox.borrow_mut()) {
+        session.on_payload(peer, ch, &payload, &mut e.world);
+    }
+    session.update(dt, &mut e.world);
+    for (peer, ch, payload) in std::mem::take(&mut *e.net_outbox.borrow_mut()) {
+        transport.send(ch, &payload, u32::from(peer));
+    }
+    for peer in session.take_gone() {
+        transport.drop_peer(u32::from(peer));
+    }
+    if let Some(why) = session.ended() {
+        teardown_net(e);
+        e.net_ended = Some(why);
+    }
 }
 
 #[no_mangle]
@@ -878,17 +873,25 @@ fn wire_net(e: &mut Engine, role: crate::session::NetRole) {
     // Funnel local edits (NOT remote ones) into the session's replication queue.
     session.install_edit_callback(&mut e.world);
 
+    e.net_pumped = std::time::Instant::now();
     e.transport = Some(transport);
     e.session = Some(session);
 }
 
-/// Tear down any active co-op session: stop the transport, drop both halves,
-/// clear the queues, and remove the World edit callback so single-player edits
-/// no longer queue. Mirrors bf_net_stop in engine_stub.cpp.
+/// Tear down any active co-op session: say goodbye, stop the transport, drop both
+/// halves, clear the queues, and remove the World callbacks so single-player edits
+/// no longer queue.
 fn teardown_net(e: &mut Engine) {
-    if let Some(t) = e.transport.as_mut() {
-        t.stop();
+    if let (Some(session), Some(transport)) = (e.session.as_mut(), e.transport.as_mut()) {
+        if session.ended().is_none() {
+            session.say_goodbye();
+        }
+        for (peer, ch, payload) in std::mem::take(&mut *e.net_outbox.borrow_mut()) {
+            transport.send(ch, &payload, u32::from(peer));
+        }
+        session.leave(&mut e.world);
     }
+    e.net_ended = None;
     e.session = None;
     e.transport = None;
     e.net_inbox.borrow_mut().clear();
@@ -962,9 +965,31 @@ pub unsafe extern "C" fn bf_net_stop(e: bf_engine) -> bf_result {
 #[no_mangle]
 pub extern "C" fn bf_net_peer_count(e: bf_engine) -> u32 {
     match engine_ref(e) {
-        Some(e) => e.transport.as_ref().map(|t| t.peer_count()).unwrap_or(0),
+        Some(e) => e.session.as_ref().map_or(0, |s| s.peer_count()),
         None => 0,
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_net_status_get(e: bf_engine, out: *mut bf_net_status) {
+    use bf_net_state::*;
+    let (Some(e), Some(out)) = (engine_ref(e), out.as_mut()) else { return };
+    let Some(s) = &e.session else {
+        let state = match e.net_ended {
+            None => BF_NET_OFF,
+            Some(Ended::HostLeft) => BF_NET_HOST_LEFT,
+            Some(Ended::NoAnswer) => BF_NET_NO_ANSWER,
+            Some(Ended::StayedHome) => BF_NET_STAYED_HOME,
+        };
+        *out = bf_net_status { state, others: 0, arrived: 0.0 };
+        return;
+    };
+    let state = match (e.transport.as_ref().is_some_and(|t| t.is_host()), s.joined()) {
+        (true, _) => BF_NET_HOSTING,
+        (false, true) => BF_NET_JOINED,
+        (false, false) => BF_NET_ASKING,
+    };
+    *out = bf_net_status { state, others: s.peer_count(), arrived: s.arrived() };
 }
 
 #[no_mangle]

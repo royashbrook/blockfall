@@ -96,10 +96,14 @@ at most 64 KiB.
 | 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
 | 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
 | 8 Got | guest | `uint32` bytes of chunk messages taken in; the host stays within 64 KiB of it |
+| 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified`, then found places `int32 x,z` |
 | 10 Chests | host | for each: `int32 x,y,z, uint8 touched`, 9 stacks; not touched means as the seed fills it |
 | 11 ChestWish | guest | `uint32 number, int32 x,y,z, uint8 0 take 1 put 2 empty, uint8 slot`, a stack |
 | 12 ChestGrant | host | `uint32 number`, the stacks the guest gets for that wish |
-| 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified`, then found places `int32 x,z` |
+| 13 Bye | both | said three times on channel 2 when a player leaves |
+| 14 Left | host | `uint16 who` of the other guests has left |
+
+Whoever is not heard for 10 seconds has left too.
 
 A stack is `uint16 item, count, durability`. Only the host moves things in and out of chests.
 A guest asks, and waits for the answer: what they put in leaves their backpack at once, and

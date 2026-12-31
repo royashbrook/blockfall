@@ -1096,6 +1096,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // #238: difficulty is engine-runtime-only; re-apply this world's saved pick.
         bf_set_difficulty(e, difficulty)
+        // In every run loop mode: an open menu or question must not cut the others off.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.playOnUnseen() }
+        RunLoop.main.add(timer, forMode: .common)
+        unseenFrames = timer
     }
 
     // #238 difficulty (0 easy = no bad guys, 1 normal, 2 hard), persisted PER
@@ -1163,10 +1167,37 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func spawnBreakParticles(_ pos: bf_ivec3, blockId: Int = 0) { particles.spawn(at: pos, blockId: blockId) }
 
+    /// How playing together stands.
+    var netStatus: bf_net_status {
+        var status = bf_net_status()
+        if let engine { bf_net_status_get(engine, &status) }
+        return status
+    }
+
     /// Someone else is in this world, as its host or as a guest.
     var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
     private var hadOthers = false
     var onAloneAgain: (() -> Void)?
+    private var unseenFrames: Timer?
+    private var stayAwake: NSObjectProtocol?
+    /// macOS and iPadOS ask for no frames while the window can't be seen. Alone, that is a
+    /// fine rest. With others, the world goes on for them, and they must keep hearing us.
+    private func playOnUnseen() {
+        guard let e = engine else { return }
+        let state = netStatus.state
+        let together = state != BF_NET_OFF && state.rawValue < BF_NET_HOST_LEFT.rawValue
+        if together != (stayAwake != nil) {
+            if let old = stayAwake { ProcessInfo.processInfo.endActivity(old) }
+            stayAwake = together ? ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "Playing together") : nil
+        }
+        let now = CACurrentMediaTime()
+        guard together, now - lastTime > 0.1 else { return }
+        var input = bf_frame_input()
+        _ = bf_frame_begin(e, &input, (gameView?.worldIsPaused ?? false) && !othersConnected ? 0 : now - lastTime)
+        lastTime = now
+        noticeWhoIsHere()
+    }
     /// Each frame: tell the app when the last other player has gone.
     func noticeWhoIsHere() {
         let others = othersConnected
@@ -1201,6 +1232,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func shutdown() {
         guard let e = engine else { return }
+        unseenFrames?.invalidate()
+        if let stayAwake { ProcessInfo.processInfo.endActivity(stayAwake) }
+        stayAwake = nil
         if loadFailure == nil { saveWorld() }
         engine = nil   // stop draw(in:) from touching the engine from here on
         // The frame loop only waitUntilScheduled()s before present, so the GPU may

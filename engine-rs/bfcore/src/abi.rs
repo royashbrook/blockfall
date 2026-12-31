@@ -629,6 +629,26 @@ pub struct bf_event {
     pub fz: f32,
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum bf_net_state {
+    BF_NET_OFF = 0,
+    BF_NET_HOSTING = 1,
+    BF_NET_ASKING = 2,
+    BF_NET_JOINED = 3,
+    BF_NET_HOST_LEFT = 10,
+    BF_NET_NO_ANSWER = 11,
+    BF_NET_STAYED_HOME = 12,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bf_net_status {
+    pub state: bf_net_state,
+    pub others: u32,
+    pub arrived: f32,
+}
+
 /// Event sink: void (*bf_event_fn)(void* user, const bf_event* ev).
 pub type bf_event_fn = Option<extern "C" fn(user: *mut c_void, ev: *const bf_event)>;
 
