@@ -43,7 +43,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSBonjourServices</key><array><string>_blockfall._udp</string></array>
   <key>NSLocalNetworkUsageDescription</key><string>Blockfall uses your local network to find and join family multiplayer games.</string>
   <key>BFDataFolder</key><string>Blockfall Looks</string>
-  <key>BFFirstLook</key><string>fresh-morning</string>
   <key>BFFirstWorldSeed</key><integer>${SEED:-23}</integer>
 </dict></plist>
 PLIST

@@ -50,13 +50,11 @@ struct Look {
 
     static let key = "gfxLook"
 
-    /// What the player chose. Before that, what this copy of the app starts with: Classic,
-    /// unless its Info.plist names another.
+    /// What the player chose. Whoever never chose, or chose something that is not there any more,
+    /// starts with Fresh Morning.
     static func saved() -> Look? {
-        let id = ProcessInfo.processInfo.environment["BF_LOOK"]
-            ?? UserDefaults.standard.string(forKey: key)
-            ?? Bundle.main.object(forInfoDictionaryKey: "BFFirstLook") as? String
-        return all.first { $0.id == id }
+        let id = ProcessInfo.processInfo.environment["BF_LOOK"] ?? UserDefaults.standard.string(forKey: key)
+        return id == "classic" ? nil : all.first { $0.id == id } ?? freshMorning
     }
 
     static func id(of look: Look?) -> String { look?.id ?? "classic" }

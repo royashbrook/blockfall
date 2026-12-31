@@ -51,6 +51,12 @@ private let lookViews: [LookView] = [
              pose: [1031, -14, -301, 0.8], pitch: 0, time: 0.36, inCave: true),
     LookView(name: "leaves", title: "Extra: leaves up close", seed: 24,
              pose: [934.5, 13.0, -383.5, 2.450], pitch: 0.35, time: 0.36),
+    LookView(name: "grey-night", title: "Extra: the grey village at night", seed: 10,
+             pose: [92.9, 12.5, -111.9, 5.498], pitch: -0.05, time: 0.75, awake: false),
+    LookView(name: "very-high", title: "Extra: from 160 blocks up", seed: 24,
+             pose: [980, 160, -330, 2.0], pitch: -0.45, time: 0.36),
+    LookView(name: "moon", title: "Extra: the moon", seed: 24,
+             pose: [934.5, 13.0, -383.5, 3.142], pitch: 0.70, time: 0.75, weather: 0.1),
 ]
 
 /// One world and the real renderer, playing to nobody.
@@ -457,6 +463,169 @@ func runInsideOutTest() -> Bool {
         print(String(format: "%@ %@: %.2f%% of a villager changes when leaves are drawn first (%d pixels, %d leaves close by, the same scene twice is %@)",
                      fine ? "ok  " : "FAIL", look.name, wrong * 100, body, closeLeaves, still ? "the same picture" : "NOT the same picture"))
         ok = ok && fine
+    }
+    return ok
+}
+
+extension Stage {
+    /// The bytes of a picture, and whether two of them are the same.
+    func bytes() -> [UInt8]? {
+        guard let t = frame(picture: true)?.picture else { return nil }
+        var raw = [UInt8](repeating: 0, count: t.width * t.height * 4)
+        t.getBytes(&raw, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+        return raw
+    }
+    /// The mean colour of a part of the picture, in shares of its height.
+    static func mean(_ p: [UInt8], from: Float, to: Float) -> SIMD3<Float> {
+        let row = Int(size.width) * 4, rows = p.count / row
+        var sum = SIMD3<Float>.zero, n: Float = 0
+        for y in stride(from: Int(Float(rows) * from), to: Int(Float(rows) * to), by: 8) { for i in stride(from: y * row, to: (y + 1) * row, by: 32) {
+            sum += SIMD3(Float(p[i + 2]), Float(p[i + 1]), Float(p[i])) / 255; n += 1
+        } }
+        return sum / max(n, 1)
+    }
+}
+private func same(_ a: [UInt8], _ b: [UInt8]) -> Bool { a.count == b.count && memcmp(a, b, a.count) == 0 }
+
+/// Shared corners, and leaving out plants behind your back, must not change one pixel (#362). Each
+/// plant is put close to the edge of the picture, where leaving it out too early would show.
+func runPlantTest() -> Bool {
+    guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
+    setvbuf(stdout, nil, _IOLBF, 0)
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    var seed: UInt64 = 362
+    func random(_ a: Float, _ b: Float) -> Float {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return a + (b - a) * Float(seed >> 40) / Float(1 << 24)
+    }
+    var ok = true, all = Set<UInt32>()
+    for (name, world, pose) in [("forest", UInt64(24), SIMD4<Float>(934.5, 13, -383.5, 2.45)), ("dry land", 99, SIMD4<Float>(-2000, 24, 700, 0))] {
+        let stage = Stage(device, LookView(name: name, title: name, seed: world, pose: pose, pitch: -0.2, time: 0.36, awake: false))
+        defer { stage.close() }
+        stage.renderer.setRenderDistance(8)
+        stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0 }
+        guard stage.settle(5) else { print("FAIL: the \(name) never finished loading"); return false }
+        var plants: [(kind: UInt32, at: SIMD3<Float>)] = []
+        stage.actors = { f in
+            f.entity_count = 0
+            guard plants.isEmpty, let p = f.prop_instances else { return }
+            plants = (0..<Int(f.prop_instance_count)).map { (p[$0].type, SIMD3(p[$0].position.x, p[$0].position.y, p[$0].position.z)) }
+        }
+        stage.renderer.stoppedAt = 100
+        for _ in 0..<3 { stage.frame() }
+        let kinds = Set(plants.map(\.kind)).sorted(); all.formUnion(kinds)
+        var compared = 0, different = 0
+        for i in 0..<max(24, kinds.count * 2) where !kinds.isEmpty {
+            let kind = kinds[i % kinds.count], some = plants.filter { $0.kind == kind }, p = some[Int(random(0, Float(some.count) - 0.01))].at
+            // From 2 to 9 blocks away, with the plant itself just outside the picture, to the side or below.
+            let way = random(0, 6.28), far = random(2, 9), side: Float = i % 2 == 0 ? 1 : -1
+            stage.view.pose = [p.x - sin(way) * far, p.y + random(-1, 3), p.z - cos(way) * far, way + side * (i % 3 == 2 ? random(0, 0.4) : random(0.78, 1.15))]
+            stage.view.pitch = i % 3 == 2 ? random(0.5, 1.0) : random(-0.4, 0.4)
+            stage.renderer.look = i % 4 == 3 ? Look.all[i / 4 % Look.all.count] : nil
+            for _ in 0..<4 {
+                stage.renderer.plantsAsBefore = false; stage.frame()
+                guard let a = stage.bytes() else { print("FAIL: no picture"); return false }
+                stage.renderer.plantsAsBefore = true
+                guard let b = stage.bytes() else { return false }
+                stage.renderer.plantsAsBefore = false
+                guard let c = stage.bytes() else { return false }
+                guard same(a, c) else { continue }          // land still arrives, once more
+                compared += 1
+                if !same(a, b) { different += 1; print("  plant kind \(kind), \(Look.id(of: stage.renderer.look)), at \(stage.view.pose), pitch \(stage.view.pitch)") }
+                break
+            }
+        }
+        let fine = different == 0 && compared >= 20
+        print("\(fine ? "ok  " : "FAIL") \(name): \(compared) pictures of \(plants.count) plants, \(different) differ from the same plants drawn the old way")
+        ok = ok && fine
+    }
+    print("     kinds of plants seen: \(all.sorted().map(String.init).joined(separator: ", "))")
+    return ok
+}
+
+/// From the choice to the picture (#362): the land, the sky, the light of lamps, and what is loaded for it.
+func runLookWireTest() -> Bool {
+    guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
+    setvbuf(stdout, nil, _IOLBF, 0)
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    var ok = true
+    func check(_ fine: Bool, _ what: String) { print("\(fine ? "ok  " : "FAIL") \(what)"); ok = ok && fine }
+    func far(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { simd_reduce_max(simd_abs(a - b)) }
+
+    for (choice, want) in [("fresh-morning", "fresh-morning"), ("honey-light", "honey-light"), ("picture-book", "picture-book"), ("classic", "classic"), ("gone-tomorrow", "fresh-morning"), ("", "fresh-morning")] {
+        setenv("BF_LOOK", choice, 1)
+        check(Look.id(of: Look.saved()) == want, "\"\(choice)\" gives \(Look.id(of: Look.saved()))")
+    }
+    // The land from above, and the sky, without anything else.
+    setenv("BF_LOOK", "classic", 1)
+    var view = lookViews.first { $0.name == "village" }!
+    view.pose.y += 6
+    let stage = Stage(device, view)
+    check(stage.renderer.loaded == (true, false), "starting in Classic loads only Classic's shaders")
+    stage.renderer.setRenderDistance(8)
+    stage.actors = { f in f.prop_instance_count = 0; f.entity_count = 0 }
+    stage.view.awake = false
+    guard stage.settle(5) else { print("FAIL: the village never finished loading"); return false }
+    stage.view.awake = true
+    stage.renderer.stoppedAt = 100
+    var land: [(String, SIMD3<Float>)] = [], sky: [(String, SIMD3<Float>)] = []
+    for choice in Look.choices {
+        stage.renderer.look = choice.look
+        stage.view.pitch = -1.2; stage.frame()
+        guard let down = stage.bytes() else { print("FAIL: no picture"); return false }
+        stage.view.pitch = 0.9; stage.frame()
+        guard let up = stage.bytes() else { return false }
+        let l = Stage.mean(down, from: 0.1, to: 0.9), k = Stage.mean(up, from: 0, to: 0.6)
+        check(far(l, k) > 0.08, String(format: "%@: the sky does not cover the land, they are %.2f apart", choice.name, far(l, k)))
+        for (n, other) in land { check(far(l, other) > 0.02, String(format: "%@ and %@ have different land, %.3f apart", choice.name, n, far(l, other))) }
+        for (n, other) in sky { check(far(k, other) > 0.02, String(format: "%@ and %@ have a different sky, %.3f apart", choice.name, n, far(k, other))) }
+        land.append((choice.name, l)); sky.append((choice.name, k))
+    }
+    // While playing nothing waits: the choice shows as soon as the shaders are there.
+    stage.close()
+    setenv("BF_LOOK", "fresh-morning", 1)
+    let play = Stage(device, view)
+    check(play.renderer.loaded == (false, true), "starting in Fresh Morning loads only the looks' shaders")
+    play.renderer.changesCalmly = true
+    for _ in 0..<3 { play.frame() }
+    play.renderer.look = nil
+    let asked = CACurrentMediaTime(); play.frame(); let took = CACurrentMediaTime() - asked
+    check(!play.renderer.loaded.classic || took < 0.2, String(format: "choosing another look does not stop the game, the next frame took %.0f ms", took * 1000))
+    while !play.renderer.loaded.classic, CACurrentMediaTime() - asked < 120 { play.frame() }
+    check(play.renderer.loaded.classic, String(format: "Classic was there %.1f seconds later", CACurrentMediaTime() - asked))
+    play.close()
+
+    // Someone beside a lamp under the ground is lit by it.
+    unsetenv("BF_LOOK")
+    let cave = Stage(device, LookView(name: "cave", title: "", seed: 24, pose: [1031, -14, -301, 0.8], pitch: 0, time: 0.72, inCave: true))
+    defer { cave.close() }
+    cave.renderer.setRenderDistance(8)
+    cave.actors = { f in f.prop_instance_count = 0; f.entity_count = 0 }
+    guard cave.settle(8) else { print("FAIL: the cave never finished loading"); return false }
+    var found = false
+    for i in 0..<25 where !found { let k = (i + 12) % 25; found = cave.standInCave(Int32(k % 5 - 2) * 48, Int32(k / 5 - 2) * 48) }
+    guard found, cave.settle(3) else { print("FAIL: no cave with a lamp"); return false }
+    cave.renderer.stoppedAt = 200
+    var someone = bf_entity_draw()
+    let p = cave.view.pose
+    someone.kind = 20; someone.scale = 1; someone.sat = 1; someone.yaw = p.w + .pi; someone.color = bf_vec3(x: 0.7, y: 0.7, z: 0.7)
+    someone.position = bf_vec3(x: p.x + sin(p.w) * 2.2 + (p.x < 0 ? 32768 : 0), y: p.y - 1.1, z: p.z + cos(p.w) * 2.2 + (p.z < 0 ? 32768 : 0))
+    withUnsafePointer(to: &someone) { one in
+        for look in Look.all {
+            cave.renderer.look = look
+            cave.actors = { f in f.prop_instance_count = 0; f.entity_count = 0 }
+            cave.frame()
+            guard let empty = cave.bytes() else { ok = false; return }
+            cave.actors = { f in f.prop_instance_count = 0; f.entities = one; f.entity_count = 1 }
+            cave.frame()
+            guard let with = cave.bytes() else { ok = false; return }
+            var sum = SIMD3<Float>.zero, n: Float = 0
+            for i in stride(from: 0, to: with.count, by: 64) where abs(Int(with[i + 1]) - Int(empty[i + 1])) > 8 {
+                sum += SIMD3(Float(with[i + 2]), Float(with[i + 1]), Float(with[i])) / 255; n += 1
+            }
+            let c = sum / max(n, 1)
+            check(n > 500 && c.x > c.z * 1.25 && c.x > 0.25, String(format: "%@: lamp light reaches someone in a cave, red %.2f and blue %.2f", look.name, c.x, c.z))
+        }
     }
     return ok
 }

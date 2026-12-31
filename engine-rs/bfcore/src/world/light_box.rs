@@ -1,6 +1,6 @@
 use super::*;
 
-/// Light around a place, for what is not part of the land: people, plants, the hand (#362).
+/// Light around a place, for everything the looks draw there: land, people, plants, the hand (#362).
 pub const LIGHT_BOX_XZ: i32 = 64;
 pub const LIGHT_BOX_Y: i32 = 32;
 pub const LIGHT_BOX_BYTES: usize = (LIGHT_BOX_XZ * LIGHT_BOX_XZ * LIGHT_BOX_Y * 2) as usize;

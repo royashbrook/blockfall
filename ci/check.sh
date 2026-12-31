@@ -76,17 +76,27 @@ rm -rf "$UITEST"
 if "$BIN" --rendertest; then :; else
   echo "   (render test failed or no Metal device — non-fatal in headless CI)"
 fi
-# Washout regression (#33): sweep yaw × sun elevation; FAIL if any direction blows
-# out the frame (bright + desaturated). Guards the sun-disc / bloom tuning so a
-# future shader change can't silently reintroduce the turn-toward-sun washout.
-gpu_check "sun washout" \
-  "WASHOUT regression — sun shading washes out the frame" "$BIN" --washouttest
 # #362: nothing in the game may flash, see "Nothing flashes" in docs/VISUAL_STYLE_GUIDE.md.
 gpu_check "nothing flashes" \
   "FLASH regression: a large part of the picture flashes, which can hurt people with epilepsy" "$BIN" --flashtest
 # #362: in the new looks, leaves close by left the next things drawn showing their far side.
 gpu_check "nobody is drawn inside out" \
   "INSIDE-OUT regression: people look different when leaves are drawn before them" "$BIN" --insideouttest
+# #362: plants cost less than they did, and must still give the same picture, corner for corner.
+gpu_check "plants look as before" \
+  "PLANT regression: leaving out corners or plants changes the picture" "$BIN" --planttest
+# #362: a look that is chosen reaches the land and the sky, lamps light what stands near them, and an
+# unknown choice is Fresh Morning.
+gpu_check "a chosen look is what you see" \
+  "LOOK regression: choosing a look does not reach the picture" "$BIN" --lookwiretest
+# The light, shadow and night checks, in every look.
+for LOOK in classic fresh-morning honey-light picture-book; do
+export BF_LOOK="$LOOK"
+# Washout regression (#33): sweep yaw × sun elevation; FAIL if any direction blows
+# out the frame (bright + desaturated). Guards the sun-disc / bloom tuning so a
+# future shader change can't silently reintroduce the turn-toward-sun washout.
+gpu_check "sun washout, $LOOK" \
+  "WASHOUT regression — sun shading washes out the frame" "$BIN" --washouttest
 # Shadow-stability regression (#115): walk the player past a tall occluder at high AND low
 # sun; FAIL if a fixed world point's cast shadow moves with player position (the position+sun
 # "wipe"). NOTE: the old camera-following shadow MAP is retired; shadows are now world-space
@@ -99,15 +109,17 @@ gpu_check "nobody is drawn inside out" \
 # from every camera. Shadows are a property of the WORLD, never the camera. FAILS if a fixed
 # point's shadow varies with the camera (any wipe/crawl/coverage-ring re-introduction would
 # show as a non-zero spread). Needs a Metal device. Fails when it finds nothing to compare.
-gpu_check "shadows stay put" \
+gpu_check "shadows stay put, $LOOK" \
   "WORLD-FIXED-SHADOW regression: a fixed world point's shadow changes with the camera" "$BIN" --worldfixedtest
 # Ground-night regression (#117): at night the water sky-reflection was not day/night gated,
 # so water surfaces over the terrain washed pale toward the sun's E/W azimuth as the camera
 # turned (the player's view-direction-dependent night "ground" wash). Renders a fixed night
 # water view with the real shader vs the reflection forced off and FAILS if they differ at
 # night (the wash) or MATCH at day (daytime reflection lost). Needs a Metal device; self-skips.
-gpu_check "night ground" \
+gpu_check "night ground, $LOOK" \
   "GROUND-NIGHT regression: night water reflection washes the ground by view direction, #117" "$BIN" --groundnighttest
+done
+unset BF_LOOK
 # (The long-view VISTA shadow-sweep guard #118 is retired with the shadow map: a coverage ring
 #  cannot exist for world-space voxel shadows. The world-fixed guard above covers high vistas too.)
 # Perf smoke: a short measured run (the full gate is a 10-min M1 Air run).

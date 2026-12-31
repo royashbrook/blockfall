@@ -757,10 +757,11 @@ BF_API uint8_t   bf_trade_execute(bf_engine e, int32_t npc_id, uint32_t idx);
  * bf_world_create/load. Out-of-range values clamp to normal.               */
 BF_API void bf_set_difficulty(bf_engine e, int32_t difficulty);
 
-/* [MAIN] #362: light around a place, for what is not part of the land: people,
- * plants, the hand. Two bytes for every cell from `origin` up: light from the
- * sky and light from lamps, each 0 to 255. x runs first, then y, then z.
- * `cap` must be at least BF_LIGHT_BOX_BYTES. A pure read.                    */
+/* [MAIN] #362: light around a place, for everything that Fresh Morning, Honey
+ * Light and Picture Book draw there: land, people, plants, the hand. Two bytes
+ * for every cell from `origin` up: light from the sky and light from lamps,
+ * each 0 to 255. x runs first, then y, then z. `cap` must be at least
+ * BF_LIGHT_BOX_BYTES. A pure read.                                          */
 #define BF_LIGHT_BOX_XZ 64
 #define BF_LIGHT_BOX_Y 32
 #define BF_LIGHT_BOX_BYTES 262144u

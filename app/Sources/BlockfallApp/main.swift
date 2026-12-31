@@ -1487,6 +1487,8 @@ if CommandLine.arguments.contains("--dialogueprobe") {
     exit(0)
 }
 if CommandLine.arguments.contains("--insideouttest") { exit(runInsideOutTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--planttest") { exit(runPlantTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--lookwiretest") { exit(runLookWireTest() ? 0 : 1) }     // #362
 if CommandLine.arguments.contains("--flashtest") { exit(runFlashTest() ? 0 : 1) }     // #362
 if CommandLine.arguments.contains("--washouttest") {
     let ok = runWashoutTest()
@@ -1590,7 +1592,7 @@ if let idx = CommandLine.arguments.firstIndex(of: "--shot"), idx + 1 < CommandLi
     let ok = runPerfTest(seconds: 0, jsonPath: nil, shotPath: CommandLine.arguments[idx + 1])
     exit(ok ? 0 : 1)
 }
-// --looks <folder>: the same places in today's look and in each look under study (#362).
+// --looks <folder>: pictures of the same places in every look (#362).
 if let idx = CommandLine.arguments.firstIndex(of: "--looks"), idx + 1 < CommandLine.arguments.count {
     exit(runLookStudy(folder: CommandLine.arguments[idx + 1]) ? 0 : 1)
 }

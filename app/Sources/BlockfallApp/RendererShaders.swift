@@ -2515,7 +2515,7 @@ extension Renderer {
         return float4(skyCol, 1.0);
     }
 
-    #else   // a look under study (#362) draws land, water and sky its own way
+    #else   // Fresh Morning, Honey Light and Picture Book (#362) draw land, water and sky their own way
     \(Renderer.lookScene)
     #endif
 

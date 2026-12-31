@@ -75,14 +75,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var perfLogLastTime: CFTimeInterval = 0
     private var perfLogFrames = 0
     // Scene pipelines (chunk terrain + sky + underwater)
-    private var classicPasses, lookPasses: ScenePipelines!
-    private var scene: ScenePipelines { painted == nil ? classicPasses : lookPasses }
+    private var classicPasses, lookPasses: ScenePipelines?
+    private var scene: ScenePipelines { (painted == nil ? classicPasses : lookPasses)! }
+    private var preparing = false
+    /// Which shaders are loaded: Classic's, and those of the other looks.
+    var loaded: (classic: Bool, looks: Bool) { (classicPasses != nil, lookPasses != nil) }
     /// How the world is painted (#362). The picture follows at once, but never flashes.
     var look = Look.saved()
     private var painted: Look? { gate.look }
     private var gate = PictureGate()
     /// Off only where nobody can see the picture: for timings and headless pictures.
     var changesCalmly = true
+    /// Only for `--planttest`: every corner of every plant, also of those behind your back.
+    var plantsAsBefore = false
     private lazy var lampLight = LampLight(device)
     private lazy var plantCorners = PlantCorners(device)
     private var depthState: MTLDepthStencilState!
@@ -600,17 +605,41 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: Pipeline build
 
+    /// Whether Classic or the other looks can be drawn right away. If not, another thread makes the
+    /// shaders while the game goes on, and the answer is yes a moment later.
+    private func ready(painted: Bool, waiting: Bool) -> Bool {
+        if (painted ? lookPasses : classicPasses) != nil { return true }
+        guard let view = gameView, waiting || !preparing else { return false }
+        let device = self.device, screen = view.colorPixelFormat
+        func make() -> (ScenePipelines, MTLRenderPipelineState) {
+            do {
+                let lib = try device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: painted ? Look.all[0] : nil))
+                return (ScenePipelines(device, lib, colorFormat: screen, look: painted),
+                        EntityRenderer.shaders(device, painted: painted, colorFormat: .rgba16Float).1)
+            } catch { fatalError("shader compile failed: \(error)") }
+        }
+        func keep(_ made: (ScenePipelines, MTLRenderPipelineState)) {
+            if painted { lookPasses = made.0; entityRenderer.lookPipeline = made.1 }
+            else { classicPasses = made.0; entityRenderer.classicPipeline = made.1 }
+        }
+        if waiting { keep(make()); return true }
+        preparing = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let made = make()
+            DispatchQueue.main.async { if self != nil { keep(made) }; self?.preparing = false }
+        }
+        return false
+    }
+
     private func buildPipeline(colorFormat: MTLPixelFormat) {
         let src = Renderer.shaderSource
         let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: src, options: nil) }
+        do { lib = try device.makeLibrary(source: src, options: Look.options(for: look)) }
         catch { fatalError("shader compile failed: \(error)") }
 
-        classicPasses = ScenePipelines(device, lib, colorFormat: colorFormat)
-        do {
-            let painted = try device.makeLibrary(source: src, options: Look.options(for: Look.all[0]))
-            lookPasses = ScenePipelines(device, painted, colorFormat: colorFormat, look: true)
-        } catch { fatalError("look shader compile failed: \(error)") }
+        // Only what the game starts with. The rest comes when somebody asks for it, see `ready`.
+        let first = ScenePipelines(device, lib, colorFormat: colorFormat, look: look != nil)
+        if look == nil { classicPasses = first } else { lookPasses = first }
 
         let dd = MTLDepthStencilDescriptor()
         dd.depthCompareFunction = .less
@@ -1244,7 +1273,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         var frame = bf_render_frame()
         _ = bf_frame_acquire_render(e, &frame)
         adjustFrame?(&frame)
-        gate.pass(&frame, look: look, now: now, dt: dt, atOnce: !changesCalmly)
+        // Whoever pauses may be about to choose a look, so the others get ready then.
+        let nothingYet = (painted == nil ? classicPasses : lookPasses) == nil
+        let canPaint = ready(painted: look != nil, waiting: !changesCalmly || nothingYet)
+        if canPaint, worldPaused { _ = ready(painted: look == nil, waiting: false) }
+        gate.pass(&frame, look: canPaint ? look : painted, now: now, dt: dt, atOnce: !changesCalmly)
         var entityRoles = bf_entity_role_action_view()
         _ = bf_entity_role_actions(e, &entityRoles)
         var entityAppearances = bf_entity_appearance_view()
@@ -1542,7 +1575,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if row >= 0 {
                         var slot = row
                         let way = cone.way(to: inst.position)
-                        guard cone.mayShow(way) else { continue }
+                        guard cone.mayShow(way) || plantsAsBefore else { continue }
                         if painted != nil, inst.type == 5 || inst.type == 27, simd_length_squared(way) < 28 * 28 {
                             slot = Renderer.propRowCount + (inst.type == 5 ? 0 : 1)
                         }
@@ -1582,7 +1615,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                         rowPu.params.w = Float(Renderer.propRowVertsPerShape[row])
                         if painted != nil { enc.setCullMode(Renderer.propCullMode(row)) }
                         enc.setVertexBytes(&rowPu, length: MemoryLayout<PropUniforms>.stride, index: 1)
-                        plantCorners.draw(enc, row: row, count: bucket.count)
+                        if plantsAsBefore {
+                            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Renderer.propRowVertexCounts[row], instanceCount: bucket.count)
+                        } else { plantCorners.draw(enc, row: row, count: bucket.count) }
                         offsetBytes += bucket.count * stride
                     }
                 }
@@ -1934,7 +1969,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 passDesc.colorAttachments[0].clearColor  = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) {
                     enc.setRenderPipelineState(scene.composite)
-                painted?.bind(enc)
+                    painted?.bind(enc)
                     enc.setDepthStencilState(noDepthState)
                     enc.setCullMode(.none)
                     enc.setFragmentTexture(hdrColor,    index: 0)
@@ -1967,7 +2002,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 srp.colorAttachments[0].storeAction = .store
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: srp) {
                     enc.setRenderPipelineState(scene.composite)
-                painted?.bind(enc)
+                    painted?.bind(enc)
                     enc.setDepthStencilState(noDepthState)
                     enc.setCullMode(.none)
                     enc.setFragmentTexture(hdrColor,    index: 0)

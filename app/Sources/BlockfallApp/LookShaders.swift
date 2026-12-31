@@ -258,7 +258,7 @@ static float4 lkLand(LkNoises N, VOut in, constant WaterUniforms& wu, constant W
     col = lkGrey(N, K, col, in.sat, in.worldPos, n, dist, L.night);
 
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
-    return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
+    return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y, in.worldPos.y - rel.y)), 1.0);
 }
 
 // Land alone, from landVmain. A shader that never leaves out a pixel lets the chip skip what is hidden.
@@ -370,7 +370,7 @@ fragment float4 waterFmain(VOut in [[stage_in]],
     }
     float sat = clamp(in.sat, 0.85, 1.0);                // one sea everywhere, as in Classic
     col = mix(lkLuma(col) * K.paper.rgb, col, sat);
-    float haze = lkHaze(K, dist, in.worldPos.y);
+    float haze = lkHaze(K, dist, in.worldPos.y, in.worldPos.y - rel.y);
     return float4(mix(col, lkFar(L, ray), haze), mix(alpha, 1.0, haze));
 }
 
@@ -638,7 +638,7 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
     col += float3(in.col) * float3(0.34, 0.30, 0.32) * 0.10 * max(L.night, 1.0 - here.x);
     col = lkGrey(N, K, col, float(in.info.y), in.wp, n, dist, L.night);
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
-    return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.wp.y)), 1.0);
+    return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.wp.y, in.wp.y - rel.y)), 1.0);
 }
 fragment float4 propFmain(PropVOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
                           constant LkTable& K [[buffer(7)]], texture3d<uint, access::read> occ [[texture(0)]],
@@ -683,7 +683,7 @@ fragment float4 efmain(EOut in [[stage_in]],
     float rim = 1.0 - clamp(dot(n, -ray), 0.0, 1.0);
     body += (L.sky + L.sun * 0.25 * vis) * rim * rim * rim * clamp(n.y * 0.5 + 0.6, 0.0, 1.0) * 0.30 * here.x;
     body = lkGrey(N, K, body, clamp(in.sat, 0.0, 1.0), in.worldPos, n, dist, L.night);
-    return float4(mix(body, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
+    return float4(mix(body, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y, in.worldPos.y - in.rel.y)), 1.0);
 }
 """
 
