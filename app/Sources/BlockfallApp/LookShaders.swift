@@ -515,7 +515,8 @@ static float4 lkProp(PropVOut in, constant WaterUniforms& wu, constant LkTable& 
     if (kind == 1 || kind == 2) {
         // Leaves are not a smooth ball. Clumps catch the light one by one, the sun fades on its
         // way into the crown, and the edge is made of leaves.
-        float3 tilt = lkNoise3(in.wp * 1.7) - 0.5, leaf = float3(0.0);
+        float3 tilt = float3(0.0), leaf = float3(0.0);
+        if (dist < 92.0) tilt = (lkNoise3(in.wp * 1.7) - 0.5) * (1.0 - smoothstep(70.0, 92.0, dist));
         // Bunches of leaves. Further off they are bigger, and gone before they would be smaller
         // than a pixel and sparkle.
         float near = 1.0 - smoothstep(14.0, 40.0, dist), mid = 1.0 - smoothstep(48.0, 92.0, dist);
@@ -547,11 +548,17 @@ static float4 lkProp(PropVOut in, constant WaterUniforms& wu, constant LkTable& 
         float sun = 0.70, open = 0.80;
         if (grid && dist < 120.0) {
             float3 p = in.wp + tilt * 0.7 + leaf * 1.7;
-            float s1 = lkOcc(occ, wu, p + L.dir * 1.3), s2 = lkOcc(occ, wu, p + L.dir * 2.5), s3 = lkOcc(occ, wu, p + L.dir * 4.2);
+            float s1 = 0.0, s2 = 0.0, s3 = 0.0;
+            if (L.night < 1.0) {
+                s1 = lkOcc(occ, wu, p + L.dir * 1.3); s2 = lkOcc(occ, wu, p + L.dir * 2.5); s3 = lkOcc(occ, wu, p + L.dir * 4.2);
+            }
             float u1 = lkOcc(occ, wu, p + float3(0, 1.3, 0)), u2 = lkOcc(occ, wu, p + float3(0, 2.6, 0));
             // Which way is out of the crown: away from where the other leaves are.
-            const float3 q[4] = { float3(1, 1, 1), float3(-1, 1, -1), float3(1, -1, -1), float3(-1, -1, 1) };
-            for (int i = 0; i < 4; ++i) out -= q[i] * lkOcc(occ, wu, p + q[i] * 1.25);
+            float round = 1.0 - smoothstep(36.0, 60.0, dist);
+            if (round > 0.0) {
+                const float3 q[4] = { float3(1, 1, 1), float3(-1, 1, -1), float3(1, -1, -1), float3(-1, -1, 1) };
+                for (int i = 0; i < 4; ++i) out -= q[i] * lkOcc(occ, wu, p + q[i] * 1.25) * round;
+            }
             float fade = smoothstep(80.0, 120.0, dist);
             sun = mix(1.0 - (0.46 * s1 + 0.32 * s2 + 0.22 * s3), sun, fade);
             open = mix(1.0 - (0.34 * u1 + 0.26 * u2), open, fade);
