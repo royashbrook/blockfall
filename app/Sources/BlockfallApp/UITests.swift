@@ -45,6 +45,7 @@ final class UITests: NSObject {
             minimapArrow()
             loadedInTheBackground(device)
             leftAlone(device)
+            lookingForAHost()
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -55,9 +56,9 @@ final class UITests: NSObject {
 
     // ---- helpers -----------------------------------------------------------
 
-    private func begin(_ name: String) { section = name; print("uitest: \(name)") }
+    fileprivate func begin(_ name: String) { section = name; print("uitest: \(name)") }
 
-    private func check(_ ok: Bool, _ what: @autoclosure () -> String) {
+    fileprivate func check(_ ok: Bool, _ what: @autoclosure () -> String) {
         if !ok { failures += 1; print("  FAIL (\(section)): \(what())") }
     }
 
@@ -812,6 +813,62 @@ final class UITests: NSObject {
         check(!play { game.worldIsPaused }, "it must not pause under a player who is there")
         leave()
         check(game.worldIsPaused, "alone again, leaving the app must pause")
+    }
+}
+
+/// A game somebody advertises, and a search that asks nobody. The real ones use the wifi.
+private final class FakeService: NetService {
+    var note: [String: Data] = [:]
+    var stopped = false
+    override var addresses: [Data]? {
+        var a = sockaddr_in()
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = inet_addr("192.168.7.9")
+        return [withUnsafeBytes(of: a) { Data($0) }]
+    }
+    override func txtRecordData() -> Data? { note.isEmpty ? nil : NetService.data(fromTXTRecord: note) }
+    override func resolve(withTimeout: TimeInterval) {}
+    override func stop() { stopped = true }
+}
+private final class FakeSearch: NetServiceBrowser {
+    var on = false
+    override func searchForServices(ofType: String, inDomain: String) { on = true }
+    override func stop() { on = false }
+}
+
+extension UITests {
+    /// The search ends when it has found a host, and never finds this copy of the game itself.
+    fileprivate func lookingForAHost() {
+        begin("looking for a host")
+        let search = NetDiscovery(), browser = FakeSearch()
+        var found: [String] = [], older = 0
+        search.onHostFound = { ip, port in found.append("\(ip):\(port)") }
+        search.onOlderFound = { older += 1 }
+        func service(_ note: [String: Data]) -> FakeService {
+            let s = FakeService(domain: "local.", type: NetDiscovery.serviceType, name: "a Mac", port: 27355)
+            s.note = note
+            search.netServiceBrowser(browser, didFind: s, moreComing: false)
+            return s
+        }
+        search.browse(with: browser)
+        check(browser.on, "control: it searches")
+        search.netServiceDidResolveAddress(service(["id": Data(NetDiscovery.me.utf8)]))
+        check(found.isEmpty && browser.on, "it must not find itself")
+        // Version 0.1.0 says nothing about itself, and can't be joined any more.
+        search.netServiceDidResolveAddress(service([:]))
+        check(found.isEmpty && older == 1 && browser.on, "an older game must be told apart, and the search go on")
+        let first = service(["id": Data("one".utf8)]), second = service(["id": Data("two".utf8)])
+        search.netServiceDidResolveAddress(first)
+        check(found == ["192.168.7.9:27355"] && !browser.on, "it must stop at the first one, it found \(found)")
+        search.netServiceDidResolveAddress(second)
+        search.netServiceDidResolveAddress(first)
+        check(found.count == 1, "and never join again in the middle of a game, it found \(found)")
+        // The one they were with, and no other.
+        search.browse(with: browser, only: "two")
+        search.netServiceDidResolveAddress(service(["id": Data("one".utf8)]))
+        check(found.count == 1 && browser.on, "it must wait for the friend they lost")
+        search.netServiceDidResolveAddress(service(["id": Data("two".utf8)]))
+        check(found.count == 2 && !browser.on, "and find them")
     }
 }
 

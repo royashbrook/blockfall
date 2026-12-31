@@ -86,6 +86,8 @@ pub enum Ended {
     StayedHome,
     /// The host was away and is in another world now.
     OtherWorld,
+    /// The host's game speaks another version, see net.rs.
+    OtherVersion,
 }
 
 /// Bytes of chunks on their way to one client. The next ones wait until it has taken these
@@ -423,6 +425,22 @@ impl NetSession {
         }
     }
 
+    /// The host's game is of another version.
+    pub fn on_other_version(&mut self, world: &mut World) {
+        if self.role == NetRole::Host {
+            world.toast("Update Blockfall on both to play together.");
+        } else if self.ended.is_none() {
+            self.end(Ended::OtherVersion, world);
+        }
+    }
+
+    /// The host can be reached at another address now.
+    pub fn ask_again_now(&mut self) {
+        if self.lost.is_some() {
+            self.lost = Some(0.0);
+        }
+    }
+
     /// It is over for this client. They are alone in what they have of the host's world.
     fn end(&mut self, why: Ended, world: &mut World) {
         self.ended = Some(why);
@@ -432,6 +450,7 @@ impl NetSession {
             Ended::NoAnswer => world.toast("Could not join. Nobody answered."),
             Ended::StayedHome => {} // the world has said why
             Ended::OtherWorld => world.toast("Your friend is in another world now."),
+            Ended::OtherVersion => world.toast("Update Blockfall on both to play together."),
         }
     }
 
@@ -439,7 +458,8 @@ impl NetSession {
     pub fn on_payload(&mut self, peer: u16, _ch: NetChannel, data: &[u8], world: &mut World) {
         let mut r = PktReader::new(data);
         let Some(kind) = r.pkt_type() else { return };
-        if self.ended.is_some() {
+        // A client listens to the host they asked, and to nobody else.
+        if self.ended.is_some() || (self.role == NetRole::Client && self.host != Some(peer)) {
             return;
         }
         self.host_silent = 0.0;
@@ -510,6 +530,9 @@ impl NetSession {
     }
 
     fn on_welcome(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
+        if self.joined && self.lost.is_none() {
+            return None; // we are in, and did not ask
+        }
         let (seed, mode, coming, visit) = (r.get_u64()?, r.get_u8()?, r.get_u32()?, r.get_u64()?);
         let back = self.lost.take().is_some();
         if back && seed != world.world_seed() {

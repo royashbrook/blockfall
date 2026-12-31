@@ -457,6 +457,84 @@ fn nothing_is_written_to_a_guests_folder_while_they_visit() {
     }
 }
 
+/// While a guest waits for the host they asked, somebody else on the wifi says "welcome",
+/// knowing everything about the link there is to know. Only the host's word counts. After
+/// that, not even the host can move them to another world.
+#[test]
+fn only_the_host_that_was_asked_can_let_a_guest_in() {
+    use bfcore::ffi::*;
+    let d = std::env::temp_dir().join(format!("bf-asked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let content = std::ffi::CString::new(CONTENT).unwrap();
+    let save = std::ffi::CString::new(d.to_str().unwrap()).unwrap();
+    let ip = std::ffi::CString::new("127.0.0.1").unwrap();
+    let cfg = bf_engine_config {
+        abi_version: BF_ABI_VERSION,
+        world_seed: 0,
+        role: bf_session_role::BF_ROLE_SINGLEPLAYER,
+        start_mode: bf_game_mode::BF_MODE_CREATIVE,
+        render_distance_chunks: 4,
+        memory_budget_bytes: 0,
+        content_dir: content.as_ptr(),
+        save_dir: save.as_ptr(),
+        player_name: ip.as_ptr(),
+    };
+    let sockets = [(); 2].map(|_| {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.set_nonblocking(true).unwrap();
+        s
+    });
+    let outs: [Wire; 2] = Default::default();
+    let mut ends = [endpoint(&outs[0]), endpoint(&outs[1])];
+    let welcome = |seed: u64| {
+        let mut d = 2u16.to_le_bytes().to_vec();
+        d.extend_from_slice(&seed.to_le_bytes());
+        d.push(1);
+        d.extend_from_slice(&[0; 12]);
+        d
+    };
+    unsafe {
+        let mut err = bf_result::BF_OK;
+        let e = bf_engine_create(&cfg, &mut err);
+        assert_eq!(bf_world_new(e, 777), bf_result::BF_OK);
+        let port = sockets[0].local_addr().unwrap().port();
+        assert_eq!(bf_net_client_connect(e, ip.as_ptr(), port), bf_result::BF_OK);
+        let mut guest = None;
+        let mut play = |ends: &mut [(ReliableEndpoint, Inbox); 2], frames: i32| {
+            for i in 0..frames {
+                bf_frame_begin(e, &std::mem::zeroed(), 0.016);
+                let mut buf = [0u8; 2048];
+                while let Ok((n, from)) = sockets[0].recv_from(&mut buf) {
+                    guest = Some(from);
+                    ends.iter_mut().for_each(|end| end.0.on_datagram(&buf[..n]));
+                }
+                for (end, (socket, out)) in ends.iter_mut().zip(sockets.iter().zip(&outs)) {
+                    end.0.update(i as f64 * 0.016);
+                    for d in std::mem::take(&mut *out.borrow_mut()) {
+                        guest.map(|to| socket.send_to(&d, to));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let mut status = std::mem::zeroed();
+            bf_net_status_get(e, &mut status);
+            (status.state, world_of_engine(e).world_seed())
+        };
+        assert_eq!(play(&mut ends, 50), (bf_net_state::BF_NET_ASKING, 777));
+        ends[1].0.send(NetChannel::ReliableOrdered, &welcome(999));
+        let stranger = play(&mut ends, 100);
+        ends[0].0.send(NetChannel::ReliableOrdered, &welcome(SEED));
+        let host = play(&mut ends, 100);
+        ends[0].0.send(NetChannel::ReliableOrdered, &welcome(999));
+        let again = play(&mut ends, 100);
+        bf_engine_destroy(e);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(stranger, (bf_net_state::BF_NET_ASKING, 777), "after a stranger's welcome");
+        assert_eq!(host, (bf_net_state::BF_NET_JOINED, SEED), "control: the host's own welcome");
+        assert_eq!(again, (bf_net_state::BF_NET_JOINED, SEED), "a second welcome in the middle of the game");
+    }
+}
+
 /// Blocks from the guest's own world must not appear inside the host's world.
 #[test]
 fn guests_old_blocks_do_not_leak_into_the_hosts_world() {
@@ -853,50 +931,8 @@ fn departed_guest_does_not_cost_the_host_frame_time() {
     assert!(worst < 8.0, "worst frame spends {worst:.1} ms resending to a player who left");
 }
 
-/// H pressed again (or the host reopens the world and hosts again) while a guest is in.
+/// Anyone else on the Wi-Fi can send a guest a datagram.
 #[test]
-#[ignore = "#359"]
-fn hosting_again_does_not_silently_break_a_connected_guest() {
-    let wire: Wire = Default::default();
-    let back: Wire = Default::default();
-    let (mut host1, _) = endpoint(&wire);
-    let (mut guest, guest_got) = endpoint(&back);
-    for i in 0..5u8 {
-        host1.send(NetChannel::ReliableOrdered, &[i]);
-        guest.send(NetChannel::ReliableOrdered, &[i]);
-    }
-    for i in 0..60 {
-        let t = i as f64 * 0.016;
-        guest.update(t);
-        host1.update(t);
-        let w = std::mem::take(&mut *wire.borrow_mut());
-        w.iter().for_each(|d| guest.on_datagram(d));
-        let w = std::mem::take(&mut *back.borrow_mut());
-        w.iter().for_each(|d| host1.on_datagram(d));
-    }
-    assert_eq!((guest.unacked_count(), host1.unacked_count()), (0, 0), "control: settled");
-    let before = guest_got.borrow().len();
-    // wire_net() replaces the transport: same port, brand-new endpoint, guest unchanged.
-    let (mut host2, host_got) = endpoint(&wire);
-    host2.send(NetChannel::ReliableOrdered, b"host edit");
-    guest.send(NetChannel::ReliableOrdered, b"guest edit");
-    let mut now = 1.0;
-    for _ in 0..600 {
-        now += 0.016;
-        host2.update(now);
-        guest.update(now);
-        let w = std::mem::take(&mut *wire.borrow_mut());
-        w.iter().for_each(|d| guest.on_datagram(d));
-        let w = std::mem::take(&mut *back.borrow_mut());
-        w.iter().for_each(|d| host2.on_datagram(d));
-    }
-    let (g, h) = (guest_got.borrow().len() - before, host_got.borrow().len());
-    assert!(g == 1 && h == 1, "after re-hosting: guest got {g} of 1 host edits, host got {h} of 1 guest edits");
-}
-
-/// Anyone else on the Wi-Fi can send a guest a datagram; UdpTransport makes them a peer.
-#[test]
-#[ignore = "#359"]
 fn a_stranger_cannot_restart_the_guests_world() {
     let c = registry();
     let mut host = new_world(&c);
@@ -995,7 +1031,7 @@ fn odd_payloads_never_panic() {
 /// How fast do edits pile up for a sleeping or departed guest with NOBODY touching
 /// anything? (Regrowth alone.) Measurement, prints only.
 #[test]
-#[ignore = "#359, a measurement"]
+#[ignore = "a measurement"]
 fn measure_idle_edit_rate() {
     let c = registry();
     let mut host = new_world(&c);
@@ -1018,7 +1054,7 @@ fn measure_idle_edit_rate() {
 /// How often are two random worlds' homes close enough that a guest's old terrain
 /// (render distance 24 each) overlaps the host's home? Measurement, prints only.
 #[test]
-#[ignore = "#359, a measurement"]
+#[ignore = "a measurement"]
 fn measure_home_overlap() {
     let homes: Vec<(f32, f32)> = (1..=120u64)
         .map(|i| {

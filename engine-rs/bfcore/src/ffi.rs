@@ -126,6 +126,7 @@ struct Engine {
     net_inbox: NetQueue,
     net_pumped: std::time::Instant, // the last time; a paused game goes on hearing others
     net_ended: Option<Ended>,       // how the last visit to a friend ended
+    net_other_version: bool,        // someone can't play with us because of theirs
     player_appearance: bf_player_appearance,
 }
 
@@ -240,6 +241,7 @@ pub unsafe extern "C" fn bf_engine_create(
         net_inbox: std::rc::Rc::new(RefCell::new(Vec::new())),
         net_pumped: std::time::Instant::now(),
         net_ended: None,
+        net_other_version: false,
         player_appearance: bf_player_appearance::default(),
     });
     let raw = Box::into_raw(engine);
@@ -580,6 +582,12 @@ fn pump_net(e: &mut Engine) {
     for (peer, ch, payload) in std::mem::take(&mut *e.net_inbox.borrow_mut()) {
         session.on_payload(peer, ch, &payload, &mut e.world);
     }
+    if transport.other_version().is_some() != e.net_other_version {
+        e.net_other_version = !e.net_other_version;
+        if e.net_other_version {
+            session.on_other_version(&mut e.world);
+        }
+    }
     if transport.take_link_lost() {
         session.on_link_lost(&mut e.world);
     }
@@ -907,6 +915,7 @@ fn teardown_net(e: &mut Engine) {
         session.leave(&mut e.world);
     }
     e.net_ended = None;
+    e.net_other_version = false;
     e.session = None;
     e.transport = None;
     e.net_inbox.borrow_mut().clear();
@@ -921,6 +930,15 @@ pub unsafe extern "C" fn bf_net_host_start(e: bf_engine, port: u16) -> bf_result
         Some(e) => e,
         None => return bf_result::BF_ERR_BAD_ARG,
     };
+    let hosting = e.transport.as_ref().is_some_and(|t| t.is_host());
+    if hosting {
+        return bf_result::BF_OK; // whoever is here stays
+    }
+    if e.world.is_guest() {
+        set_err("this is the world of a friend");
+        return bf_result::BF_ERR_NET;
+    }
+    teardown_net(e);
     wire_net(e, crate::session::NetRole::Host);
     let ok = e.transport.as_mut().unwrap().start_host(port);
     if !ok {
@@ -945,6 +963,20 @@ pub unsafe extern "C" fn bf_net_client_connect(
         Some(e) => e,
         None => return bf_result::BF_ERR_BAD_ARG,
     };
+    if let (Some(session), Some(transport)) = (e.session.as_mut(), e.transport.as_mut()) {
+        if transport.is_host() && session.peer_count() > 0 {
+            set_err("others are in this world");
+            return bf_result::BF_ERR_NET;
+        }
+        if session.joined() {
+            if session.lost() {
+                transport.set_host(&host_str, port);
+                session.ask_again_now();
+            }
+            return bf_result::BF_OK;
+        }
+    }
+    teardown_net(e);
     wire_net(e, crate::session::NetRole::Client);
     let ok = e.transport.as_mut().unwrap().connect(&host_str, port);
     if !ok {
@@ -996,8 +1028,9 @@ pub unsafe extern "C" fn bf_net_status_get(e: bf_engine, out: *mut bf_net_status
             Some(Ended::NoAnswer) => BF_NET_NO_ANSWER,
             Some(Ended::StayedHome) => BF_NET_STAYED_HOME,
             Some(Ended::OtherWorld) => BF_NET_OTHER_WORLD,
+            Some(Ended::OtherVersion) => BF_NET_OTHER_VERSION,
         };
-        *out = bf_net_status { state, others: 0, arrived: 0.0 };
+        *out = bf_net_status { state, others: 0, arrived: 0.0, other_version: 0 };
         return;
     };
     let state = match (e.transport.as_ref().is_some_and(|t| t.is_host()), s.joined()) {
@@ -1006,7 +1039,7 @@ pub unsafe extern "C" fn bf_net_status_get(e: bf_engine, out: *mut bf_net_status
         (false, true) => BF_NET_JOINED,
         (false, false) => BF_NET_ASKING,
     };
-    *out = bf_net_status { state, others: s.peer_count(), arrived: s.arrived() };
+    *out = bf_net_status { state, others: s.peer_count(), arrived: s.arrived(), other_version: e.net_other_version.into() };
 }
 
 #[no_mangle]

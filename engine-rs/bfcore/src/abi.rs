@@ -641,6 +641,7 @@ pub enum bf_net_state {
     BF_NET_NO_ANSWER = 11,
     BF_NET_STAYED_HOME = 12,
     BF_NET_OTHER_WORLD = 13,
+    BF_NET_OTHER_VERSION = 14,
 }
 
 #[repr(C)]
@@ -649,6 +650,7 @@ pub struct bf_net_status {
     pub state: bf_net_state,
     pub others: u32,
     pub arrived: f32,
+    pub other_version: u8,
 }
 
 /// Event sink: void (*bf_event_fn)(void* user, const bf_event* ev).

@@ -1119,7 +1119,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func startHost() {
         guard let e = engine else { return }
-        _ = bf_net_host_start(e, UInt16(coopPort))
+        guard bf_net_host_start(e, UInt16(coopPort)) == BF_OK else { return }
         discovery.publish(port: coopPort)
     }
     func joinLAN() {
@@ -1237,6 +1237,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func shutdown() {
         guard let e = engine else { return }
+        discovery.stopPublishing()
+        discovery.stopBrowsing()
         unseenFrames?.invalidate()
         if let stayAwake { ProcessInfo.processInfo.endActivity(stayAwake) }
         stayAwake = nil

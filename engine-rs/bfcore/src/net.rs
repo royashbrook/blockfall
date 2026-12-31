@@ -389,7 +389,7 @@ pub struct UdpTransport {
     receiver: Option<ReceiveCallback>,
     outbox: Shared<(SocketAddr, Vec<u8>)>,
     inbox: Shared<(u32, NetChannel, Vec<u8>)>,
-    other_version: Option<u16>,
+    other_version: Option<(u16, f64)>, // and when
     answered_at: f64, // the last time we told another version which one we speak
 }
 
@@ -436,7 +436,7 @@ impl UdpTransport {
     /// The host becomes peer 1.
     pub fn connect(&mut self, host: &str, port: u16) -> bool {
         self.is_host = false;
-        self.host = (host, port).to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4));
+        self.host = Self::find(host, port);
         self.reconnect();
         self.host.is_some() && self.socket.is_some()
     }
@@ -470,9 +470,21 @@ impl UdpTransport {
         self.peers.len() as u32
     }
 
-    /// The version someone else spoke who can't play with us because of it.
+    /// The version someone spoke in the last half minute who can't play with us because of it.
     pub fn other_version(&self) -> Option<u16> {
-        self.other_version
+        let now = self.started.elapsed().as_secs_f64();
+        self.other_version.filter(|&(_, at)| now - at < 30.0).map(|(version, _)| version)
+    }
+
+    /// As a guest: ask for the host at another address from now on.
+    pub fn set_host(&mut self, host: &str, port: u16) {
+        if let Some(addr) = Self::find(host, port) {
+            self.host = Some(addr);
+        }
+    }
+
+    fn find(host: &str, port: u16) -> Option<SocketAddr> {
+        (host, port).to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)
     }
 
     /// Someone left. If they come back, they are somebody new.
@@ -518,11 +530,14 @@ impl UdpTransport {
 
     fn on_datagram(&mut self, d: &[u8], from: SocketAddr, now: f64) {
         let known = self.peers.iter().position(|p| p.addr == from);
+        if !self.is_host && known.is_none() {
+            return; // a guest talks to nobody but the host
+        }
         match version_of(d) {
             None => return,
             Some(NET_VERSION) => {}
             Some(other) => {
-                self.other_version = Some(other);
+                self.other_version = Some((other, now));
                 if d[7] & FLAG_OTHER_VERSION == 0 && now - self.answered_at > 0.2 {
                     self.answered_at = now;
                     self.answer(from, FLAG_ACK_ONLY | FLAG_OTHER_VERSION, 0);

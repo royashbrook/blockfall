@@ -513,8 +513,12 @@ BF_API bf_result bf_set_event_callback(bf_engine e, bf_event_fn fn, void* user);
  * in formats.md §3. All of it runs in bf_frame_begin, also with real_dt 0, so the others
  * think a game is gone that does not call it for 10 seconds. Joining saves the player's
  * own world first and leaves it alone from then on. */
+/* Lets others in. When it does already, nothing changes. BF_ERR_NET when the port is taken,
+ * or when this is somebody else's world. */
 BF_API bf_result bf_net_host_start(bf_engine e, uint16_t port);
-/* Asks to join. bf_net_status_get says how it goes. */
+/* Asks to join. bf_net_status_get says how it goes. In a friend's world already this
+ * changes nothing, except where to look for the host when it is lost. BF_ERR_NET while
+ * others are in this player's own world. */
 BF_API bf_result bf_net_client_connect(bf_engine e, const char* host, uint16_t port);
 /* Says goodbye to the others. bf_engine_destroy does too. */
 BF_API bf_result bf_net_stop(bf_engine e);
@@ -532,13 +536,16 @@ typedef enum bf_net_state {
     BF_NET_HOST_LEFT   = 10,
     BF_NET_NO_ANSWER   = 11,
     BF_NET_STAYED_HOME = 12,  /* the player's own world could not be saved        */
-    BF_NET_OTHER_WORLD = 13   /* the host came back with another world            */
+    BF_NET_OTHER_WORLD = 13,  /* the host came back with another world            */
+    BF_NET_OTHER_VERSION = 14 /* of the game: both should update                  */
 } bf_net_state;
 
 typedef struct bf_net_status {
     bf_net_state state;
     uint32_t     others;
     float        arrived;     /* 0 to 1                                           */
+    bf_bool      other_version; /* as a host: somebody with another version of   */
+                                /* the game tried to join in the last half minute */
 } bf_net_status;
 BF_API void      bf_net_status_get(bf_engine e, bf_net_status* out);
 BF_API bf_result bf_player_appearance_set(bf_engine e, const bf_player_appearance* appearance);

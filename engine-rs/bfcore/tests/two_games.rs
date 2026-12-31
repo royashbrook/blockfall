@@ -70,6 +70,7 @@ fn a_game_of_its_own() {
         assert_eq!(bf_world_load(e), bf_result::BF_OK);
         let mut worst = Duration::ZERO;
         let mut players = 0;
+        let mut port = 0;
         loop {
             let start = Instant::now();
             bf_frame_begin(e, &input, 1.0 / 60.0);
@@ -87,7 +88,16 @@ fn a_game_of_its_own() {
                 let n: Vec<i32> = words[1..].iter().map(|w| w.parse().unwrap()).collect();
                 let w = world_of_engine(e);
                 let answer = match words[0] {
-                    "host" => format!("{:?}", bf_net_host_start(e, n[0] as u16)),
+                    "host" => {
+                        port = n[0];
+                        format!("{:?}", bf_net_host_start(e, n[0] as u16))
+                    }
+                    "port" => port.to_string(),
+                    "state" | "other_version" => {
+                        let mut s = std::mem::zeroed();
+                        bf_net_status_get(e, &mut s);
+                        if words[0] == "state" { format!("{:?}", s.state) } else { s.other_version.to_string() }
+                    }
                     "join" => format!("{:?}", bf_net_client_connect(e, ip.as_ptr(), n[0] as u16)),
                     "stop" => format!("{:?}", bf_net_stop(e)),
                     "others" => bf_net_peer_count(e).to_string(),
@@ -152,7 +162,10 @@ struct Game {
 impl Game {
     /// Start a game on a folder of its own, with a world in it or without one.
     fn start(name: &str) -> Game {
-        let folder = folder(name);
+        Self::start_in(folder(name))
+    }
+
+    fn start_in(folder: String) -> Game {
         let mut process = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "a_game_of_its_own", "--nocapture"])
             .env("BF_GAME", &folder)
@@ -211,12 +224,16 @@ fn port() -> u16 {
 /// Save a world with this many changed chunks around home, a brick on the ground in each.
 /// Says where the farthest one is.
 fn build(name: &str, chunks: usize) -> (i32, i32, i32) {
+    build_seed(name, chunks, SEED)
+}
+
+fn build_seed(name: &str, chunks: usize, seed: u64) -> (i32, i32, i32) {
     let content = Box::leak(Box::new(ContentRegistry::new()));
     assert!(content.load(CONTENT));
     let mut w = World::new(Some(TerrainGen::new()));
     w.set_mode(bf_game_mode::BF_MODE_CREATIVE);
     w.set_content(content);
-    w.init_world(SEED);
+    w.init_world(seed);
     let (x, _, z, _) = w.get_player();
     let (mut last, mut n) = ((0, 0, 0), 0);
     for r in 0i32.. {
@@ -227,7 +244,7 @@ fn build(name: &str, chunks: usize) -> (i32, i32, i32) {
                     return last;
                 }
                 let (x, z) = ((x as i32 + dx * 16) & 32767, (z as i32 + dz * 16) & 32767);
-                last = (x, worldgen::worldgen_surface_height(x, z, SEED) + 1, z);
+                last = (x, worldgen::worldgen_surface_height(x, z, seed) + 1, z);
                 w.debug_edit(last.0, last.1, last.2, world::BRICK);
                 n += 1;
             }
@@ -353,6 +370,91 @@ fn after_a_long_sleep_they_find_each_other_again() {
             }
         }
     }
+}
+
+/// H pressed again, J pressed by the host or in the middle of a visit: nothing happens.
+#[test]
+fn hosting_again_does_not_silently_break_a_connected_guest() {
+    let mut games = together("again", 1);
+    let port: u16 = games[0].ask("port").parse().unwrap();
+    assert_eq!(games[0].ask(&format!("host {port}")), "BF_OK");
+    assert_eq!(games[0].ask(&format!("join {port}")), "BF_ERR_NET", "nobody can join themselves");
+    assert_eq!(games[1].ask(&format!("join {port}")), "BF_OK");
+    assert_eq!(games[1].ask(&format!("host {port}")), "BF_ERR_NET", "it is not the guest's world to share");
+    let ((a, seen_a), (b, seen_b)) = (brick(800, 70, 800), brick(840, 70, 800));
+    games[0].ask(&a);
+    games[1].ask(&b);
+    games[1].wait_for(&seen_a, "8", 2.0);
+    games[0].wait_for(&seen_b, "8", 2.0);
+    for g in &mut games {
+        assert_eq!((g.ask("others"), g.ask("players")), ("1".into(), "1".into()));
+    }
+}
+
+/// The host's game crashes, is started again and hosts the same world. The guest gets back
+/// in without doing anything, and what the host had saved is what counts.
+#[test]
+fn a_guest_gets_back_to_a_host_that_was_started_again() {
+    let mut games = together("restart", 1);
+    let port = games[0].ask("port");
+    games[1].ask("stand 700 90 700");
+    let ((saved, see_saved), (unsaved, see_unsaved)) = (brick(700, 70, 700), brick(740, 70, 700));
+    games[0].ask(&saved);
+    assert_eq!(games[0].ask("save"), "BF_OK");
+    games[0].ask(&unsaved);
+    games[1].wait_for(&see_unsaved, "8", 2.0);
+    games[0].process.kill().unwrap();
+    games[0].process.wait().unwrap();
+    let folder = std::mem::take(&mut games[0].folder); // or it would be deleted
+    games[0] = Game::start_in(folder);
+    assert_eq!(games[0].ask(&format!("host {port}")), "BF_OK");
+    let seconds = games[0].wait_for("others", "1", 15.0);
+    println!("back after {seconds:.1} s");
+    games[1].wait_for("players", "1", 5.0);
+    games[1].wait_for(&see_saved, "8", 5.0);
+    assert_eq!(games[1].ask(&see_unsaved), "0", "the host does not have this one any more");
+    assert_eq!(games[1].ask("where"), "700");
+    // With another world it is not the visit they were on.
+    games[0].process.kill().unwrap();
+    games[0].process.wait().unwrap();
+    std::fs::remove_dir_all(&games[0].folder).unwrap();
+    build_seed("restart-host", 1, 99);
+    let folder = std::mem::take(&mut games[0].folder);
+    games[0] = Game::start_in(folder);
+    assert_eq!(games[0].ask("seed"), "99", "control: another world");
+    assert_eq!(games[0].ask(&format!("host {port}")), "BF_OK");
+    games[1].wait_for("state", "BF_NET_OTHER_WORLD", 15.0);
+    assert_eq!(games[1].ask("seed"), "1337");
+    games[0].wait_for("others", "0", 5.0);
+}
+
+/// Another version of the game hosts, or knocks. Both are told, and nobody goes anywhere.
+#[test]
+fn another_version_is_told_apart() {
+    let other = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    other.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut game = Game::start("version");
+    assert_eq!(game.ask(&format!("join {}", other.local_addr().unwrap().port())), "BF_OK");
+    let mut buf = [0u8; 2048];
+    let (n, from) = other.recv_from(&mut buf).unwrap();
+    assert!(n > 42 && buf[..4] == *b"BFNW", "control: it asks");
+    // What a newer host answers: its own version, and the flag that says why.
+    buf[4] += 1;
+    buf[7] = 0x81;
+    other.send_to(&buf[..42], from).unwrap();
+    game.wait_for("state", "BF_NET_OTHER_VERSION", 2.0);
+    assert_eq!(game.ask("seed"), "1337", "they stay at home");
+    // And now somebody with an older one knocks here.
+    let port = port();
+    assert_eq!(game.ask(&format!("host {port}")), "BF_OK");
+    assert_eq!(game.ask("other_version"), "0");
+    let mut hello = b"BFNW\x01\x00\x00\x00\x01\x00\x00\x00".to_vec();
+    hello.resize(24, 0);
+    hello[22] = 2;
+    hello.extend_from_slice(&[1, 0]);
+    other.send_to(&hello, ("127.0.0.1", port)).unwrap();
+    game.wait_for("other_version", "1", 2.0);
+    assert_eq!((game.ask("state"), game.ask("others")), ("BF_NET_HOSTING".into(), "0".into()));
 }
 
 /// The iPad app goes to the background and comes back: at once, whoever hosts.

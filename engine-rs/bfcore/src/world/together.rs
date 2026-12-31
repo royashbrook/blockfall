@@ -12,6 +12,11 @@ const MOST_CHUNKS: usize = 100_000;
 const MOST_VILLAGES: usize = 1024;
 
 impl<'c> World<'c> {
+    /// Is this the world of a friend?
+    pub(crate) fn is_guest(&self) -> bool {
+        self.guest
+    }
+
     /// Is there room for a block or chunk of another player's here?
     pub(super) fn takes_from_others(&self, y: i32, cc: ChunkCoord) -> bool {
         HEIGHTS.contains(&y) && (self.edited.len() < MOST_CHUNKS || self.edited.contains(&cc))
