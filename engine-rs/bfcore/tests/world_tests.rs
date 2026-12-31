@@ -4959,3 +4959,39 @@ fn trade_buy_and_sell_roundtrip() {
     assert!(!w.trade_execute(2, 0), "builder does not trade");
     assert!(!w.trade_execute(4, 9), "bad offer index");
 }
+
+// ============================================================================
+// Light around a place, for people, plants and the hand (#362).
+// ============================================================================
+#[test]
+fn light_box_shows_a_lamp_and_changes_nothing() {
+    let mut w = World::new(None);
+    w.debug_set_sync_streaming(true);
+    w.set_allocator(allocator());
+    w.generate_test_world();
+    w.debug_edit(8, 9, 8, world::GLOW);
+    let zero: bf_frame_input = unsafe { std::mem::zeroed() };
+    let mut draws: Vec<bf_draw_item> = Vec::new();
+    let mut shadow: Vec<bf_draw_item> = Vec::new();
+    let mut props: Vec<bf_prop_instance> = Vec::new();
+    let mut f = empty_frame();
+    w.update(&zero, 0.016);
+    w.build_frame(&mut f, &mut draws, &mut shadow, &mut props, 0.0);
+
+    let origin = IVec3 { x: -20, y: 0, z: -20 };
+    let mut out = vec![0u8; world::LIGHT_BOX_BYTES];
+    w.fill_light_box(origin, &mut out);
+    let at = |x: i32, y: i32, z: i32| {
+        let i = (((z - origin.z) * world::LIGHT_BOX_Y + (y - origin.y)) * world::LIGHT_BOX_XZ + (x - origin.x)) as usize * 2;
+        (out[i], out[i + 1])
+    };
+    assert_eq!(at(9, 9, 8).0, 255, "open air has the whole sky");
+    assert!(at(9, 9, 8).1 > at(12, 9, 8).1, "lamp light falls off");
+    assert!(at(12, 9, 8).1 > 0, "lamp light reaches a few blocks");
+    assert!(at(8, 7, 8).1 > 0, "the ground below the lamp borrows light from the air above");
+    assert_eq!(w.debug_block_at(8, 9, 8), world::GLOW, "a read leaves the world alone");
+
+    let mut again = vec![0u8; world::LIGHT_BOX_BYTES];
+    w.fill_light_box(origin, &mut again);
+    assert_eq!(out, again, "two reads give the same light");
+}
