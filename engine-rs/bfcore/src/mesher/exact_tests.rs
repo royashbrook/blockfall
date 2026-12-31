@@ -417,3 +417,119 @@ fn real_terrain() {
     rig.report("real terrain, full store and engine snapshot");
     assert!(rig.tally.meshed >= 1000 && biomes.len() == 7);
 }
+
+/// Next to a chunk, in the order of `light_chunk`'s faces.
+const SIDES: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+
+fn beside(c: ChunkCoord, f: usize) -> ChunkCoord {
+    let (x, y, z) = SIDES[f];
+    ChunkCoord { x: c.x + x, y: c.y + y, z: c.z + z }
+}
+
+/// A face behind leaves shows light from up to four cells inside the next chunk (#363). Light and
+/// mesh chunks in random order, again wherever lighting says that a neighbour changed, the way
+/// the engine does. Then every mesh must be what it would be if it were made now, after lamps
+/// have come and gone too.
+#[test]
+fn leaves_at_a_border_show_the_same_light_in_any_order() {
+    let mut mesher = GreedyMesher::new();
+    let (mut passes, mut wrong) = (0, 0);
+    for seed in 1..=8u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut store = Store::default();
+        let mut at = Vec::new();
+        for i in 0..27 {
+            let c = ChunkCoord { x: 5 + i % 3, y: i / 3 % 3, z: 5 + i / 9 };
+            let mut ch = PaletteChunk::new(c, 0);
+            for i in 0..4096 {
+                let (x, y, z) = (i % 16, i / 16 % 16, i / 256);
+                let border = [x, y, z].iter().any(|&k| !(4..12).contains(&k));
+                ch.set(x, y, z, match r.below(100) {
+                    0..=39 if border => 5,
+                    40..=59 => 3,
+                    _ => 0,
+                });
+            }
+            store.chunks.insert(ch);
+            at.push(c);
+        }
+        let mut shown = std::collections::HashMap::new();
+        let mut dirty = at.clone();
+        for round in 0..4 {
+            while !dirty.is_empty() {
+                let c = dirty.swap_remove(r.below(dirty.len() as u64) as usize);
+                let faces = light_chunk(&mut store.chunks, c);
+                for n in (0..6).filter(|f| faces >> f & 1 != 0).map(|f| beside(c, f)) {
+                    if at.contains(&n) && !dirty.contains(&n) {
+                        dirty.push(n);
+                    }
+                }
+                shown.insert(c, mesher.mesh(c, &store, false).1);
+                passes += 1;
+            }
+            wrong += at.iter().filter(|&&c| shown[&c] != mesher.mesh(c, &store, false).1).count();
+            // Lamps inside the chunks, so that no neighbour has to be told about the block itself.
+            for _ in 0..6 {
+                let c = at[r.below(27) as usize];
+                let [x, y, z] = [0; 3].map(|_| 1 + r.below(14) as usize);
+                let ch = store.chunks.get_mut(c).unwrap();
+                match (ch.get(x, y, z), round % 2) {
+                    (0, _) => ch.set(x, y, z, 35),
+                    (35, 1) => ch.set(x, y, z, 0),
+                    _ => continue,
+                }
+                if !dirty.contains(&c) {
+                    dirty.push(c);
+                }
+            }
+        }
+    }
+    println!("LEAVES {passes} passes, {wrong} meshes with old light");
+    assert_eq!(wrong, 0, "meshes with old light, of {}", 8 * 4 * 27);
+}
+
+/// The neighbour is told about light behind leaves if its mesh changes, and only then, or filling
+/// the view would mesh chunks for nothing. A tunnel through rock crosses a border: leaves on both
+/// sides of it, rock or air behind them on the near side, and a lamp put down on the far side.
+#[test]
+fn a_neighbour_is_told_of_light_behind_leaves_only_if_it_shows() {
+    let mut mesher = GreedyMesher::new();
+    let mut told = 0;
+    for f in 0..6 {
+        // The cell `k` steps inside the border that faces `f`.
+        let cell = |f: usize, k: usize| {
+            let mut p = [8; 3];
+            p[f / 2] = if f % 2 == 0 { 15 - k } else { k };
+            (p[0], p[1], p[2])
+        };
+        let lamp_side = ChunkCoord { x: 5, y: 1, z: 5 };
+        let near = beside(lamp_side, f);
+        for (behind, ahead, end) in (0..=5).flat_map(|b| (1..=5).flat_map(move |a| [(b, a, 3), (b, a, 0)])) {
+            let mut store = Store::default();
+            for c in std::iter::once(lamp_side).chain((0..6).map(|f| beside(lamp_side, f))) {
+                store.chunks.insert(PaletteChunk::new(c, 3));
+            }
+            let set = |store: &mut Store, c, (x, y, z): (usize, usize, usize), id| {
+                store.chunks.get_mut(c).unwrap().set(x, y, z, id)
+            };
+            (0..behind).for_each(|k| set(&mut store, near, cell(f ^ 1, k), 5));
+            set(&mut store, near, cell(f ^ 1, behind), end);
+            (0..ahead).for_each(|k| set(&mut store, lamp_side, cell(f, k), 5));
+            (ahead..ahead + 2).for_each(|k| set(&mut store, lamp_side, cell(f, k), 0));
+            for c in [near, lamp_side, near, lamp_side] {
+                light_chunk(&mut store.chunks, c);
+            }
+            let before = mesher.mesh(near, &store, false).1;
+            set(&mut store, lamp_side, cell(f, ahead + 1), 35);
+            let faces = light_chunk(&mut store.chunks, lamp_side);
+            let shows = mesher.mesh(near, &store, false).1 != before;
+            assert_eq!(
+                faces,
+                (shows as u8) << f,
+                "side {f}, {behind} leaves in front of block {end}, {ahead} leaves before the light"
+            );
+            told += shows as usize;
+        }
+    }
+    assert_eq!(told, 6 * (4 + 3 + 2 + 1), "the light shows when it is at most five steps from the rock");
+}

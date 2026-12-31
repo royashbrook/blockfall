@@ -190,6 +190,8 @@ impl<'c> World<'c> {
             mesh_inflight: HashSet::new(),
             pending_gen_results: Vec::new(),
             pending_mesh_results: Vec::new(),
+            mesh_batch: Vec::new(),
+            mesh_batch_view: MeshBatchView::default(),
             stream_spent: std::time::Duration::ZERO,
             unlit_far_meshes: HashSet::new(),
             mesh_versions: HashMap::new(),
