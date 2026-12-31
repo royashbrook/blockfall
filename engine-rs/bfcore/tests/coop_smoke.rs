@@ -182,6 +182,7 @@ fn coop_smoke_localhost() {
 
     // Client places a block; host must receive + apply it (round-trip the other
     // direction, with the host relaying it back to all clients).
+    client.world.debug_set_camera(72.0, 62.0, 70.0, 0.0, 0.0);
     let stone: u16 = world::STONE;
     client.world.debug_edit(72, 60, 70, stone);
     let mut got_client_edit = false;

@@ -268,6 +268,8 @@ fn coop_join_replicate_converge() {
         y: 60,
         z: 50,
     }; // air above terrain in all worlds
+    c1.debug_set_camera(50.0, 62.0, 50.0, 0.0, 0.0);
+    c2.debug_set_camera(50.0, 62.0, 50.0, 0.0, 0.0);
     c1.debug_edit(p.x, p.y, p.z, glow);
     pump(
         40, &mut eps, &mut hs, &mut cs1, &mut cs2, &mut host, &mut c1, &mut c2,

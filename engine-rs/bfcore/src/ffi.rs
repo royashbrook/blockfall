@@ -607,6 +607,9 @@ fn pump_net(e: &mut Engine) {
     for peer in session.take_gone() {
         transport.drop_peer(u32::from(peer));
     }
+    if transport.is_host() {
+        transport.sort_out(|peer| session.is_here(peer as u16));
+    }
     if let Some(why) = session.ended() {
         teardown_net(e);
         e.net_ended = Some(why);
@@ -927,7 +930,7 @@ fn teardown_net(e: &mut Engine) {
     e.net_inbox.borrow_mut().clear();
     e.net_outbox.borrow_mut().clear();
     // Drop the edit callback the session installed (no closure, no replication).
-    e.world.clear_edit_callback();
+    e.world.clear_news_callback();
 }
 
 #[no_mangle]

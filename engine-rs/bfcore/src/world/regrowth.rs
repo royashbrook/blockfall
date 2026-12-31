@@ -51,7 +51,8 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn maintain_regrowth(&mut self, dt: f32) {
-        if self.gen.is_none() {
+        // What a friend's land does by itself it does in the friend's game.
+        if self.gen.is_none() || self.guest {
             return;
         }
         self.regrow_timer -= dt;

@@ -4959,3 +4959,41 @@ fn trade_buy_and_sell_roundtrip() {
     assert!(!w.trade_execute(2, 0), "builder does not trade");
     assert!(!w.trade_execute(4, 9), "bad offer index");
 }
+
+/// In a friend's world the creatures here are this player's own. They must leave the friend's
+/// villages and land as they are (#359).
+#[test]
+fn a_guests_creatures_change_nothing_in_the_friends_world() {
+    for guest in [false, true] {
+        let (mut w, ax, az, surf) = prepared_settlement_defense(1);
+        w.debug_set_village_lights(ax, az, 8);
+        if guest {
+            w.debug_visit_a_friend();
+        }
+        let (gx, gy) = (ax + 8, surf as i32 + 1);
+        w.debug_spawn_smudgeling_at(ax, az, gx as f32 + 1.0, surf + 1.0, az as f32 + 0.5, gx, gy, az, true);
+        w.debug_update_creatures(0.05);
+        assert_eq!(w.debug_village_lights(ax, az), if guest { 8 } else { 7 }, "guest: {guest}");
+
+        // Snow under the feet of an animal.
+        let (x, z) = (ax + 30, az);
+        let ground = worldgen::worldgen_surface_height(x, z, w.debug_seed()) + 12;
+        for dx in -3..=3 {
+            for dz in -3..=3 {
+                w.debug_edit(x + dx, ground, z + dz, 3);
+                w.debug_edit(x + dx, ground + 1, z + dz, 12);
+            }
+        }
+        w.debug_clear_creatures();
+        w.debug_spawn_creature_at(x as f32 + 0.5, ground as f32 + 1.0, z as f32 + 0.5, 0.0, 1.0);
+        for _ in 0..40 {
+            w.debug_update_creatures(0.05);
+        }
+        let prints = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz)))
+            .filter(|(dx, dz)| w.debug_block_at(x + dx, ground + 1, z + dz) == 54).count();
+        assert_eq!(prints > 0, !guest, "{prints} footprints, guest: {guest}");
+        // Nor do villages grow by themselves there.
+        w.debug_set_village_tier(ax, az, 3);
+        assert_eq!(w.debug_village_raw_tier(ax, az) == 3, !guest);
+    }
+}

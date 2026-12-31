@@ -1,5 +1,7 @@
 use super::*;
 
+/// Chests a host opens for others.
+const MOST_CHESTS_FOR_OTHERS: usize = 10_000;
 /// Chests a guest keeps in mind.
 const MOST_CHESTS: usize = 100_000;
 
@@ -18,25 +20,6 @@ impl Default for ChestData {
             filled: false,
         }
     }
-}
-
-/// What a player who is a guest wants done with a chest. The host does it, one request
-/// after the other, so two people at one chest can't take the same thing.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ChestWish {
-    /// This much of what the guest saw in the slot.
-    Take(u8, ItemStack),
-    /// Out of the guest's backpack already.
-    Put(ItemStack),
-    /// The guest breaks it.
-    Empty,
-}
-
-/// What the session has to hear about chests.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ChestNews {
-    Changed(IVec3),
-    Wish(IVec3, ChestWish),
 }
 
 impl ChestData {
@@ -190,7 +173,7 @@ impl<'c> World<'c> {
             self.last_chest_open = None;
         }
         if self.asks_the_host() {
-            self.tell_about_chest(ChestNews::Wish(t, ChestWish::Empty));
+            self.did(Deed::Empty { at: t });
             return;
         }
         self.ensure_chest(t);
@@ -229,7 +212,7 @@ impl<'c> World<'c> {
             } else {
                 self.chests.remove(&(t.x, t.y, t.z));
             }
-            self.tell_about_chest(ChestNews::Changed(t));
+            self.tell(News::Chest(t));
         }
     }
 
@@ -270,7 +253,7 @@ impl<'c> World<'c> {
             let room = self.inv.clone().map_or(0, |mut inv| src.count - Self::add_to(&mut inv, src));
             if room > 0 {
                 let part = ItemStack { count: room, ..src };
-                self.tell_about_chest(ChestNews::Wish(w, ChestWish::Take(slot as u8, part)));
+                self.did(Deed::Take { at: w, slot: slot as u8, stack: part });
             }
             return room > 0;
         }
@@ -287,7 +270,7 @@ impl<'c> World<'c> {
             let nm = self.item_name(src.item);
             self.notify_quest("collect_item", &nm);
             self.dirty_chest_if_occupancy_changed(w, was_nonempty);
-            self.tell_about_chest(ChestNews::Changed(w));
+            self.tell(News::Chest(w));
         }
         moved
     }
@@ -324,107 +307,67 @@ impl<'c> World<'c> {
             }
             if asks {
                 let part = ItemStack { count: held.count - remaining, ..held };
-                self.tell_about_chest(ChestNews::Wish(w, ChestWish::Put(part)));
+                self.did(Deed::Put { at: w, slot: inv_slot as u8, stack: part });
             } else {
                 self.dirty_chest_if_occupancy_changed(w, was_nonempty);
-                self.tell_about_chest(ChestNews::Changed(w));
+                self.tell(News::Chest(w));
             }
         }
         moved
     }
 
-    fn max_stack(&self, item: ItemId) -> u16 {
+    pub(super) fn max_stack(&self, item: ItemId) -> u16 {
         self.content.map(|c| c.item_max_stack(item)).filter(|&m| m > 0).unwrap_or(64)
     }
 
     /// Returns how many did not fit.
-    fn add_to(inv: &mut Inventory, stack: ItemStack) -> u16 {
+    pub(super) fn add_to(inv: &mut Inventory, stack: ItemStack) -> u16 {
         (0..stack.count).find(|_| !inv.add(ItemStack { count: 1, ..stack })).map_or(0, |n| stack.count - n)
     }
 
     // ---- playing together (#359) -----------------------------------------
 
-    fn asks_the_host(&self) -> bool {
-        self.guest && self.chest_cb.is_some()
-    }
-
-    fn tell_about_chest(&mut self, news: ChestNews) {
-        if let Some(cb) = self.chest_cb.as_mut() {
-            cb(news);
-        }
-    }
-
-    pub fn set_chest_callback(&mut self, cb: ChestCb) {
-        self.chest_cb = Some(cb);
-    }
-
-    /// As the host: do what a guest wishes. Returns what the guest gets, which for Put is
-    /// what did not fit.
-    pub(crate) fn grant_chest_wish(&mut self, w: IVec3, wish: ChestWish) -> Vec<ItemStack> {
-        let w = Self::canon_block(w);
-        let back = match wish {
-            ChestWish::Put(stack) => vec![stack],
+    /// For a guest, unless somebody took it first.
+    pub(super) fn take_for_guest(&mut self, w: IVec3, slot: u8, seen: ItemStack) -> Vec<ItemStack> {
+        let gets = self.at_chest(w, |c| match c.slots.get_mut(slot as usize) {
+            Some(s) if s.item == seen.item && s.durability == seen.durability => {
+                let count = s.count.min(seen.count);
+                s.count -= count;
+                vec![ItemStack { count, ..seen }]
+            }
             _ => Vec::new(),
-        };
-        // The guest may be far away, where nothing is loaded here.
-        let cc = Self::to_chunk(w);
-        let [x, y, z] = [w.x, w.y, w.z].map(|v| Self::mod16(v) as usize);
-        let block = match self.store.get(cc) {
-            Some(ch) => ch.get(x, y, z),
-            None if self.takes_from_others(w.y, cc) => self.gen_chunk(cc).map_or(AIR, |ch| ch.get(x, y, z)),
-            None => AIR,
-        };
-        let max = match wish {
-            ChestWish::Take(_, s) | ChestWish::Put(s) => self.max_stack(s.item),
-            ChestWish::Empty => 0,
-        };
-        // A stack that no backpack can hold is not from one.
-        let real = |s: ItemStack| s.count <= max && self.content.is_none_or(|c| c.item_by_id(s.item).is_some());
-        if block != CHEST || !back.iter().all(|&s| real(s)) {
-            return back;
+        });
+        gets.unwrap_or_default()
+    }
+
+    /// Returns what does not fit.
+    pub(super) fn put_for_guest(&mut self, w: IVec3, stack: ItemStack) -> Vec<ItemStack> {
+        let max = self.max_stack(stack.item);
+        if !self.is_real(stack) {
+            return vec![stack];
+        }
+        let left = self.at_chest(w, |c| ItemStack { count: c.put(stack, max), ..stack });
+        vec![left.unwrap_or(stack)]
+    }
+
+    pub(super) fn empty_for_guest(&mut self, w: IVec3) -> Vec<ItemStack> {
+        self.at_chest(w, |c| std::mem::take(&mut c.slots).to_vec()).unwrap_or_default()
+    }
+
+    /// None when there is no chest, or guests have opened more than enough of them.
+    fn at_chest<T>(&mut self, w: IVec3, f: impl FnOnce(&mut ChestData) -> T) -> Option<T> {
+        let known = self.chests.contains_key(&(w.x, w.y, w.z));
+        if self.block_anywhere(w) != CHEST || (!known && self.chests.len() >= MOST_CHESTS_FOR_OTHERS) {
+            return None;
         }
         self.ensure_chest(w);
         let was_nonempty = self.chest_has_contents(w);
         let c = self.chests.get_mut(&(w.x, w.y, w.z)).expect("chest present");
-        let mut gets = match wish {
-            ChestWish::Take(slot, seen) => match c.slots.get_mut(slot as usize) {
-                Some(s) if s.item == seen.item && s.durability == seen.durability => {
-                    let count = s.count.min(seen.count);
-                    s.count -= count;
-                    vec![ItemStack { count, ..seen }]
-                }
-                _ => return Vec::new(), // somebody was faster
-            },
-            ChestWish::Put(stack) => vec![ItemStack { count: c.put(stack, max), ..stack }],
-            ChestWish::Empty => std::mem::take(&mut c.slots).to_vec(),
-        };
+        let out = f(c);
         c.slots.iter_mut().filter(|s| s.is_empty()).for_each(|s| *s = ItemStack::default());
-        gets.retain(|s| !s.is_empty());
         self.dirty_chest_if_occupancy_changed(w, was_nonempty);
-        self.tell_about_chest(ChestNews::Changed(w));
-        gets
-    }
-
-    /// As a guest: what the host gave us, or gave back.
-    pub(crate) fn take_from_host(&mut self, wish: ChestWish, gets: Vec<ItemStack>) {
-        for stack in gets {
-            self.owed.push(stack);
-            if !matches!(wish, ChestWish::Put(_)) {
-                let name = self.item_name(stack.item);
-                self.notify_quest("collect_item", &name);
-            }
-        }
-        self.pay_what_is_owed();
-    }
-
-    /// Into the backpack with what had no room in it before.
-    pub(super) fn pay_what_is_owed(&mut self) {
-        if let Some(inv) = self.inv.as_mut() {
-            for stack in self.owed.iter_mut() {
-                stack.count = Self::add_to(inv, *stack);
-            }
-            self.owed.retain(|s| s.count > 0);
-        }
+        self.tell(News::Chest(w));
+        Some(out)
     }
 
     /// Everything anyone has opened, and what is in it.

@@ -22,7 +22,7 @@ impl<'c> World<'c> {
 
     /// Canonical block position (x/z wrapped, y untouched).
     #[inline]
-    pub(super) fn canon_block(w: IVec3) -> IVec3 {
+    pub(crate) fn canon_block(w: IVec3) -> IVec3 {
         IVec3 {
             x: Self::wrap_block(w.x),
             y: w.y,

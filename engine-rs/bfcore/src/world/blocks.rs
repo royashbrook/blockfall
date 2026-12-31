@@ -34,12 +34,10 @@ impl<'c> World<'c> {
                 self.store.insert(ch);
             }
         }
-        self.store.get_or_create(cc).set(
-            Self::mod16(w.x) as usize,
-            Self::mod16(w.y) as usize,
-            Self::mod16(w.z) as usize,
-            b,
-        );
+        let [x, y, z] = [w.x, w.y, w.z].map(|v| Self::mod16(v) as usize);
+        let chunk = self.store.get_or_create(cc);
+        let was = chunk.get(x, y, z);
+        chunk.set(x, y, z, b);
         self.mark_dirty(cc);
         self.urgent_dirty.insert(cc); // player-visible edit: jump the mesh queue
         self.edited.insert(cc);
@@ -47,9 +45,7 @@ impl<'c> World<'c> {
         // A block changed: re-stamp this chunk's column into the toroidal shadow grid.
         self.shadow.refill_cols.insert((cc.x, cc.z));
         if !from_remote {
-            if let Some(cb) = self.edit_cb.as_mut() {
-                cb(w, b);
-            }
+            self.did(Deed::Edit { at: w, was, now: b });
         }
         let dirs = [
             IVec3 { x: 1, y: 0, z: 0 },
@@ -84,6 +80,11 @@ impl<'c> World<'c> {
     // read at ground level rather than a block up).
     pub(super) fn is_snow_overlay(b: BlockId) -> bool {
         b == SNOW_LAYER || b == TRODDEN_SNOW
+    }
+
+    /// What a player may build in the place of: nothing much, or something that grew.
+    pub(super) fn makes_way(b: BlockId) -> bool {
+        b == AIR || b == WATER || Self::is_plant(b) || Self::is_snow_overlay(b)
     }
 
     pub(super) fn solid_block(b: BlockId) -> bool {

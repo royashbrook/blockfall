@@ -195,17 +195,31 @@ impl<'c> World<'c> {
             None => return,
         };
         let key = (Self::wrap_block(ax), Self::wrap_block(az));
-        if self.visited_villages.contains(&key) || self.visited_villages.len() >= MAP_MAX_VILLAGES {
+        if self.asks_the_host() {
+            // Roads lead to places that were found, so everybody has to find it.
+            let new = !self.visited_villages.contains(&key) && self.visited_villages.len() < MAP_MAX_VILLAGES;
+            if !new || !self.finds_told.insert(key) {
+                return;
+            }
+            self.did(Deed::Find { at: IVec3 { x: key.0, y: 0, z: key.1 } });
+        } else if !self.found_village(key) {
             return;
         }
-        self.visited_villages.push(key);
-        let class = self.settlement_class_at(key.0, key.1);
-        let label = class.label();
+        let label = self.settlement_class_at(key.0, key.1).label();
         self.toast(&format!("{label} discovered! It is on your map now (M)."));
-        if class.map_kind() != 1 {
+    }
+
+    /// False when it is on the map already, or that is full.
+    pub(super) fn found_village(&mut self, key: (i32, i32)) -> bool {
+        if self.visited_villages.contains(&key) || self.visited_villages.len() >= MAP_MAX_VILLAGES {
+            return false;
+        }
+        self.visited_villages.push(key);
+        if self.settlement_class_at(key.0, key.1).map_kind() != 1 {
             self.rebuild_road_routes();
             self.refresh_resident_roads();
         }
+        true
     }
 
     pub fn debug_visited_village_count(&self) -> usize {

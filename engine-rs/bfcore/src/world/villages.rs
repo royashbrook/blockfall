@@ -843,6 +843,10 @@ impl<'c> World<'c> {
                     self.store.insert(chunk);
                     if self.edited.contains(&cc) {
                         self.unsaved.insert(cc);
+                        // Guests know their own land, but not what this just did to it.
+                        if !self.guest {
+                            self.tell(News::Chunk(cc));
+                        }
                     }
                     self.dirty_chunk_and_resident_neighbours(cc);
                     self.shadow.refill_cols.insert((cc.x, cc.z));
@@ -863,6 +867,9 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn promote_village(&mut self, ax: i32, az: i32, tier: u8) -> bool {
+        if self.asks_the_host() {
+            return false; // a friend's villages grow in the friend's game
+        }
         let tier = tier.min(3);
         let changed = {
             let state = self.village_state_mut(ax, az);
@@ -892,15 +899,20 @@ impl<'c> World<'c> {
             .or_default()
     }
 
+    /// This player has placed a torch. True when a village can use it.
     pub(super) fn note_village_torch(&mut self, place: IVec3) -> bool {
-        let Some((_typ, ax, az)) = worldgen::worldgen_settlement_near(
-            place.x,
-            place.z,
-            32,
-            self.seed,
-        ) else {
-            self.toast("This torch makes a safe pocket. A village ward needs eight torches around a settlement.");
-            return false;
+        if self.asks_the_host() {
+            // The host counts it when it hears of the torch, and says how many there are.
+            return worldgen::worldgen_settlement_near(place.x, place.z, 32, self.seed).is_some();
+        }
+        let (near, text) = self.count_village_torch(place);
+        self.toast(&text);
+        near
+    }
+
+    pub(super) fn count_village_torch(&mut self, place: IVec3) -> (bool, String) {
+        let Some((_typ, ax, az)) = worldgen::worldgen_settlement_near(place.x, place.z, 32, self.seed) else {
+            return (false, "This torch makes a safe pocket. A village ward needs eight torches around a settlement.".into());
         };
         let (lights, completed_now) = {
             let state = self.village_state_mut(ax, az);
@@ -910,17 +922,12 @@ impl<'c> World<'c> {
         };
         if completed_now {
             self.restore_village_ward(ax, az);
-            self.toast("The village light ward flares to life — the Grey retreats and the music lifts!");
-        } else if lights < Self::VILLAGE_WARD_LIGHTS {
-            self.toast(&format!(
-                "Village light ward: {}/{} torches.",
-                lights,
-                Self::VILLAGE_WARD_LIGHTS
-            ));
-        } else {
-            self.toast("This village's light ward is already shining.");
+            return (true, "The village light ward flares to life — the Grey retreats and the music lifts!".into());
         }
-        true
+        if lights < Self::VILLAGE_WARD_LIGHTS {
+            return (true, format!("Village light ward: {}/{} torches.", lights, Self::VILLAGE_WARD_LIGHTS));
+        }
+        (true, "This village's light ward is already shining.".into())
     }
 
     pub(super) fn restore_village_ward(&mut self, ax: i32, az: i32) {
@@ -939,6 +946,9 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn return_stolen_village_light(&mut self, ax: i32, az: i32) -> bool {
+        if self.asks_the_host() {
+            return false; // it was never gone
+        }
         let key = (Self::wrap_block(ax), Self::wrap_block(az));
         let Some(state) = self.villages.get_mut(&key) else {
             return false;
@@ -950,185 +960,155 @@ impl<'c> World<'c> {
         true
     }
 
+    /// The player gives what they hold to a villager.
     pub(super) fn try_village_donation(&mut self, idx: usize) -> bool {
-        let npc_id = self.creatures[idx].npc_id;
+        let npc = self.creatures[idx].npc_id;
+        let at = IVec3 {
+            x: Self::wrap_block(self.creatures[idx].home_x),
+            y: 0,
+            z: Self::wrap_block(self.creatures[idx].home_z),
+        };
+        let slot = self.selected;
         let held = match self.inv.as_ref() {
-            Some(i) => i.get(self.selected as usize),
+            Some(i) => i.get(slot as usize),
             None => return false,
         };
         if held.item == 0 {
             self.toast("Hold the material you want to donate, then ask again.");
             return true;
         }
-        let in_name = self.item_name(held.item);
-        let (ax, az) = (self.creatures[idx].home_x, self.creatures[idx].home_z);
-        match npc_id {
+        if !(4..=6).contains(&npc) {
+            return false;
+        }
+        if self.asks_the_host() {
+            // The village is the host's. What it does not need comes back with the answer.
+            if let Some(inv) = self.inv.as_mut() {
+                inv.set(slot as usize, ItemStack::default());
+            }
+            self.did(Deed::Give { at, slot, npc: npc as u8, stack: held });
+            return true;
+        }
+        let (used, text) = self.give_to_village(at.x, at.z, npc, held);
+        if used > 0 {
+            if let Some(inv) = self.inv.as_mut() {
+                inv.remove_item(held.item, used);
+            }
+            let pv = self.player_voxel();
+            self.fx(1, pv, 0);
+        }
+        self.toast(&text);
+        true
+    }
+
+    /// A villager takes what they can use of a stack, and builds. Returns how many that were,
+    /// and what the villager says. Whoever gave it may be far from this player.
+    pub(super) fn give_to_village(&mut self, ax: i32, az: i32, npc: i32, stack: ItemStack) -> (u16, String) {
+        // The wall, and the workshops inside it.
+        self.with_land(ax, az, 16, |w| w.give_here(ax, az, npc, stack))
+    }
+
+    fn give_here(&mut self, ax: i32, az: i32, npc: i32, stack: ItemStack) -> (u16, String) {
+        let name = self.item_name(stack.item);
+        match npc {
             4 => {
                 if self.effective_village_tier(ax, az) >= 3 {
-                    self.toast("Woodcutter: the city is built. Dov can still raise a fortress garrison.");
-                    return true;
+                    return (0, "Woodcutter: the city is built. Dov can still raise a fortress garrison.".into());
                 }
-                let is_log =
-                    in_name == "oak_log" || in_name == "birch_log" || in_name == "pine_log";
-                if !is_log {
-                    self.toast("Woodcutter: I need oak, birch, or pine logs.");
-                    return true;
+                if !["oak_log", "birch_log", "pine_log"].contains(&name.as_str()) {
+                    return (0, "Woodcutter: I need oak, birch, or pine logs.".into());
                 }
                 if self.raw_village_tier(ax, az) >= 2 {
-                    self.toast("Woodcutter: our stone walls need no more logs.");
-                    return true;
+                    return (0, "Woodcutter: our stone walls need no more logs.".into());
                 }
-                if held.count < 2 {
-                    self.toast("Woodcutter: bring me more logs for the wall.");
-                    return true;
+                if stack.count < 2 {
+                    return (0, "Woodcutter: bring me more logs for the wall.".into());
                 }
-                let cells = (held.count as i32) / 2;
-                let built = self.build_palisade_segment(ax, az, cells, Self::WALL_WOOD);
-                if built > 0 {
-                    if let Some(inv) = self.inv.as_mut() {
-                        inv.remove_item(held.item, (built * 2) as u16);
-                    }
-                    let pv = self.player_voxel();
-                    self.fx(1, pv, 0);
-                    let total = self.count_palisade_cells(ax, az, Self::WALL_WOOD);
-                    let vs = self.village_state_mut(ax, az);
-                    vs.wood_cells = total;
-                    let complete = total >= Self::PALISADE_CELLS && vs.tier < 1;
-                    if complete {
-                        self.promote_village(ax, az, 1);
-                        self.toast("Woodcutter: our wall is complete! Ask Bria the mason to make it stone.");
-                    } else {
-                        self.toast("Woodcutter: the village wall grows!");
-                    }
-                } else {
-                    let total = self.count_palisade_cells(ax, az, Self::WALL_WOOD)
-                        + self.count_palisade_cells(ax, az, Self::WALL_STONE);
+                let built = self.build_palisade_segment(ax, az, i32::from(stack.count / 2), Self::WALL_WOOD);
+                let wood = self.count_palisade_cells(ax, az, Self::WALL_WOOD);
+                if built == 0 {
+                    let total = wood + self.count_palisade_cells(ax, az, Self::WALL_STONE);
                     if total >= Self::PALISADE_CELLS && self.raw_village_tier(ax, az) < 1 {
                         self.promote_village(ax, az, 1);
                     }
-                    self.toast("Woodcutter: our palisade is complete!");
+                    return (0, "Woodcutter: our palisade is complete!".into());
                 }
-                true
+                let vs = self.village_state_mut(ax, az);
+                vs.wood_cells = wood;
+                let complete = wood >= Self::PALISADE_CELLS && vs.tier < 1;
+                if complete {
+                    self.promote_village(ax, az, 1);
+                }
+                let text = if complete {
+                    "Woodcutter: our wall is complete! Ask Bria the mason to make it stone."
+                } else {
+                    "Woodcutter: the village wall grows!"
+                };
+                ((built * 2) as u16, text.into())
             }
             5 => {
+                const STONE_NEEDED: i32 = 16;
                 if self.effective_village_tier(ax, az) >= 3 {
-                    self.toast("Mason: the city stands. Bring Dov iron for the outer fortress.");
-                    return true;
+                    return (0, "Mason: the city stands. Bring Dov iron for the outer fortress.".into());
                 }
-                let is_stone =
-                    in_name == "stone_brick" || in_name == "cobblestone" || in_name == "stone";
-                if !is_stone {
-                    self.toast("Stone Mason: I need stone, cobblestone, or stone bricks.");
-                    return true;
+                if !["stone_brick", "cobblestone", "stone"].contains(&name.as_str()) {
+                    return (0, "Stone Mason: I need stone, cobblestone, or stone bricks.".into());
                 }
-                let tier = self
-                    .villages
-                    .get(&(Self::wrap_block(ax), Self::wrap_block(az)))
-                    .map(|v| v.tier)
-                    .unwrap_or(0);
+                let tier = self.raw_village_tier(ax, az);
                 if tier < 1 {
-                    self.toast("Mason: build Finn's wooden wall first, then I can make it stone.");
-                    return true;
+                    return (0, "Mason: build Finn's wooden wall first, then I can make it stone.".into());
                 }
                 if tier >= 2 {
-                    self.toast("Mason: the stonework is done. Speak to Dov the blacksmith next.");
-                    return true;
+                    return (0, "Mason: the stonework is done. Speak to Dov the blacksmith next.".into());
                 }
-                const STONE_NEEDED: i32 = 16;
-                let contributed = self
-                    .villages
-                    .get(&(Self::wrap_block(ax), Self::wrap_block(az)))
-                    .map(|v| v.progress)
-                    .unwrap_or(0);
-                let take = (held.count as i32).min((STONE_NEEDED - contributed).max(0));
-                if let Some(inv) = self.inv.as_mut() {
-                    inv.remove_item(held.item, take as u16);
+                let (used, progress) = self.add_progress(ax, az, stack.count, STONE_NEEDED);
+                if progress < STONE_NEEDED {
+                    return (used, format!("Mason: good stone. ({progress}/{STONE_NEEDED} for the upgrade)"));
                 }
-                let progress = {
-                    let vs = self.village_state_mut(ax, az);
-                    vs.progress += take;
-                    vs.progress
-                };
-                let pv = self.player_voxel();
-                self.fx(1, pv, 0);
-                if progress >= STONE_NEEDED {
-                    self.upgrade_palisade_material(ax, az, Self::WALL_STONE);
-                    self.stamp_stone_accents(ax, az);
-                    self.promote_village(ax, az, 2);
-                    self.toast(
-                        "Mason: cut stone and proud towers! Now Dov can forge the iron gate.",
-                    );
-                } else {
-                    self.toast(&format!(
-                        "Mason: good stone. ({}/{} for the upgrade)",
-                        progress, STONE_NEEDED
-                    ));
-                }
-                true
+                self.upgrade_palisade_material(ax, az, Self::WALL_STONE);
+                self.stamp_stone_accents(ax, az);
+                self.promote_village(ax, az, 2);
+                (used, "Mason: cut stone and proud towers! Now Dov can forge the iron gate.".into())
             }
-            6 => {
-                let is_iron = in_name == "iron_ingot" || in_name == "raw_iron";
-                if !is_iron {
-                    self.toast("Blacksmith: I need iron ingots or raw iron.");
-                    return true;
+            _ => {
+                const IRON_NEEDED: i32 = 8;
+                if !["iron_ingot", "raw_iron"].contains(&name.as_str()) {
+                    return (0, "Blacksmith: I need iron ingots or raw iron.".into());
                 }
                 let tier = self.effective_village_tier(ax, az);
                 if tier < 2 {
-                    self.toast("Blacksmith: get Bria to finish the stonework, then bring me iron.");
-                    return true;
+                    return (0, "Blacksmith: get Bria to finish the stonework, then bring me iron.".into());
                 }
                 let fortifying = tier >= 3;
                 if fortifying && self.city_is_fortified(ax, az) {
-                    self.toast("Blacksmith: the fortress is secure and the garrison is on watch.");
-                    return true;
+                    return (0, "Blacksmith: the fortress is secure and the garrison is on watch.".into());
                 }
-                const IRON_NEEDED: i32 = 8;
-                let needed = if fortifying {
-                    Self::FORTRESS_IRON_NEEDED
-                } else {
-                    IRON_NEEDED
-                };
-                let contributed = self
-                    .villages
-                    .get(&(Self::wrap_block(ax), Self::wrap_block(az)))
-                    .map(|v| v.progress)
-                    .unwrap_or(0);
-                let take = (held.count as i32).min((needed - contributed).max(0));
-                if let Some(inv) = self.inv.as_mut() {
-                    inv.remove_item(held.item, take as u16);
+                let needed = if fortifying { Self::FORTRESS_IRON_NEEDED } else { IRON_NEEDED };
+                let (used, progress) = self.add_progress(ax, az, stack.count, needed);
+                if progress < needed {
+                    let what = if fortifying { "fortress garrison" } else { "city gate" };
+                    return (used, format!("Blacksmith: fine iron. ({progress}/{needed} for the {what})"));
                 }
-                let progress = {
-                    let vs = self.village_state_mut(ax, az);
-                    vs.progress += take;
-                    vs.progress
-                };
-                let pv = self.player_voxel();
-                self.fx(1, pv, 0);
-                if progress >= needed {
-                    if fortifying {
-                        self.stamp_fortress(ax, az);
-                        let state = self.village_state_mut(ax, az);
-                        state.fortified = true;
-                        state.progress = 0;
-                        self.villager_timer = 0.0;
-                        self.toast("Blacksmith: fortress complete! Four gates, a full outer wall, and a garrison now guard every city street.");
-                    } else {
-                        self.stamp_iron_gate_and_lamps(ax, az);
-                        self.promote_village(ax, az, 3);
-                        self.toast("Blacksmith: the city is built! Bring 32 more iron when you are ready to raise its fortress garrison.");
-                    }
-                } else {
-                    self.toast(&format!(
-                        "Blacksmith: fine iron. ({}/{} for the {})",
-                        progress,
-                        needed,
-                        if fortifying { "fortress garrison" } else { "city gate" }
-                    ));
+                if !fortifying {
+                    self.stamp_iron_gate_and_lamps(ax, az);
+                    self.promote_village(ax, az, 3);
+                    return (used, "Blacksmith: the city is built! Bring 32 more iron when you are ready to raise its fortress garrison.".into());
                 }
-                true
+                self.stamp_fortress(ax, az);
+                let state = self.village_state_mut(ax, az);
+                state.fortified = true;
+                state.progress = 0;
+                self.villager_timer = 0.0;
+                (used, "Blacksmith: fortress complete! Four gates, a full outer wall, and a garrison now guard every city street.".into())
             }
-            _ => false,
         }
+    }
+
+    /// Towards the next step. Returns how many of them it took, and how far it is now.
+    fn add_progress(&mut self, ax: i32, az: i32, count: u16, needed: i32) -> (u16, i32) {
+        let vs = self.village_state_mut(ax, az);
+        let take = i32::from(count).min((needed - vs.progress).max(0));
+        vs.progress += take;
+        (take as u16, vs.progress)
     }
 
     pub(super) fn village_protects(&self, wx: i32, wz: i32) -> Option<(i32, i32)> {

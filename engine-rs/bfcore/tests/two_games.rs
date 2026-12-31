@@ -87,6 +87,12 @@ fn a_game_of_its_own() {
                 let words: Vec<&str> = line.split(' ').collect();
                 let n: Vec<i32> = words[1..].iter().map(|w| w.parse().unwrap()).collect();
                 let w = world_of_engine(e);
+                // Whoever builds or takes something goes there, and comes back.
+                let home = w.get_player();
+                let goes = ["place", "break", "take", "fill"].contains(&words[0]);
+                if goes {
+                    w.debug_set_camera(n[0] as f32, n[1] as f32 + 2.0, n[2] as f32, 0.0, 0.0);
+                }
                 let answer = match words[0] {
                     "host" => {
                         port = n[0];
@@ -145,6 +151,9 @@ fn a_game_of_its_own() {
                     }
                     other => panic!("what is {other}?"),
                 };
+                if goes {
+                    w.debug_set_camera(home.0, home.1, home.2, home.3, 0.0);
+                }
                 println!("= {answer}");
             }
             std::thread::sleep((start + Duration::from_micros(16_667)).saturating_duration_since(Instant::now()));

@@ -66,7 +66,7 @@ mod villages;
 pub(crate) use self::coords::WRAP_CHUNKS;
 
 use self::chests::ChestData;
-pub use self::chests::{ChestNews, ChestWish};
+pub use self::together::{Answer, Deed, News};
 use self::debris::Debris;
 use self::falling::FallingBlock;
 use self::map::TotemMark;
@@ -570,10 +570,9 @@ impl Default for MeshRec {
 // World
 // ============================================================================
 
-// Fx/edit callback boxes (the C++ uses std::function). fx: (code, pos, extra).
+// fx: (code, pos, extra).
 type FxCb = Box<dyn FnMut(i32, IVec3, i32)>;
-type EditCb = Box<dyn FnMut(IVec3, BlockId)>;
-type ChestCb = Box<dyn FnMut(ChestNews)>;
+
 
 const DIM_SAT: f32 = 0.18;
 const WORLD_Y_MIN_BLOCK: i32 = -16;
@@ -735,8 +734,9 @@ pub struct World<'c> {
     ach_toast_timer: f32,
 
     // Co-op + fx.
-    edit_cb: Option<EditCb>,
-    chest_cb: Option<ChestCb>,
+    news_cb: Option<together::NewsCb>,
+    // As a guest: villages the host has been told we found.
+    finds_told: HashSet<(i32, i32)>,
     // As a guest: things out of a chest that found no room in the backpack yet.
     owed: Vec<ItemStack>,
     fx_cb: Option<FxCb>,

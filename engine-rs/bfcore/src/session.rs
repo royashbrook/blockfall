@@ -4,18 +4,21 @@
 //! so only what players changed goes over the network: every changed chunk after joining,
 //! nearest to home first, and every block from then on.
 //!
-//! Every block edit goes through the host, which applies them in the order they arrive and
-//! sends the result to ALL clients, so two clients who edit the same block end up with the
-//! host's order. Chunks travel in the same ordered stream as the edits and are read at the
-//! moment they are sent, so a chunk never brings back an older block.
+//! What a client's player does is a `Deed`: a block, a chest, something for a villager. It has
+//! a number, and says what the player saw there. The host does each one once, in order, if
+//! it still fits what is there, tells everybody else, and answers. So everyone ends up with
+//! the host's world, and after a broken link both sides know what is done and what is not.
+//! What the land and the villages do by themselves happens in the host's game alone.
+//!
+//! Chunks travel in the same ordered stream as the edits and are read at the moment they are
+//! sent, so a chunk never brings back an older block.
 //!
 //! `NetSession` sends through a callback and is fed through `on_payload()`. The app wires
 //! it to the `UdpTransport` in net.rs, tests to a link in memory. The messages are listed at
 //! `PktType`. Nothing that arrives is trusted.
 //!
 //! The session does NOT hold on to the World: every method that needs it takes `&mut World`.
-//! Local edits reach it through a shared queue that the World's edit callback fills, see
-//! `install_edit_callback()`.
+//! What happens in it reaches the session through a queue, see `install_edit_callback()`.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -26,7 +29,7 @@ use crate::abi::{
 };
 use crate::net::{random, NetChannel};
 use crate::types::{BlockId, ChunkCoord, IVec3, ItemStack};
-use crate::world::{ChestNews, ChestWish, World, CHEST_SLOTS};
+use crate::world::{Answer, Deed, News, World, CHEST_SLOTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NetRole {
@@ -39,28 +42,31 @@ pub enum NetRole {
 #[repr(u16)]
 enum PktType {
     /// Client: may I join? u64 a random number that says who this is until they leave, u64
-    /// the visit they want back into (0 for a new one), and 2x f32 where they are there.
+    /// the visit they want back into (0 for a new one), 2x f32 where they are there, and u32
+    /// the last deed they have an answer to.
     Hello = 1,
     /// Host: u64 seed, u8 mode, u32 how many chunks are coming, u64 a random number for
-    /// this visit.
+    /// this visit, u32 the last deed of theirs that the host has done.
     Welcome = 2,
-    /// 3x i32 position, u16 block.
+    /// Host: a block is another one now. 3x i32 position, u16 block.
     BlockEdit = 3,
     PlayerState = 6,
     /// Host: a changed chunk, see PaletteChunk::pack.
     Chunk = 7,
-    /// Client: u32 how many bytes of chunks it has taken in so far.
+    /// Client: u32 how many bytes of chunks it has taken in so far, u32 the last deed it has
+    /// an answer to.
     Got = 8,
     /// Host: villages and places, see World::pack_places.
     Places = 9,
     /// Host: what is in some chests. For each one 3x i32 position, u8 1, and the 9 slots,
     /// or u8 0 and 9 empty slots when it is as nobody has touched it.
     Chests = 10,
-    /// Client: u32 number, 3x i32 position, u8 0 take, 1 put or 2 empty it, u8 slot, and
-    /// what. See ChestWish.
-    ChestWish = 11,
-    /// Host: u32 number of the wish, then what the client gets for it.
-    ChestGrant = 12,
+    /// Client: something the player did. u32 its number, counting up, 3x i32 where they
+    /// stood, u8 what, 3x i32 where, and what goes with it. See World's Deed.
+    Deed = 11,
+    /// Host: what came of a deed. u32 its number, u8 1 and u16 the block there now or u8 0
+    /// and u16 0, u8 how many stacks, those, and the rest is text for the screen.
+    Answer = 12,
     /// Both: I am leaving.
     Bye = 13,
     /// Host: u16 which other client has left.
@@ -74,10 +80,17 @@ const GONE_AFTER: f64 = 10.0;
 const MOST_PLAYERS: usize = 16;
 /// How often a client who lost the host asks to be let in again.
 const ASK_AGAIN: f64 = 2.0;
-/// Answers the host keeps for each client, in case one got lost with the link.
-const KEPT_GRANTS: usize = 64;
-/// Clients it keeps them for.
-const KEPT_CLIENTS: usize = 32;
+/// Deeds on their way to the host, or whose answers are on their way back. Later ones wait.
+const DEEDS_AHEAD: usize = 64;
+/// Clients whose answers the host keeps, in case one got lost with the link. In one evening
+/// there are not that many in a family.
+const MOST_VISITORS: usize = 4096;
+/// Others in one world.
+const MOST_GUESTS: usize = 8;
+/// Chunks nobody has changed yet that guests may change at once, and per second. Enough for
+/// anything a player does, and a stranger can't cover the planet.
+const NEW_CHUNKS: f64 = 500.0;
+const NEW_CHUNKS_PER_SECOND: f64 = 5.0;
 
 /// Why a client is not in the host's world, or not any more.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,8 +121,8 @@ impl PktType {
             8 => Some(PktType::Got),
             9 => Some(PktType::Places),
             10 => Some(PktType::Chests),
-            11 => Some(PktType::ChestWish),
-            12 => Some(PktType::ChestGrant),
+            11 => Some(PktType::Deed),
+            12 => Some(PktType::Answer),
             13 => Some(PktType::Bye),
             14 => Some(PktType::Left),
             _ => None,
@@ -197,12 +210,6 @@ impl<'a> PktReader<'a> {
 /// Sender: emits a payload toward a peer on a channel.
 pub type Sender = Box<dyn FnMut(u16, NetChannel, &[u8])>;
 
-/// What this player did, as the World's callbacks tell it.
-enum Local {
-    Edit(IVec3, BlockId),
-    Chest(ChestNews),
-}
-
 #[derive(Clone, Copy)]
 struct RemotePlayer {
     x: f32,
@@ -226,12 +233,19 @@ struct Guest {
     silent: f64, // seconds since the last message
 }
 
+/// What the host remembers of a client, also after the link broke.
+struct Visitor {
+    who: u64,
+    last: u32, // the last deed that was done
+    answers: VecDeque<(u32, Vec<u8>)>, // to the deeds after the last one they told us about
+}
+
 /// See the top of this file.
 pub struct NetSession {
     role: NetRole,
     sender: Option<Sender>,
     remote: HashMap<u16, RemotePlayer>,
-    local_edits: Rc<RefCell<Vec<Local>>>,
+    news: Rc<RefCell<Vec<News>>>, // from the World's callback
     snap_timer: f64,
     local_appearance: bf_player_appearance,
     /// As a host the number of this visit, as a client the one of the visit they are on.
@@ -242,7 +256,8 @@ pub struct NetSession {
     places: Vec<u8>, // as the guests know them
     places_timer: f64,
     gone: Vec<u16>, // guests who left, for the transport to forget
-    grants: Vec<(u64, VecDeque<(u32, Vec<u8>)>)>, // by who asked, the newest last
+    visitors: Vec<Visitor>, // whoever did something last is last
+    new_chunks: f64,        // see NEW_CHUNKS
 
     // As a client.
     who: u64,
@@ -252,13 +267,17 @@ pub struct NetSession {
     joined: bool,
     lost: Option<f64>, // seconds until asking again. They are still in the host's world.
     relink: bool,
-    unheard: VecDeque<(IVec3, BlockId)>, // our edits that the host has not sent back yet
+    deeds: VecDeque<(u32, IVec3, Deed)>, // without an answer: number, where we stood, what
+    sent: usize,                         // so many of them are on their way
+    next_deed: u32,
+    /// The blocks that `deeds` changes: how often, and to what in the end.
+    changing: HashMap<(i32, i32, i32), (u32, BlockId)>,
+    answered: u32, // the last deed with an answer
+    answered_told: u32,
     chunks_coming: u32,
     chunks_here: u32,
     got: u32, // bytes, see PktType::Got
     got_told: u32,
-    wishes: VecDeque<(u32, IVec3, ChestWish)>, // not answered yet
-    next_wish: u32,
 }
 
 impl NetSession {
@@ -267,7 +286,7 @@ impl NetSession {
             role,
             sender: None,
             remote: HashMap::new(),
-            local_edits: Rc::new(RefCell::new(Vec::new())),
+            news: Default::default(),
             snap_timer: 0.0,
             local_appearance: bf_player_appearance::default(),
             visit: if role == NetRole::Host { random() } else { 0 },
@@ -275,7 +294,8 @@ impl NetSession {
             places: Vec::new(),
             places_timer: 0.0,
             gone: Vec::new(),
-            grants: Vec::new(),
+            visitors: Vec::new(),
+            new_chunks: NEW_CHUNKS,
             who: random(),
             host: None,
             host_silent: 0.0,
@@ -283,13 +303,16 @@ impl NetSession {
             joined: false,
             lost: None,
             relink: false,
-            unheard: VecDeque::new(),
+            deeds: VecDeque::new(),
+            sent: 0,
+            next_deed: 1,
+            changing: HashMap::new(),
+            answered: 0,
+            answered_told: 0,
             chunks_coming: 0,
             chunks_here: 0,
             got: 0,
             got_told: 0,
-            wishes: VecDeque::new(),
-            next_wish: 1,
         }
     }
 
@@ -297,13 +320,11 @@ impl NetSession {
         self.local_appearance = appearance;
     }
 
-    /// Install the World callbacks that funnel local edits into our queue.
-    /// Must be called once after construction (the FFI layer does this).
+    /// Hear from the World what happens in it. Must be called once after construction (the
+    /// FFI layer does this).
     pub fn install_edit_callback(&self, world: &mut World) {
-        let q = self.local_edits.clone();
-        world.set_edit_callback(Box::new(move |w, b| q.borrow_mut().push(Local::Edit(w, b))));
-        let q = self.local_edits.clone();
-        world.set_chest_callback(Box::new(move |news| q.borrow_mut().push(Local::Chest(news))));
+        let news = self.news.clone();
+        world.set_news_callback(Box::new(move |n| news.borrow_mut().push(n)));
     }
 
     pub fn set_sender(&mut self, s: Sender) {
@@ -329,6 +350,11 @@ impl NetSession {
             NetRole::Client if self.in_the_same_world() => self.remote.len().max(1) as u32,
             NetRole::Client => 0,
         }
+    }
+
+    /// As a host: is this one in our world?
+    pub fn is_here(&self, peer: u16) -> bool {
+        self.guests.contains_key(&peer)
     }
 
     /// A client who can't hear the host any more, and is trying to get back.
@@ -378,6 +404,7 @@ impl NetSession {
         w.put_u64(self.visit);
         w.put_f32(at.0);
         w.put_f32(at.1);
+        w.put_u32(self.answered);
         self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
     }
 
@@ -415,16 +442,14 @@ impl NetSession {
         self.guests.clear();
         self.remote.clear();
         self.rebuild_avatars(world);
-        self.give_wishes_back(world);
-    }
-
-    /// What was on its way into a chest goes back where it came from.
-    fn give_wishes_back(&mut self, world: &mut World) {
-        for (_, _, wish) in std::mem::take(&mut self.wishes) {
-            if let ChestWish::Put(stack) = wish {
-                world.take_from_host(wish, vec![stack]);
+        // What was on its way to the host goes back into the backpack.
+        for (_, _, deed) in std::mem::take(&mut self.deeds) {
+            if let Deed::Put { stack, .. } | Deed::Give { stack, .. } = deed {
+                world.take_answer(deed, Answer { stacks: vec![stack], ..Answer::default() });
             }
         }
+        self.changing.clear();
+        self.sent = 0;
     }
 
     /// The host's game is of another version.
@@ -469,18 +494,18 @@ impl NetSession {
             guest.silent = 0.0;
         }
         // What was built here before this arrived was built first, so it goes out first.
-        self.drain_local_edits(world);
+        self.hear_news(world);
         // A message that is cut short does nothing: the readers below all return None.
         let _ = match (self.role, kind) {
             (NetRole::Host, PktType::Hello) => self.on_hello(peer, r, world),
             (NetRole::Client, PktType::Welcome) => self.on_welcome(r, world),
             (NetRole::Host, _) if !self.guests.contains_key(&peer) => None,
             (NetRole::Client, _) if !self.in_the_same_world() => None,
-            (_, PktType::BlockEdit) => self.on_block_edit(r, world),
+            (NetRole::Client, PktType::BlockEdit) => self.on_block_edit(r, world),
             (_, PktType::PlayerState) => self.on_player_state(peer, r, world),
             (NetRole::Host, PktType::Got) => self.on_got(peer, r),
-            (NetRole::Host, PktType::ChestWish) => self.on_chest_wish(peer, r, world),
-            (NetRole::Client, PktType::ChestGrant) => self.on_chest_grant(r, world),
+            (NetRole::Host, PktType::Deed) => self.on_deed(peer, r, world),
+            (NetRole::Client, PktType::Answer) => self.on_answer(r, world),
             (NetRole::Client, PktType::Chests) => Self::on_chests(r, world),
             (NetRole::Host, PktType::Bye) => {
                 self.on_peer_leave(peer, world);
@@ -493,8 +518,8 @@ impl NetSession {
             (NetRole::Client, PktType::Left) => r.get_u16().map(|who| self.on_left(who, world)),
             (NetRole::Client, PktType::Chunk) => {
                 world.take_chunk(r.p);
-                // The host may have read it before it heard of our last edits.
-                self.unheard.iter().for_each(|&(w, b)| world.keep_edit(w, b));
+                // The host read it before it heard of what we just built there.
+                self.changing.iter().for_each(|(&(x, y, z), &(_, b))| world.keep_edit(IVec3 { x, y, z }, b));
                 self.chunks_here += 1;
                 self.got = self.got.wrapping_add(r.p.len() as u32);
                 Some(())
@@ -510,10 +535,24 @@ impl NetSession {
     fn on_hello(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
         let (who, visit) = (r.get_u64()?, r.get_u64()?);
         let at = (r.get_f32()?, r.get_f32()?);
+        let answered = r.get_u32()?;
+        if self.guests.contains_key(&peer) {
+            return None; // said once is enough
+        }
         // Back already, before we noticed they were gone.
         let before: Vec<u16> = self.guests.iter().filter(|(&p, g)| p != peer && g.who == who).map(|(&p, _)| p).collect();
         for p in before {
             self.on_peer_leave(p, world);
+        }
+        if self.guests.len() >= MOST_GUESTS {
+            return None;
+        }
+        let mut answers = Vec::new();
+        let mut done = 0;
+        if let Some(v) = self.visitors.iter_mut().find(|v| v.who == who) {
+            v.answers.retain(|a| a.0 > answered);
+            answers.extend(v.answers.iter().map(|a| a.1.clone()));
+            done = v.last;
         }
         let to_send = world.changed_chunks((visit == self.visit).then_some(at));
         let guest = Guest { who, to_send, ..Guest::default() };
@@ -522,11 +561,16 @@ impl NetSession {
         w.put_u8(world.mode() as u8);
         w.put_u32(guest.to_send.len() as u32);
         w.put_u64(self.visit);
+        w.put_u32(done);
         self.guests.insert(peer, guest);
         self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
         self.send_to(peer, NetChannel::ReliableOrdered, &Self::places(world));
         for some in world.known_chests().chunks(500) {
             self.send_to(peer, NetChannel::ReliableOrdered, &Self::chests(some, world));
+        }
+        // These got lost with the link, or may have.
+        for answer in answers {
+            self.send_to(peer, NetChannel::ReliableOrdered, &answer);
         }
         Some(())
     }
@@ -535,7 +579,7 @@ impl NetSession {
         if self.joined && self.lost.is_none() {
             return None; // we are in, and did not ask
         }
-        let (seed, mode, coming, visit) = (r.get_u64()?, r.get_u8()?, r.get_u32()?, r.get_u64()?);
+        let (seed, mode, coming, visit, done) = (r.get_u64()?, r.get_u8()?, r.get_u32()?, r.get_u64()?, r.get_u32()?);
         let back = self.lost.take().is_some();
         if back && seed != world.world_seed() {
             self.say_goodbye();
@@ -548,12 +592,11 @@ impl NetSession {
         if back && visit != self.visit {
             // The host's game was started again, and may know less than we do.
             world.enter_again();
-            self.give_wishes_back(world);
         }
         if !back {
             self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
             // Built a moment ago, but at home.
-            self.local_edits.borrow_mut().clear();
+            self.news.borrow_mut().clear();
         }
         self.visit = visit;
         (self.chunks_coming, self.chunks_here) = (coming, 0);
@@ -563,77 +606,135 @@ impl NetSession {
             self.end(Ended::StayedHome, world);
             return Some(());
         }
-        // What we did meanwhile. The host knows the wishes by their numbers.
-        for (number, at, wish) in self.wishes.clone() {
-            self.send_wish(number, at, wish);
-        }
-        for (w, b) in self.unheard.clone() {
-            self.broadcast_edit(w, b);
-        }
+        // The host has done these already, and the answers follow. The others it has to hear,
+        // for the first time or again.
+        self.sent = self.deeds.iter().take_while(|d| d.0 <= done).count();
+        self.send_deeds();
         Some(())
     }
 
     fn on_block_edit(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
         let (w, b) = (r.get_ivec3()?, r.get_u16()?);
-        // Our own edit back from the host, which has heard everything before it too.
-        if let Some(i) = self.unheard.iter().position(|&mine| mine == (w, b)) {
-            self.unheard.drain(..=i);
-        }
-        // One that is still on its way there comes after this one.
-        if self.unheard.iter().any(|mine| mine.0 == w) {
-            return Some(());
-        }
-        if world.apply_remote_edit(w, b) && self.role == NetRole::Host {
-            self.broadcast_edit(w, b); // to everyone, also to who made it: this is the order
+        // The host has not come to what we did there. The answer to that says how it ends.
+        if !self.changing.contains_key(&(w.x, w.y, w.z)) {
+            world.apply_remote_edit(w, b);
         }
         Some(())
     }
 
     fn on_got(&mut self, peer: u16, mut r: PktReader) -> Option<()> {
-        self.guests.get_mut(&peer)?.got = r.get_u32()?;
+        let guest = self.guests.get_mut(&peer)?;
+        guest.got = r.get_u32()?;
+        let answered = r.get_u32()?;
+        let v = self.visitors.iter_mut().find(|v| v.who == guest.who)?;
+        v.answers.retain(|a| a.0 > answered);
         Some(())
     }
 
-    fn on_chest_wish(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
-        let (number, at, kind, slot, stack) = (r.get_u32()?, r.get_ivec3()?, r.get_u8()?, r.get_u8()?, r.get_stack()?);
-        let wish = match kind {
-            0 => ChestWish::Take(slot, stack),
-            1 => ChestWish::Put(stack),
-            _ => ChestWish::Empty,
+    fn on_deed(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
+        let (number, from, what, at) = (r.get_u32()?, r.get_ivec3()?, r.get_u8()?, World::canon_block(r.get_ivec3()?));
+        let deed = match what {
+            0 => Deed::Edit { at, was: r.get_u16()?, now: r.get_u16()? },
+            1 => Deed::Take { at, slot: r.get_u8()?, stack: r.get_stack()? },
+            2 => Deed::Put { at, slot: 0, stack: r.get_stack()? },
+            3 => Deed::Empty { at },
+            4 => Deed::Give { at, slot: 0, npc: r.get_u8()?, stack: r.get_stack()? },
+            5 => Deed::Find { at },
+            _ => return None,
         };
-        // Asked again after the link broke: it is done already, only the answer got lost.
         let who = self.guests.get(&peer)?.who;
-        if !self.grants.iter().any(|g| g.0 == who) {
-            if self.grants.len() >= KEPT_CLIENTS {
-                self.grants.remove(0);
+        let mut v = match self.visitors.iter().position(|v| v.who == who) {
+            Some(i) => self.visitors.remove(i),
+            None => Visitor { who, last: 0, answers: VecDeque::new() },
+        };
+        if number > v.last && v.answers.len() < DEEDS_AHEAD * 4 {
+            let answer = world.do_for_guest(from, deed, &mut self.new_chunks);
+            v.last = number;
+            let mut w = PktWriter::new(PktType::Answer);
+            w.put_u32(number);
+            w.put_u8(u8::from(answer.block.is_some()));
+            w.put_u16(answer.block.unwrap_or(0));
+            w.put_u8(answer.stacks.len() as u8);
+            answer.stacks.iter().for_each(|&s| w.put_stack(s));
+            w.buf.extend_from_slice(answer.text.as_bytes());
+            v.answers.push_back((number, w.buf.clone()));
+            // Everyone hears what is different now, and then the guest what came of it.
+            self.hear_news(world);
+            if let (Some(b), true) = (answer.block, answer.changed) {
+                self.tell_block(at, b, Some(peer));
             }
-            self.grants.push((who, VecDeque::new()));
+            self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
+            self.places_timer = 1.0; // a village may have grown
         }
-        let given = &mut self.grants.iter_mut().find(|g| g.0 == who)?.1;
-        if let Some((_, grant)) = given.iter().find(|g| g.0 == number) {
-            let grant = grant.clone();
-            self.send_to(peer, NetChannel::ReliableOrdered, &grant);
-            return Some(());
+        if self.visitors.len() >= MOST_VISITORS {
+            self.visitors.remove(0);
         }
-        let mut w = PktWriter::new(PktType::ChestGrant);
-        w.put_u32(number);
-        world.grant_chest_wish(at, wish).into_iter().for_each(|s| w.put_stack(s));
-        given.push_back((number, w.buf.clone()));
-        if given.len() > KEPT_GRANTS {
-            given.pop_front();
-        }
-        self.drain_local_edits(world); // everyone hears what is in the chest now
-        self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
+        self.visitors.push(v);
         Some(())
     }
 
-    fn on_chest_grant(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
-        let number = r.get_u32()?;
-        let i = self.wishes.iter().position(|w| w.0 == number)?;
-        let (_, _, wish) = self.wishes.remove(i)?;
-        let gets = std::iter::from_fn(|| r.get_stack()).take(CHEST_SLOTS).collect();
-        world.take_from_host(wish, gets);
+    fn on_answer(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
+        let (number, has_block, block) = (r.get_u32()?, r.get_u8()? != 0, r.get_u16()?);
+        let stacks = (0..r.get_u8()?.min(CHEST_SLOTS as u8)).map(|_| r.get_stack()).collect::<Option<Vec<_>>>()?;
+        let text = String::from_utf8_lossy(&r.p[..r.p.len().min(200)]).into_owned();
+        if self.deeds.front()?.0 != number {
+            return None;
+        }
+        let (_, _, deed) = self.deeds.pop_front()?;
+        self.sent = self.sent.saturating_sub(1);
+        self.answered = number;
+        if let Deed::Edit { at, .. } = deed {
+            let left = self.changing.get_mut(&(at.x, at.y, at.z))?;
+            left.0 -= 1;
+            if left.0 == 0 {
+                self.changing.remove(&(at.x, at.y, at.z));
+                if has_block {
+                    world.keep_edit(at, block);
+                }
+            }
+        }
+        world.take_answer(deed, Answer { stacks, text, ..Answer::default() });
+        self.send_deeds();
         Some(())
+    }
+
+    /// As a client: what the host has not heard yet, as long as not too much is on its way.
+    fn send_deeds(&mut self) {
+        while self.in_the_same_world() && self.sent < self.deeds.len().min(DEEDS_AHEAD) {
+            let (number, from, deed) = self.deeds[self.sent];
+            self.sent += 1;
+            let mut w = PktWriter::new(PktType::Deed);
+            w.put_u32(number);
+            w.put_ivec3(from);
+            let mut start = |what: u8, at: IVec3| {
+                w.put_u8(what);
+                w.put_ivec3(at);
+            };
+            match deed {
+                Deed::Edit { at, was, now } => {
+                    start(0, at);
+                    w.put_u16(was);
+                    w.put_u16(now);
+                }
+                Deed::Take { at, slot, stack } => {
+                    start(1, at);
+                    w.put_u8(slot);
+                    w.put_stack(stack);
+                }
+                Deed::Put { at, stack, .. } => {
+                    start(2, at);
+                    w.put_stack(stack);
+                }
+                Deed::Empty { at } => start(3, at),
+                Deed::Give { at, npc, stack, .. } => {
+                    start(4, at);
+                    w.put_u8(npc);
+                    w.put_stack(stack);
+                }
+                Deed::Find { at } => start(5, at),
+            }
+            self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
+        }
     }
 
     fn on_chests(mut r: PktReader, world: &mut World) -> Option<()> {
@@ -698,17 +799,19 @@ impl NetSession {
     /// Per-frame tick, `dt` in seconds: local edits, chunks a guest still misses, and at
     /// 20 Hz where this player is.
     pub fn update(&mut self, dt: f64, world: &mut World) {
-        self.drain_local_edits(world);
+        self.hear_news(world);
         self.notice_silence(dt, world);
         if !self.in_the_same_world() {
             return;
         }
         self.send_chunks(world);
         self.send_places(dt, world);
-        if self.got != self.got_told {
-            self.got_told = self.got;
+        self.new_chunks = (self.new_chunks + dt * NEW_CHUNKS_PER_SECOND).min(NEW_CHUNKS);
+        if (self.got, self.answered) != (self.got_told, self.answered_told) {
+            (self.got_told, self.answered_told) = (self.got, self.answered);
             let mut w = PktWriter::new(PktType::Got);
             w.put_u32(self.got);
+            w.put_u32(self.answered);
             self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
         }
 
@@ -791,54 +894,37 @@ impl NetSession {
         w.buf
     }
 
-    /// Flush the local-edit queue, replicating each edit. Public so the FFI
-    /// layer (and tests) can force a drain right after a local edit.
-    pub fn drain_local_edits(&mut self, world: &mut World) {
-        let edits = std::mem::take(&mut *self.local_edits.borrow_mut());
-        if self.role == NetRole::Client && !self.joined {
+    /// Take in what the World has told, and pass it on.
+    pub fn hear_news(&mut self, world: &mut World) {
+        let news = std::mem::take(&mut *self.news.borrow_mut());
+        if self.role == NetRole::Client {
+            if !self.joined {
+                return;
+            }
+            for n in news {
+                let News::Deed(from, deed) = n else { continue };
+                if let Deed::Edit { at, now, .. } = deed {
+                    let c = self.changing.entry((at.x, at.y, at.z)).or_insert((0, now));
+                    *c = (c.0 + 1, now);
+                }
+                self.deeds.push_back((self.next_deed, from, deed));
+                self.next_deed += 1;
+            }
+            self.send_deeds();
             return;
         }
-        for local in edits {
-            match local {
-                Local::Edit(w, b) => {
-                    if self.role == NetRole::Client {
-                        if self.lost.is_some() {
-                            self.unheard.retain(|mine| mine.0 != w); // only the last one counts
-                        }
-                        self.unheard.push_back((w, b));
-                    }
-                    if self.in_the_same_world() {
-                        self.broadcast_edit(w, b); // a client has one peer, the host
-                    }
-                }
-                Local::Chest(ChestNews::Changed(at)) => {
-                    self.send_to_all(NetChannel::ReliableOrdered, &Self::chests(&[at], world));
-                }
-                Local::Chest(ChestNews::Wish(at, wish)) => {
-                    let number = self.next_wish;
-                    self.next_wish = number.wrapping_add(1);
-                    self.wishes.push_back((number, at, wish));
-                    if self.in_the_same_world() {
-                        self.send_wish(number, at, wish);
+        for n in news {
+            match n {
+                News::Deed(_, Deed::Edit { at, now, .. }) => self.tell_block(at, now, None),
+                News::Deed(..) => {}
+                News::Chest(at) => self.send_to_all(NetChannel::ReliableOrdered, &Self::chests(&[at], world)),
+                News::Chunk(cc) => {
+                    for guest in self.guests.values_mut().filter(|g| !g.to_send.contains(&cc)) {
+                        guest.to_send.push(cc);
                     }
                 }
             }
         }
-    }
-
-    fn send_wish(&mut self, number: u32, at: IVec3, wish: ChestWish) {
-        let (kind, slot, stack) = match wish {
-            ChestWish::Take(slot, stack) => (0, slot, stack),
-            ChestWish::Put(stack) => (1, 0, stack),
-            ChestWish::Empty => (2, 0, ItemStack::default()),
-        };
-        let mut w = PktWriter::new(PktType::ChestWish);
-        w.put_u32(number);
-        w.put_ivec3(at);
-        w.put_u8(kind);
-        w.put_u8(slot);
-        w.put_stack(stack);
-        self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
     }
 
     // ---- internals --------------------------------------------------------
@@ -850,11 +936,15 @@ impl NetSession {
         self.role == NetRole::Host || (self.joined && self.lost.is_none())
     }
 
-    fn broadcast_edit(&mut self, w: IVec3, b: BlockId) {
+    /// To everyone, but not to who did it: they get an answer.
+    fn tell_block(&mut self, w: IVec3, b: BlockId, except: Option<u16>) {
         let mut pw = PktWriter::new(PktType::BlockEdit);
         pw.put_ivec3(w);
         pw.put_u16(b);
-        self.send_to_all(NetChannel::ReliableOrdered, &pw.buf);
+        let others: Vec<u16> = self.guests.keys().copied().filter(|&p| Some(p) != except).collect();
+        for p in others {
+            self.send_to(p, NetChannel::ReliableOrdered, &pw.buf);
+        }
     }
 
     fn put_appearance(w: &mut PktWriter, a: bf_player_appearance) {
@@ -952,10 +1042,15 @@ impl NetSession {
 mod tests {
     use super::*;
 
-    fn edit_packet(w: IVec3, b: BlockId) -> Vec<u8> {
-        let mut p = PktWriter::new(PktType::BlockEdit);
+    /// The first thing a guest does, standing right there.
+    fn edit_packet(w: IVec3, was: BlockId, now: BlockId) -> Vec<u8> {
+        let mut p = PktWriter::new(PktType::Deed);
+        p.put_u32(1);
         p.put_ivec3(w);
-        p.put_u16(b);
+        p.put_u8(0);
+        p.put_ivec3(w);
+        p.put_u16(was);
+        p.put_u16(now);
         p.buf
     }
 
@@ -965,6 +1060,7 @@ mod tests {
         p.put_u8(bf_game_mode::BF_MODE_CREATIVE as u8);
         p.put_u32(0);
         p.put_u64(5);
+        p.put_u32(0);
         p.buf
     }
 
@@ -974,6 +1070,7 @@ mod tests {
         p.put_u64(0);
         p.put_f32(0.0);
         p.put_f32(0.0);
+        p.put_u32(0);
         p.buf
     }
 
@@ -1009,11 +1106,14 @@ mod tests {
         session.on_payload(
             7,
             NetChannel::ReliableOrdered,
-            &edit_packet(pos, 42),
+            &edit_packet(pos, before, 42),
             &mut world,
         );
 
         assert_eq!(world.debug_block_at(pos.x, pos.y, pos.z), before);
+        session.on_payload(7, NetChannel::ReliableOrdered, &hello_packet(7), &mut world);
+        session.on_payload(7, NetChannel::ReliableOrdered, &edit_packet(pos, before, 42), &mut world);
+        assert_eq!(world.debug_block_at(pos.x, pos.y, pos.z), 42, "control: after it");
     }
 
     #[test]
@@ -1094,7 +1194,12 @@ mod tests {
         let there = IVec3 { x: 3, y: 20, z: 1 };
         world.debug_edit(there.x, there.y, there.z, 42);
         session.update(0.0, &mut world);
-        assert_eq!(sent.borrow()[1..], [edit_packet(there, 42)], "control: a block built there");
+        let mut built = edit_packet(there, 0, 42);
+        let (x, y, z, _) = world.get_player();
+        for (i, v) in [x, y, z].into_iter().enumerate() {
+            built[6 + i * 4..10 + i * 4].copy_from_slice(&(v.floor() as i32).to_le_bytes());
+        }
+        assert_eq!(sent.borrow()[1..], [built], "control: a block built there");
     }
 
     #[test]

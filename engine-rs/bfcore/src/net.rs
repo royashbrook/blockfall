@@ -48,8 +48,12 @@ pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Packets that may wait for one player, up to 19 MB. Ten seconds of silence, after which
 /// someone counts as gone, is far less.
 const MOST_WAITING: usize = 16 * 1024;
-/// Others in one game. It is for a family.
-const MOST_PEERS: usize = 8;
+/// Links at once, with those who only knock. The session decides how many may come in.
+const MOST_LINKS: usize = 64;
+/// Seconds somebody has to come in.
+const KNOCKING: f64 = 5.0;
+/// Messages kept for somebody who has not shown yet that they hear us.
+const MOST_HELD: usize = 4;
 /// Datagrams read in one go, so a flood of them can't stop the game.
 const MAX_PER_POLL: usize = 2048;
 
@@ -152,6 +156,7 @@ pub struct ReliableEndpoint {
     now: f64,
     me: u32,
     them: u32, // 0 until something from them arrives
+    both_ways: bool, // they know our end, so they are where they say they are
 
     // Going out. The reliable channels share one count; the unreliable one has its own, or
     // its lost packets would leave gaps that ordered delivery waits for.
@@ -179,6 +184,7 @@ impl ReliableEndpoint {
             now: 0.0,
             me: random() as u32 | 1,
             them: 0,
+            both_ways: false,
             next_seq: 1,
             next_unreliable: 1,
             waiting: VecDeque::new(),
@@ -265,7 +271,11 @@ impl ReliableEndpoint {
         if h.from == 0 || (self.them != 0 && h.from != self.them) || (h.to != 0 && h.to != self.me) {
             return;
         }
-        self.them = h.from;
+        if self.them == 0 {
+            self.them = h.from;
+            self.ack_due = true; // so they learn that we hear them
+        }
+        self.both_ways |= h.to == self.me;
 
         let before = self.on_the_way.len();
         let (now, mut round_trip, mut newest) = (self.now, self.round_trip, self.newest_arrived);
@@ -374,7 +384,9 @@ type Shared<T> = std::rc::Rc<std::cell::RefCell<Vec<T>>>;
 struct Peer {
     addr: SocketAddr,
     id: u32,
-    heard_at: f64,
+    since: f64,
+    is_in: bool, // the session knows them
+    held: Vec<(NetChannel, Vec<u8>)>, // what arrived, until the link works both ways
     endpoint: ReliableEndpoint,
 }
 
@@ -497,6 +509,13 @@ impl UdpTransport {
         (host, port).to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)
     }
 
+    /// As a host: who of them the session let in. Others have a few seconds for that.
+    pub fn sort_out(&mut self, is_in: impl Fn(u32) -> bool) {
+        let now = self.started.elapsed().as_secs_f64();
+        self.peers.iter_mut().for_each(|p| p.is_in = is_in(p.id));
+        self.peers.retain(|p| p.is_in || now - p.since < KNOCKING);
+    }
+
     /// Someone left. If they come back, they are somebody new.
     pub fn drop_peer(&mut self, peer: u32) {
         self.peers.retain(|p| p.id != peer);
@@ -523,20 +542,23 @@ impl UdpTransport {
             let Some(Ok((n, from))) = self.socket.as_ref().map(|s| s.recv_from(&mut buf)) else { break };
             self.on_datagram(&buf[..n], from, now);
         }
-        // Whoever joined is watched by the session. This is for others who knock and go.
-        let host = self.is_host;
-        self.peers.retain(|p| !host || now - p.heard_at < 15.0);
         self.dropped.extend(self.peers.iter().filter(|p| p.endpoint.waiting.len() > MOST_WAITING).map(|p| p.id));
         self.peers.retain(|p| p.endpoint.waiting.len() <= MOST_WAITING);
         for p in self.peers.iter_mut() {
             p.endpoint.update(now);
         }
         self.flush();
-        let arrived = std::mem::take(&mut *self.inbox.borrow_mut());
-        if let Some(receiver) = self.receiver.as_mut() {
-            for (peer, ch, message) in arrived {
-                receiver(peer, ch, &message);
+        for (peer, ch, message) in std::mem::take(&mut *self.inbox.borrow_mut()) {
+            if let Some(p) = self.peers.iter_mut().find(|p| p.id == peer) {
+                if p.endpoint.both_ways || p.held.len() < MOST_HELD {
+                    p.held.push((ch, message));
+                }
             }
+        }
+        let Some(receiver) = self.receiver.as_mut() else { return };
+        // Anybody can claim to be anywhere. Only who answers from there is let through.
+        for p in self.peers.iter_mut().filter(|p| p.endpoint.both_ways) {
+            p.held.drain(..).for_each(|(ch, message)| receiver(p.id, ch, &message));
         }
     }
 
@@ -568,13 +590,14 @@ impl UdpTransport {
                 self.answer(from, FLAG_ACK_ONLY | FLAG_NO_LINK, h.from);
                 return;
             }
-            if self.peers.len() >= MOST_PEERS {
-                return;
+            if self.peers.len() >= MOST_LINKS {
+                // The one who has been knocking the longest makes way.
+                let Some(i) = self.peers.iter().position(|p| !p.is_in) else { return };
+                self.peers.remove(i);
             }
             self.add_peer(from);
         }
         let i = known.unwrap_or(self.peers.len() - 1);
-        self.peers[i].heard_at = now;
         self.peers[i].endpoint.on_datagram(d);
     }
 
@@ -603,7 +626,7 @@ impl UdpTransport {
         endpoint.set_receiver(Box::new(move |ch, message| {
             inbox.borrow_mut().push((id, ch, message.to_vec()));
         }));
-        self.peers.push(Peer { addr, id, heard_at: endpoint.now, endpoint });
+        self.peers.push(Peer { addr, id, since: endpoint.now, is_in: false, held: Vec::new(), endpoint });
     }
 }
 

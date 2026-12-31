@@ -183,13 +183,18 @@ impl<'c> Pair<'c> {
 fn hello(who: u64) -> Vec<u8> {
     let mut d = 1u16.to_le_bytes().to_vec();
     d.extend_from_slice(&who.to_le_bytes());
-    d.extend_from_slice(&[0; 16]);
+    d.extend_from_slice(&[0; 20]);
     d
 }
 
 fn home(w: &World) -> (i32, i32, i32) {
     let (x, y, z, _) = w.get_player();
     (x as i32, y as i32, z as i32)
+}
+
+/// A guest builds where they stand, or the host does not believe it.
+fn stand(w: &mut World, x: i32, y: i32, z: i32) {
+    w.debug_set_camera(x as f32, y as f32 + 3.0, z as f32, 0.0, 0.0);
 }
 
 /// The parent has a house. The child joins. Does the child see the house?
@@ -228,7 +233,9 @@ fn the_whole_world_arrives_over_a_bad_link() {
     // Both build while it arrives: next to each other, and in one of the far chunks.
     for i in 0..40 {
         p.host.debug_edit(x + i % 8, y + 8, z + i / 8, world::BRICK);
+        stand(&mut p.guest, x, y, z);
         p.guest.debug_edit(x + i % 8, y + 9, z + i / 8, world::GLOW);
+        stand(&mut p.guest, far[0].0, far[0].1, far[0].2);
         p.guest.debug_edit(far[0].0, far[0].1 + 1, far[0].2, world::GLOW);
         p.pump(5);
     }
@@ -431,7 +438,7 @@ fn nothing_is_written_to_a_guests_folder_while_they_visit() {
                     let mut welcome = 2u16.to_le_bytes().to_vec();
                     welcome.extend_from_slice(&SEED.to_le_bytes());
                     welcome.push(1);
-                    welcome.extend_from_slice(&[0; 12]); // no chunks, and visit 0
+                    welcome.extend_from_slice(&[0; 16]); // no chunks, and visit 0
                     host.send(NetChannel::ReliableOrdered, &welcome);
                 }
             }
@@ -490,7 +497,7 @@ fn only_the_host_that_was_asked_can_let_a_guest_in() {
         let mut d = 2u16.to_le_bytes().to_vec();
         d.extend_from_slice(&seed.to_le_bytes());
         d.push(1);
-        d.extend_from_slice(&[0; 12]);
+        d.extend_from_slice(&[0; 16]);
         d
     };
     unsafe {
@@ -585,7 +592,9 @@ fn one_block_mined_far_from_the_host_does_not_delete_a_whole_chunk() {
     let expect = solid_count(&control, cx, cy, cz);
 
     p.guest.debug_generate_chunk_at(cx + 8, cy + 8, cz + 8);
-    p.guest.debug_edit(cx + 8, cy + 8, cz + 8, world::AIR);
+    stand(&mut p.guest, cx + 8, s + 2, cz + 8);
+    let y = (cy..cy + 16).find(|&y| p.guest.debug_block_at(cx + 8, y, cz + 8) != world::AIR).unwrap();
+    p.guest.debug_edit(cx + 8, y, cz + 8, world::AIR);
     p.pump(60);
     // Now the host walks over to look.
     p.host.debug_set_camera(cx as f32 + 8.0, s as f32 + 4.0, cz as f32 + 8.0, 0.0, 0.0);
@@ -810,6 +819,7 @@ fn a_guest_with_a_full_backpack_loses_nothing_at_a_chest() {
     let at = (x + 3000, 50, z);
     let pos = bfcore::types::IVec3 { x: at.0, y: at.1, z: at.2 };
     let mut p = Pair::join(host, new_world(&c));
+    stand(&mut p.guest, at.0, at.1, at.2);
     p.guest.debug_edit(at.0, at.1, at.2, world::CHEST);
     p.guest.debug_clear_inventory();
     let (gem, dirt) = (p.guest.debug_item_id("crystal_shard"), p.guest.debug_item_id("dirt"));
@@ -941,7 +951,7 @@ fn a_stranger_cannot_restart_the_guests_world() {
     let mut welcome = 2u16.to_le_bytes().to_vec();
     welcome.extend_from_slice(&999u64.to_le_bytes());
     welcome.push(1);
-    welcome.extend_from_slice(&[0; 12]);
+    welcome.extend_from_slice(&[0; 16]);
     p.gs.on_payload(2, NetChannel::ReliableOrdered, &welcome, &mut p.guest);
     assert_eq!(p.guest.world_seed(), SEED, "a packet from peer 2 (not the host) replaced the world");
 }
@@ -966,14 +976,19 @@ fn odd_payloads_never_panic() {
     for b in 64..90u16 {
         edits.push((x + 2, y, z + b as i32 - 64, b));
     }
-    for (ex, ey, ez, b) in edits {
-        let mut d = 3u16.to_le_bytes().to_vec();
-        for v in [ex, ey, ez] {
-            d.extend_from_slice(&v.to_le_bytes());
-        }
+    for (i, (ex, ey, ez, b)) in edits.into_iter().enumerate() {
+        // A deed: number, where they stand, an edit, where, what was there, what is now.
+        let mut d = 11u16.to_le_bytes().to_vec();
+        d.extend_from_slice(&(i as u32 + 1).to_le_bytes());
+        [ex, ey, ez].iter().for_each(|v| d.extend_from_slice(&v.to_le_bytes()));
+        d.push(0);
+        [ex, ey, ez].iter().for_each(|v| d.extend_from_slice(&v.to_le_bytes()));
+        d.extend_from_slice(&host.debug_block_at(ex, ey, ez).to_le_bytes());
         d.extend_from_slice(&b.to_le_bytes());
         hs.on_payload(1, NetChannel::ReliableOrdered, &d, &mut host);
     }
+    assert_eq!(host.debug_block_at(x + 2, y, z + 25), 89, "control: the host does what is in reach");
+    assert_eq!((host.debug_block_at(x, i32::MAX, z), host.debug_block_at(x, 100_000, z)), (0, 0));
     for bad in [f32::NAN, f32::INFINITY, f32::MIN] {
         let mut d = 6u16.to_le_bytes().to_vec();
         d.extend_from_slice(&0u16.to_le_bytes());

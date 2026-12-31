@@ -1045,7 +1045,8 @@ impl<'c> World<'c> {
                 }
                 if dist < 2.2 && c.atk_cd <= 0.0 {
                     let key = (Self::wrap_block(c.home_x), Self::wrap_block(c.home_z));
-                    if let Some(state) = self.villages.get_mut(&key) {
+                    let ours = !self.asks_the_host();
+                    if let Some(state) = self.villages.get_mut(&key).filter(|_| ours) {
                         if state.lights > 0 {
                             state.lights -= 1;
                             let stolen_at = c.assault_goal;
@@ -1085,7 +1086,8 @@ impl<'c> World<'c> {
                     if c.siege_charge >= 3.0 {
                         c.siege_charge = 0.0;
                         let key = (Self::wrap_block(c.home_x), Self::wrap_block(c.home_z));
-                        let drained = self.villages.get_mut(&key).map(|state| {
+                        let ours = !self.asks_the_host();
+                        let drained = self.villages.get_mut(&key).filter(|_| ours).map(|state| {
                             let before = state.lights;
                             state.lights = state.lights.saturating_sub(2);
                             before - state.lights
@@ -1679,7 +1681,8 @@ impl<'c> World<'c> {
             // #117 creatures leave prints too: a grounded land creature on fresh snow
             // compresses it. Same fresh-only, O(1) stamp as the player, so the cost is
             // bounded by the (small) creature count, not the trail length.
-            if let Some(fy) = grounded_fy {
+            // A guest has creatures of their own, and those leave the friend's land alone.
+            if let Some(fy) = grounded_fy.filter(|_| !self.guest) {
                 self.stamp_footprint(IVec3 {
                     x: cell_xz.0,
                     y: fy,
