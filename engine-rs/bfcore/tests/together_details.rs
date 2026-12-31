@@ -41,7 +41,7 @@ fn answers(out: &Out, peer: u16) -> Vec<(u32, u8, u16, u8)> {
 /// moment later. Meanwhile B puts something in.
 #[test]
 fn a_barrel_filled_between_the_two_halves_of_breaking_it() {
-    let (mut w, mut s, _out, (x, y, z)) = a_host();
+    let (mut w, mut s, out, (x, y, z)) = a_host();
     let b = (x + 3, y + 6, z);
     w.debug_edit(b.0, b.1, b.2, world::CHEST);
     let p = at(b.0, b.1, b.2);
@@ -54,7 +54,9 @@ fn a_barrel_filled_between_the_two_halves_of_breaking_it() {
     let hidden: u16 = w.debug_chests().values().flatten().filter(|s| s.0 == gem).map(|s| s.1).sum();
     let block = w.debug_block_at(b.0, b.1, b.2);
     println!("block {block}, gems in it {hidden}");
-    assert!(block == world::CHEST || hidden == 0, "20 gems of the second guest are in a barrel that is not there");
+    assert_eq!((block, hidden), (world::AIR, 0), "20 gems of the second guest are in a barrel that is not there");
+    let back = out.borrow().iter().find(|m| m.0 == 2 && m.2[..2] == [12, 0]).map(|m| m.2[10..].to_vec());
+    assert_eq!(back, Some(stack(gem, 20)), "the second guest has them back");
     // Nor does a barrel with things in it go away in any other way.
     w.debug_edit(b.0, b.1, b.2, world::CHEST);
     while (0..9).any(|i| w.chest_take(p, i)) {}
@@ -127,7 +129,11 @@ fn what_a_guest_built_while_the_host_restarted() {
     p.wifi[0].to = Some(host.host());
     p.games.insert(0, host);
     p.wifi[0].cut_to_guest = false; p.wifi[0].cut_to_host = false;
-    p.until(15.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED && p.games[1].status().arrived >= 1.0);
+    p.wifi[0].delay_ms = 500;
+    p.until(30.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
+    // The host has not heard of them yet, but the guest never sees their own blocks go.
+    assert!(spots.iter().all(|q| p.games[1].w().debug_block_at(q.0, q.1, q.2) == world::BRICK));
+    p.wifi[0].delay_ms = 0;
     p.settle();
     let see = |p: &Party| -> Vec<[u16; 2]> { spots.iter().map(|q| [0, 1].map(|i| p.games[i].w().debug_block_at(q.0, q.1, q.2))).collect() };
     println!("host and guest see {:?} (home y {y})", see(&p));
