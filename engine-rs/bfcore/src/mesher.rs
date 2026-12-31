@@ -22,6 +22,7 @@ mod reference;
 pub use crate::types::{BlockId, ChunkCoord, CHUNK_DIM, CHUNK_VOL};
 
 pub use input::OPEN_SKY;
+pub(crate) use tables::{class_of, LEAF, LEAF_REACH, OPAQUE};
 
 const CHEST: BlockId = 31;
 const DOOR_CLOSED: BlockId = 33;

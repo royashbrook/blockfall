@@ -1,7 +1,7 @@
 // ============================================================================
 // Blockfall — GameView (M1 input)
 // An MTKView subclass that captures keyboard + mouse and exposes a per-frame
-// input snapshot the Renderer reads. Minecraft-faithful controls: WASD move,
+// input snapshot the Renderer reads. Controls: WASD move,
 // mouse look, space up / shift down (M1 free-fly), left-hold mine, right-click
 // place, 1-6 select hotbar. Click to capture the pointer; Esc releases it.
 // ============================================================================
@@ -216,7 +216,7 @@ final class GameView: MTKView {
         pressed.insert(e.keyCode)
     }
 
-    // Mouse wheel cycles the selected hotbar slot (Minecraft-style).
+    // The mouse wheel goes through the hotbar slots, and from the last back to the first.
     private var hotbarSel: Int32 = 0
     override func scrollWheel(with e: NSEvent) {
         guard captured && !invOpen && !gamePaused else { return }

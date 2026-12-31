@@ -268,7 +268,7 @@ fn classify(blocks: &[u16; PAD_VOL], cls: &mut [u8; PAD_VOL]) -> u8 {
 #[cold]
 fn light_past_leaves(input: &MeshInput, cls: &[u8; PAD_VOL], f: usize, p: usize, n: usize, d: usize, uv: usize) -> u8 {
     let depth = if f & 1 == 0 { d } else { 15 - d };
-    for step in 2..=5usize {
+    for step in 2..=LEAF_REACH {
         let reach = depth + step;
         let (light, leaf) = if reach <= 16 {
             let q = p.wrapping_add(n.wrapping_mul(step));
@@ -277,7 +277,7 @@ fn light_past_leaves(input: &MeshInput, cls: &[u8; PAD_VOL], f: usize, p: usize,
             let i = (f * 4 + reach - 17) * 256 + uv;
             (input.far_light[i], class_of(input.far_blocks[i]) & LEAF != 0)
         };
-        if step == 5 || !leaf {
+        if step == LEAF_REACH || !leaf {
             return light;
         }
     }

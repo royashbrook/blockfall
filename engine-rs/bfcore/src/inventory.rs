@@ -1,5 +1,5 @@
 //! Inventory: faithful port of engine/include/blockcore/inventory.hpp.
-//! Minecraft-style: add tops up existing stacks then fills empties; move merges,
+//! Add tops up existing stacks then fills empties; move merges,
 //! swaps on a full cross-item move, and refuses a partial cross-item move.
 //! Single-threaded; callers serialize.
 

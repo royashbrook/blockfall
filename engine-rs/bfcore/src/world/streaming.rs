@@ -343,3 +343,76 @@ impl<'c> World<'c> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chunks with a road may wait, but only for the others. Standing still, every chunk without
+    /// one is taken in as fast as a frame's limit allows. A frame always takes in something, and
+    /// each chunk ends up the way it is made in one go.
+    #[test]
+    fn chunks_with_roads_wait_for_the_others_and_all_get_finished() {
+        for moving in [false, true] {
+            let mut world = World::new(Some(TerrainGen::new()));
+            world.set_render_distance(24);
+            world.init_world(4242);
+            world.ensure_pool();
+            world.moving = moving;
+
+            // The surface chunks around the player, 40 that a road may touch and 40 others.
+            let c = world.last_center;
+            let (mut roads, mut plain) = (Vec::new(), Vec::new());
+            for (x, z) in (-24..24).flat_map(|x| (-24..24).map(move |z| (x, z))) {
+                let (x, z) = ((c.x + x).rem_euclid(WRAP_CHUNKS), (c.z + z).rem_euclid(WRAP_CHUNKS));
+                let ground = worldgen::worldgen_surface_height(x * KCHUNK_DIM + 8, z * KCHUNK_DIM + 8, world.seed);
+                let cc = ChunkCoord { x, y: World::floordiv(ground, KCHUNK_DIM), z };
+                let road = world.road_routes.iter().any(|road| road.may_touch_chunk(cc));
+                let kind = if road { &mut roads } else { &mut plain };
+                if kind.len() < 40 && !world.store.is_resident(cc) {
+                    kind.push(cc);
+                }
+            }
+            assert_eq!((roads.len(), plain.len()), (40, 40), "chunks to test with");
+
+            let mut want = Vec::new();
+            for &cc in roads.iter().chain(&plain) {
+                want.push(world.gen_chunk(cc).unwrap());
+                let mut raw = PaletteChunk::new(cc, 0);
+                let mut gen = TerrainGen::new();
+                gen.seed(world.seed);
+                gen.generate(cc, &mut raw);
+                world.gen_inflight.insert(cc);
+                world.pending_gen_results.push(GenResult { cc, chunk: raw });
+            }
+
+            let there = |world: &World, of: &[ChunkCoord]| of.iter().filter(|c| world.store.is_resident(**c)).count();
+            let (mut frames, mut plain_done, mut log) = (0, 0, String::new());
+            while !world.pending_gen_results.is_empty() {
+                let before = there(&world, &roads) + there(&world, &plain);
+                world.gen_queue.clear();
+                world.stream_tick();
+                frames += 1;
+                let now = (there(&world, &roads), there(&world, &plain));
+                log += &format!(" {}+{}", now.0, now.1);
+                assert!(now.0 + now.1 > before, "a frame took in nothing:{log}");
+                if plain_done == 0 && now.1 == plain.len() {
+                    plain_done = frames;
+                }
+            }
+            assert!(world.gen_inflight.is_empty());
+            assert!(
+                moving || plain_done <= 80usize.div_ceil(GEN_STILL.0),
+                "chunks without a road waited {plain_done} frames, taken in with a road + without:{log}"
+            );
+            for want in &want {
+                let got = world.store.get(want.coord()).unwrap();
+                let same = (0..4096).all(|i| {
+                    let (x, y, z) = (i % 16, i / 16 % 16, i / 256);
+                    got.get(x, y, z) == want.get(x, y, z)
+                });
+                assert!(same, "{:?} came out different", want.coord());
+            }
+        }
+    }
+}
