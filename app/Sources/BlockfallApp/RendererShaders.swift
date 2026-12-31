@@ -3583,11 +3583,12 @@ extension Renderer {
     // geometry rebuild, so prop count is nearly free (scales to dense grass).
     // =========================================================
     struct PropUniforms { float4x4 viewProj; float4 params; float4 camPosH; };  // params.x day, y time, z foliage, w verts/part; camPosH = #180 horizon curvature
-    struct PropVOut { float4 position [[position]]; float3 nrm; float3 col;
-    #if BF_LOOK > 0
-        float3 wp; float3 info;   // world position; kind, height in the block, region colour
+    #if BF_LOOK == 0
+    struct PropVOut { float4 position [[position]]; float3 nrm; float3 col; };
+    #else   // kept small: a forest has millions of these
+    struct PropVOut { float4 position [[position]]; float3 wp; half3 nrm; half3 col [[flat]];
+                      half tip; half2 info [[flat]]; };   // tip: height in the block; info: kind, region colour
     #endif
-    };
     // Matches bf_prop_instance (24 bytes): position(12) + type(4) + seed(4) + sat(4).
     struct PropInstanceGPU { packed_float3 position; uint type; uint seed; float sat; };
     // One part of a model: centre, half-extent, colour (all in 0..1 block space), and
@@ -3693,10 +3694,10 @@ extension Renderer {
         bool isTrunk = (row == 14 || row == 15 || row == 17);
         uint vertsPerShape = max(1u, uint(u.params.w + 0.5));
         uint cuboidIdx = vid / vertsPerShape;
-        if (row < 0 || cuboidIdx >= kPropMaxCuboids) { o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o; }
+        if (row < 0 || cuboidIdx >= kPropMaxCuboids) { o.position = float4(0); o.nrm = 0; o.col = 0; return o; }
         PropCuboid cu = models[uint(row) * kPropMaxCuboids + cuboidIdx];
         float3 half_ = float3(cu.half_);
-        if (half_.x == 0.0 && half_.y == 0.0 && half_.z == 0.0) { o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o; } // unused slot
+        if (half_.x == 0.0 && half_.y == 0.0 && half_.z == 0.0) { o.position = float4(0); o.nrm = 0; o.col = 0; return o; } // unused slot
 
         // #62: choose the part's primitive. 0=box (cube face table), else a surface of
         // revolution (sphere/cone/cylinder).
@@ -3704,7 +3705,7 @@ extension Renderer {
         float3 cpos, cnrm;
         uint lv = vid % vertsPerShape;
         if (shape == 0u) {
-            if (lv >= 36u) { o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o; }
+            if (lv >= 36u) { o.position = float4(0); o.nrm = 0; o.col = 0; return o; }
             uint face = lv / 6u, corner = kTriIdx[lv % 6u];
             cpos = kFaceCorner[face * 4u + corner];
             cnrm = kFaceNrm[face];
@@ -3762,10 +3763,10 @@ extension Renderer {
             bool rightArm = (variant != 0u);
             bool leftArm = (variant >= 2u);
             if ((cuboidIdx == 1u || cuboidIdx == 2u) && !rightArm) {
-                o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o;
+                o.position = float4(0); o.nrm = 0; o.col = 0; return o;
             }
             if ((cuboidIdx == 3u || cuboidIdx == 4u) && !leftArm) {
-                o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o;
+                o.position = float4(0); o.nrm = 0; o.col = 0; return o;
             }
             lp.x = 0.5 + (lp.x - 0.5) * wscale;
             lp.z = 0.5 + (lp.z - 0.5) * wscale;
@@ -3835,7 +3836,9 @@ extension Renderer {
         // analytic vertical normal: camera yaw cannot change it, and abs keeps two
         // vertically overlapping shells close in tone. This restores soft lobe
         // definition without bringing back view-dependent facet flashes (#279).
+    #if BF_LOOK == 0
         o.nrm = isLeaf ? float3(0.0, abs(nm.y) * 0.55, 0.0) : nm;
+    #endif
         // flat colour, drained by region saturation, scaled by day brightness
         float3 base = float3(cu.color);
         // Per-instance variety: flower blooms (rows 0/1, cuboid 1) take a palette
@@ -3856,12 +3859,14 @@ extension Renderer {
         }
         float lum = dot(base, float3(0.30, 0.59, 0.11));
         float3 drained = float3(0.22, 0.25, 0.32) * (0.45 + lum * 0.85);
+    #if BF_LOOK == 0
         o.col = (drained + (base - drained) * clamp(inst.sat, 0.0, 1.0)) * u.params.x;
-    #if BF_LOOK > 0
-        o.nrm = nm;
+    #else
+        o.nrm = half3(nm);
         o.wp = float3(inst.position) + lp;
-        o.info = float3(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 : row == 4 ? 4.0 : 0.0, lp.y, inst.sat);
-        o.col = lkPropColor(row, cuboidIdx, base, o.wp);
+        o.tip = half(lp.y);
+        o.info = half2(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 : row == 4 ? 4.0 : 0.0, inst.sat);
+        o.col = half3(lkPropColor(row, cuboidIdx, base, float3(inst.position)));
     #endif
         return o;
     }
@@ -3903,17 +3908,23 @@ extension Renderer {
             vp.z -= sin(ph * 3.14159265) * 0.18;               // thrust forward on the chop
         }
         o.position = u.proj * float4(vp, 1.0);
+    #if BF_LOOK == 0
         o.nrm = kFaceNrm[face];
         o.col = float3(cu.color) * (0.62 + 0.38 * u.params.z);  // dim a touch at night
+    #else
+        o.nrm = half3(kFaceNrm[face]);
+        o.col = half3(float3(cu.color) * (0.62 + 0.38 * u.params.z));
+    #endif
         return o;
     }
     fragment float4 viewModelFmain(PropVOut in [[stage_in]]) {
-        float up = clamp(in.nrm.y, -1.0, 1.0);
+        float up = clamp(float(in.nrm.y), -1.0, 1.0);
         float shade = 0.74 + 0.26 * max(0.0, up) - 0.10 * max(0.0, -up);
     #if BF_LOOK > 0
-        return float4(lkLegacy(in.col * shade), 1.0);
-    #endif
+        return float4(lkLegacy(float3(in.col) * shade), 1.0);
+    #else
         return float4(clamp(in.col * shade, 0.0, 1.0), 1.0);
+    #endif
     }
     """
 }

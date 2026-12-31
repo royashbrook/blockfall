@@ -1496,9 +1496,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let enc = cmd.makeRenderCommandEncoder(descriptor: hdrRP) {
 
             // --- Sky pass ---
-            if skyPipeline != nil {
+            func drawSky(_ depth: MTLDepthStencilState) {
                 enc.setRenderPipelineState(skyPipeline)
-                enc.setDepthStencilState(skyDepthState)
+                enc.setDepthStencilState(depth)
                 enc.setCullMode(.none)
                 var su = SkyUniforms(
                     sunDirTime: SIMD4<Float>(sun.x, sun.y, sun.z, frame.camera.time_of_day),
@@ -1516,6 +1516,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&wuSky, length: MemoryLayout<WaterUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
+            if Renderer.look == 0 { drawSky(skyDepthState) }
 
             // --- Terrain pass ---
             enc.setRenderPipelineState(pipeline)
@@ -1603,6 +1604,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         enc.setVertexBuffer(ib, offset: offsetBytes, index: 0)
                         var rowPu = pu2
                         rowPu.params.w = Float(Renderer.propRowVertsPerShape[row])
+                        if Renderer.look > 0 { enc.setCullMode(Renderer.propCullMode(row)) }
                         enc.setVertexBytes(&rowPu, length: MemoryLayout<PropUniforms>.stride, index: 1)
                         enc.drawPrimitives(type: .triangle, vertexStart: 0,
                                            vertexCount: Renderer.propRowVertexCounts[row],
@@ -1634,6 +1636,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                   appearanceCount: Int(entityAppearances.count))
             particles.update(Float(dt))
             particles.encode(enc, viewProj: viewProj)
+
+            // A look (#362) paints its sky only where nothing solid is in front of it.
+            if Renderer.look > 0 { drawSky(waterDepthState) }
 
             // --- Ambient life: birds (day) + fireflies (night) ---
             let spriteCount = updateAmbientSprites(
@@ -2677,6 +2682,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     static func propInstanceBufferSlot(for frame: Int) -> Int {
         frame % propInstanceBufferRingSize
+    }
+
+    /// Leaf balls are closed, so their far halves need not be drawn. Seen from outside their
+    /// corners run clockwise, which is what counts as the front here.
+    static func propCullMode(_ row: Int) -> MTLCullMode {
+        propTypeRows[row] == 5 || propTypeRows[row] == 27 ? .front : .none
     }
 
     static func propRow(for type: UInt32) -> Int {

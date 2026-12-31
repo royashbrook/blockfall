@@ -257,7 +257,7 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
             let flare = Renderer.sunFlareGate(viewProj: viewProj, camPos: SIMD3(cam.x, cam.y, cam.z),
                                               sunDir: SIMD3(sun.x, sun.y, sun.z), dayT: dayT)
 
-            func encode(_ p: LookPipes, into out: MTLTexture?) -> MTLCommandBuffer {
+            func encode(_ p: LookPipes, look: Int, into out: MTLTexture?, wait: Bool = true) -> MTLCommandBuffer {
                 let cmd = queue.makeCommandBuffer()!
                 let rp = MTLRenderPassDescriptor()
                 rp.colorAttachments[0].texture = hdr
@@ -266,7 +266,8 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
                 rp.depthAttachment.loadAction = .clear; rp.depthAttachment.storeAction = .store
                 rp.depthAttachment.clearDepth = 1
                 let enc = cmd.makeRenderCommandEncoder(descriptor: rp)!
-                enc.setRenderPipelineState(p.sky); enc.setDepthStencilState(none); enc.setCullMode(.none)
+                func sky(_ depth: MTLDepthStencilState) {
+                enc.setRenderPipelineState(p.sky); enc.setDepthStencilState(depth); enc.setCullMode(.none)
                 var su = SkyUniforms(sunDirTime: sunTime,
                                      camRight: SIMD4(right, tan(fovy * 0.5)), camUp: SIMD4(upV, aspect),
                                      camFwd: SIMD4(fwd, 0))
@@ -276,6 +277,8 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
                 wuSky.weatherPack = weather
                 enc.setFragmentBytes(&wuSky, length: MemoryLayout<WaterUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+                if look == 0 { sky(none) }
 
                 var wu = WaterUniforms(wallClockSecs: clock, underwater: 0, cameraPosW: cam, sunDirTime: sunTime)
                 wu.voxOrigin = shadow.voxOrigin; wu.voxDims = shadow.voxDims; wu.weatherPack = weather
@@ -311,7 +314,7 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
 
                 enc.setRenderPipelineState(p.prop); enc.setCullMode(.none)
                 enc.setVertexBuffer(propModels, offset: 0, index: 2)
-                props.draw(enc, PropUniforms(viewProj: rel, params: SIMD4(0.30 + 0.70 * dayT, clock, 0, 0),
+                props.draw(enc, look: look, PropUniforms(viewProj: rel, params: SIMD4(0.30 + 0.70 * dayT, clock, 0, 0),
                                              camPosH: cam))
 
                 enc.setRenderPipelineState(p.terrain)
@@ -324,6 +327,7 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
                                       roleActions: roles.entries, roleActionCount: Int(roles.count),
                                       appearances: faces.entries, appearanceCount: Int(faces.count))
                 }
+                if look > 0 { sky(blended) }
                 enc.setRenderPipelineState(p.water); enc.setDepthStencilState(blended); enc.setCullMode(.none)
                 land(waterOnly: true)
                 enc.endEncoding()
@@ -356,12 +360,14 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
                 if let out, let blit = cmd.makeBlitCommandEncoder() {
                     blit.copy(from: up, to: out); blit.endEncoding()
                 }
-                cmd.commit(); cmd.waitUntilCompleted()
+                cmd.commit()
+                guard wait else { return cmd }
+                cmd.waitUntilCompleted()
                 if let error = cmd.error { print("FAIL: GPU: \(error)"); ok = false }
                 return cmd
             }
 
-            for look in looks { _ = encode(pipes[look]!, into: results[look]) }
+            for look in looks { _ = encode(pipes[look]!, look: look, into: results[look]) }
 
             // ---- timing: the same frame again and again, the looks taking turns -----
             if let rounds = Int(env["BF_LOOK_BENCH"] ?? ""), rounds > 0 {
@@ -370,17 +376,22 @@ private func drawLooks(_ device: MTLDevice, seed: UInt64, views: [LookView], loo
                 let asked = CACurrentMediaTime()
                 while loadAverage() >= 20 && CACurrentMediaTime() - asked < 1200 { sleep(5) }
                 let before = loadAverage()
-                for r in 0..<(rounds + 10) {
+                // Ten frames queued one behind the other keep the GPU awake and at full speed. One
+                // frame at a time would mostly measure how it dozes off in between.
+                for r in 0..<(rounds + 2) {
                     for i in looks.indices {
                         let look = looks[(i + r) % looks.count]
-                        let cmd = encode(pipes[look]!, into: nil)
-                        if r >= 10 { ms[look, default: []].append((cmd.gpuEndTime - cmd.gpuStartTime) * 1000) }
+                        let run = (0..<10).map { _ in encode(pipes[look]!, look: look, into: nil, wait: false) }
+                        run.forEach { $0.waitUntilCompleted() }
+                        if r >= 2 {
+                            ms[look, default: []].append((run[9].gpuEndTime - run[1].gpuEndTime) * 1000 / 8)
+                        }
                     }
                 }
                 let base = (ms[looks[0]] ?? [1]).sorted()[rounds / 2]
                 for look in looks {
                     let s = ms[look]!.sorted()
-                    print(String(format: "LOOKTIME %@ look %d scene %dx%d: gpu median %.2f ms, slowest tenth from %.2f ms, x%.2f of look %d (%d frames, load %.1f to %.1f)",
+                    print(String(format: "LOOKTIME %@ look %d scene %dx%d: gpu median %.2f ms, slowest tenth from %.2f ms, x%.2f of look %d (%d runs of ten frames, load %.1f to %.1f)",
                                  view.name, look, W, H, s[s.count / 2], s[s.count * 9 / 10], s[s.count / 2] / base,
                                  looks[0], s.count, before, loadAverage()))
                 }
@@ -430,11 +441,12 @@ private struct PropBatch {
         }
     }
 
-    func draw(_ enc: MTLRenderCommandEncoder, _ base: PropUniforms) {
+    func draw(_ enc: MTLRenderCommandEncoder, look: Int, _ base: PropUniforms) {
         guard let buffer else { return }
         for r in rows {
             var u = base
             u.params.w = Float(Renderer.propRowVertsPerShape[r.row])
+            if look > 0 { enc.setCullMode(Renderer.propCullMode(r.row)) }
             enc.setVertexBuffer(buffer, offset: r.offset, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<PropUniforms>.stride, index: 1)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Renderer.propRowVertexCounts[r.row],

@@ -63,6 +63,21 @@ static float lkNoise3(float3 p) {
     float x11 = mix(lkHash(h + 244944u + 51749u), lkHash(h + 244944u + 51749u + 1597u), f.x);
     return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
 }
+// Three smooth noises for the price of one.
+static float3 lkHash3(uint v) {
+    v ^= v >> 17u; v *= 0xbf324c81u; v ^= v >> 11u; v *= 0x9f34a21du; v ^= v >> 16u;
+    return float3(v & 1023u, (v >> 10u) & 1023u, (v >> 20u) & 1023u) * (1.0 / 1023.0);
+}
+static float3 lkNoise33(float3 p) {
+    float3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    uint3 u = uint3(int3(i) + 40000);
+    uint h = u.x * 1597u + u.y * 51749u + u.z * 244944u;
+    float3 x00 = mix(lkHash3(h), lkHash3(h + 1597u), f.x);
+    float3 x10 = mix(lkHash3(h + 51749u), lkHash3(h + 51749u + 1597u), f.x);
+    float3 x01 = mix(lkHash3(h + 244944u), lkHash3(h + 244944u + 1597u), f.x);
+    float3 x11 = mix(lkHash3(h + 244944u + 51749u), lkHash3(h + 244944u + 51749u + 1597u), f.x);
+    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}
 // What today's tone curve turns a colour into, so every colour that has no pick of its own
 // keeps its place in the new light.
 static float3 lkLegacy(float3 c) {
@@ -463,7 +478,7 @@ struct SkyUniforms { float4 sunDirTime; float4 camRight; float4 camUp; float4 ca
 struct SkyVOut { float4 position [[position]]; float2 ndc; };
 vertex SkyVOut skyVmain(uint vid [[vertex_id]], constant SkyUniforms& su [[buffer(0)]]) {
     float2 pos = vid == 0u ? float2(-1, -1) : (vid == 1u ? float2(3, -1) : float2(-1, 3));
-    SkyVOut o; o.position = float4(pos, 0.9999, 1.0); o.ndc = pos; return o;
+    SkyVOut o; o.position = float4(pos, 1.0, 1.0); o.ndc = pos; return o;   // drawn last, behind everything
 }
 
 // Clouds are bunches of round puffs on a flat base, placed around the sky in rings. x is how
@@ -620,7 +635,7 @@ fragment float4 skyFmain(SkyVOut in [[stage_in]],
 // What a small thing is made of, by table row and part. Leaves and ground plants follow the
 // ground they grow from.
 static float3 lkPropColor(int row, uint part, float3 base, float3 at) {
-    float drift = lkNoise(at.xz * 0.11 + 3.0);
+    float drift = 0.5 + 0.25 * sin(at.x * 0.13 + at.z * 0.05) + 0.25 * sin(at.z * 0.11 - at.y * 0.06);
     if (row == 12) return lkMaterial(5u) * mix(0.86, 1.14, drift);
     if (row == 13) return lkMaterial(27u) * mix(0.88, 1.12, drift);
     if (row == 16) return lkMaterial(48u) * mix(0.86, 1.14, drift);
@@ -642,9 +657,9 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
     float3 rel = in.wp - UW_CAM_POS(wu);
     float dist = length(rel);
     float3 ray = rel / max(dist, 1e-3);
-    float3 n = normalize(in.nrm);
-    float3 col = in.col;
-    int kind = int(in.info.x + 0.5);           // 1 leaves, 2 needles, 3 trunk, 4 grass, 0 the rest
+    float3 n = normalize(float3(in.nrm));
+    float3 col = float3(in.col);
+    int kind = int(in.info.x + 0.5h);           // 1 leaves, 2 needles, 3 trunk, 4 grass, 0 the rest
     float near = 1.0 - smoothstep(50.0, 110.0, dist);
     bool grid = wu.shadowScale > 0.5;
 
@@ -652,13 +667,14 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
     if (kind == 1 || kind == 2) {
         // Leaves are not a smooth ball. Clumps catch the light one by one, the sun fades on its
         // way into the crown, and the edge is made of leaves.
-        float big = lkNoise3(in.wp * 1.7), small = 0.5;
-        float3 tilt = float3(big, lkNoise3(in.wp * 1.7 + 19.0), lkNoise3(in.wp * 1.7 + 41.0)) - 0.5;
+        float3 tilt = lkNoise33(in.wp * 1.7);
+        float big = tilt.x, small = 0.5;
+        tilt -= 0.5;
         float3 leaf = float3(0.0);
         if (near > 0.0) {                       // each small cell of the crown is one bunch of leaves
             uint3 c = uint3(int3(floor(in.wp * 6.0 + tilt * 2.4)) + 200000);
             uint h = c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u;
-            leaf = (float3(lkHash(h), lkHash(h + 77u), lkHash(h + 991u)) - 0.5) * near * mix(0.45, 1.0, smoothstep(5.0, 24.0, dist));
+            leaf = (lkHash3(h) - 0.5) * near * mix(0.45, 1.0, smoothstep(5.0, 24.0, dist));
             small = 0.5 + leaf.x * 0.8;
 #if BF_LOOK == 3
             leaf *= 0.30;                       // paint goes on in dabs, not in leaves
@@ -722,9 +738,9 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         }
         if (kind == 4) {
             // Blades start in the colour of the ground and get lighter toward the tip.
-            col *= mix(0.86, 1.34, clamp(in.info.y * 1.6, 0.0, 1.0));
+            col *= mix(0.86, 1.34, clamp(float(in.tip) * 1.6, 0.0, 1.0));
             col *= lkLit(L, float3(0, 1, 0), 0.38 + 0.62 * max(L.dir.y, 0.0), sun, 1.0, 0.0, 1.0);
-            col += lkS(0.90, 0.92, 0.40) * L.sun * pow(clamp(dot(ray, L.dir), 0.0, 1.0), 4.0) * sun * clamp(in.info.y, 0.0, 1.0) * 0.35;
+            col += lkS(0.90, 0.92, 0.40) * L.sun * pow(clamp(dot(ray, L.dir), 0.0, 1.0), 4.0) * sun * clamp(float(in.tip), 0.0, 1.0) * 0.35;
         } else {
             if (kind == 3) {
                 float bark = lkNoise(float2(atan2(n.x, n.z + 1e-4) * 3.2, in.wp.y * 0.9));
@@ -734,8 +750,8 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
             col *= lkLit(L, n, face, sun, open, 0.0, 1.0);
         }
     }
-    col += in.col * lkS(0.62, 0.58, 0.60) * 0.16 * L.night;     // small things are not told about lamps
-    col = lkGrey(col, in.info.z, in.wp, n, dist);
+    col += float3(in.col) * lkS(0.62, 0.58, 0.60) * 0.16 * L.night;     // small things are not told about lamps
+    col = lkGrey(col, float(in.info.y), in.wp, n, dist);
     return float4(mix(col, lkFar(L, ray), lkHaze(dist, in.wp.y)), 1.0);
 }
 """
