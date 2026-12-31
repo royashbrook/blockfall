@@ -199,7 +199,9 @@ fn a_host_that_vanishes_while_its_world_arrives() {
     p.wifi[0].cut_to_guest = false; p.wifi[0].cut_to_host = false;
     p.until(30.0, "all", |p| { let s = p.games[1].status(); s.state == bf_net_state::BF_NET_JOINED && s.arrived >= 1.0 });
     p.settle();
-    assert!(p.games[0].w().debug_edited() == p.games[1].w().debug_edited());
+    // What changed meanwhile goes first, so the last of the old ones may still be coming.
+    let late = p.until(15.0, "the same for both", |p| p.games[0].w().debug_edited() == p.games[1].w().debug_edited());
+    println!("the same {late:.2} s later");
     assert!(folder(&dir) == own);
     p.end();
 }
