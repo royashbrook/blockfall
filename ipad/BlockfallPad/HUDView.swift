@@ -239,6 +239,9 @@ final class HUDView: UIView {
     override func layoutSubviews() {
         fitWindow()
         super.layoutSubviews()
+        // Where there is no room for both, the quest makes way for the stick.
+        let quest = questLabel.convert(questLabel.bounds, to: self)
+        questLabel.alpha = quest.insetBy(dx: 0, dy: -2).intersects(joystick.frame) ? 0 : 1
     }
 
     /// Fit everything to the window. It can be any size from a third of an 11 inch iPad to a

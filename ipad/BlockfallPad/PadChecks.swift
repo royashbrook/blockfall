@@ -371,7 +371,7 @@ enum PadChecks {
                 where !v.point(inside: CGPoint(x: middle.x + dx, y: middle.y + dy), with: nil) {
                     found.append("\(name) does not answer a finger \(dx), \(dy) from its middle")
                 }
-            } else if v is UIControl || v is VirtualJoystick, min(frame.width / parts, frame.height) < 44 {
+            } else if v is UIControl || v is VirtualJoystick, min(frame.width / parts, frame.height) < 43.99 {      // 44, however it is rounded
                 found.append("\(name) is too small to tap, \(frame.size)")
             }
             if v is IPadWorldMapView && frame.width < 180 { found.append("the map is too small, \(frame.size)") }
