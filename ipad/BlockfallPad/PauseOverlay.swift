@@ -41,6 +41,7 @@ final class PauseOverlay: UIView {
     var onGraphics: (() -> Void)?
 
     private let status = UILabel()
+    private var top = NSLayoutConstraint()
     private let touchSize = UISegmentedControl(items: TouchControlSize.allCases.map(\.title))
 
     override init(frame: CGRect) {
@@ -122,12 +123,16 @@ final class PauseOverlay: UIView {
         // Below what the texts insist on (750), or they would be squashed instead of scrolling.
         for constraint in wanted { constraint.priority = .init(700) }
         let safe = safeAreaLayoutGuide
+        let middle = card.centerYAnchor.constraint(equalTo: safe.centerYAnchor)
+        middle.priority = .init(700)
+        top = card.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 8)
 
         NSLayoutConstraint.activate(wanted + [
             card.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+            middle,
+            top,
+            card.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
             card.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -16),
-            card.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -16),
             scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: card.topAnchor),
@@ -146,6 +151,11 @@ final class PauseOverlay: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        top.constant = max(8, windowButtons.height + 4)
+        super.layoutSubviews()
+    }
 
     func showStatus(_ message: String) {
         status.text = message
@@ -183,6 +193,7 @@ final class PauseOverlay: UIView {
 final class GraphicsSettingsViewController: UIViewController {
     private weak var renderer: Renderer?
     private let onMinimapChanged: (Bool) -> Void
+    private var headerTop = NSLayoutConstraint()
 
     init(renderer: Renderer, onMinimapChanged: @escaping (Bool) -> Void) {
         self.renderer = renderer
@@ -305,8 +316,9 @@ final class GraphicsSettingsViewController: UIViewController {
         let safe = view.safeAreaLayoutGuide
         let width = scroll.widthAnchor.constraint(equalToConstant: 720)
         width.priority = .defaultHigh
+        headerTop = header.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            headerTop,
             header.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             header.widthAnchor.constraint(equalTo: scroll.widthAnchor),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
@@ -320,6 +332,11 @@ final class GraphicsSettingsViewController: UIViewController {
             content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        headerTop.constant = max(12, view.windowButtons.height + 4)
     }
 
     private func addToggle(
@@ -425,6 +442,7 @@ final class IPadWorldMapViewController: UIViewController {
     /// The zoom buttons go beside the map in a wide window and under it in a tall one.
     private var beside: [NSLayoutConstraint] = []
     private var under: [NSLayoutConstraint] = []
+    private var closeLeading = NSLayoutConstraint()
 
     init(renderer: Renderer, snapshot: Renderer.MapSnapshot, biomes: [UInt8]) {
         self.renderer = renderer
@@ -487,9 +505,10 @@ final class IPadWorldMapViewController: UIViewController {
         let room = UILayoutGuide()
         view.addLayoutGuide(room)
         let size = mapView.widthAnchor.constraint(equalToConstant: 2000)
-        size.priority = .defaultHigh
+        size.priority = .init(700)   // the texts keep their height first
         let titleMiddle = title.centerXAnchor.constraint(equalTo: safe.centerXAnchor)
         titleMiddle.priority = .defaultHigh
+        closeLeading = close.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14)
         beside = [
             room.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 88),
             room.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -88),
@@ -509,8 +528,7 @@ final class IPadWorldMapViewController: UIViewController {
             titleMiddle,
             title.leadingAnchor.constraint(greaterThanOrEqualTo: close.trailingAnchor, constant: 10),
             title.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -10),
-            // Clear of the window's own buttons, which iPadOS puts in the top left corner.
-            close.leadingAnchor.constraint(equalTo: view.clearOfWindowButtons.leadingAnchor, constant: 14),
+            closeLeading,
             close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 92),
             close.heightAnchor.constraint(equalToConstant: 46),
@@ -531,6 +549,7 @@ final class IPadWorldMapViewController: UIViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        closeLeading.constant = 14 + view.windowButtons.width
         let wide = view.bounds.width > view.bounds.height
         zoomStack.axis = wide ? .vertical : .horizontal
         NSLayoutConstraint.deactivate(wide ? under : beside)

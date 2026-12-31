@@ -13,6 +13,8 @@ enum PadChecks {
     private static var failures = 0
     private static var section = ""
     private static var refill: () -> Void = {}
+    /// Stands in for a window's own buttons, which only a window on the iPad's desktop has.
+    static var windowButtons: CGSize?
 
     static func start(in window: UIWindow) {
         guard active else { return }
@@ -86,18 +88,27 @@ enum PadChecks {
     // ---- layouts -----------------------------------------------------------
 
     /// Whole, half and a third of the smallest and the largest iPad we support, an 11 inch and
-    /// a 13 inch with an M chip, across and down, and the smallest window the app allows.
+    /// a 13 inch with an M chip, across and down, the narrowest windows iPadOS 27 makes (375)
+    /// and the smallest one the app allows.
     private static let sizes: [CGSize] = [
         (1180, 820), (820, 1180), (590, 820), (393, 820), (410, 1180), (820, 590), (1180, 500),
         (1376, 1032), (1032, 1376), (688, 1032), (458, 1032), (516, 1376), (344, 1376), (1032, 688), (320, 480),
+        (375, 746), (375, 616), (375, 542), (375, 486),
     ].map { CGSize(width: $0.0, height: $0.1) }
+
+    /// Their size in a real window on iPadOS 27.
+    private static let realWindowButtons = CGSize(width: 66, height: 43)
 
     private static let screens = ["worlds", "play", "pack", "barrel", "pause", "settings", "map"]
 
     private static func layouts(in window: UIWindow) async {
-        for touch in [TouchControlSize.large, .extraLarge, .compact] {
-            for screen in touch == .large ? screens : ["play"] {
-                begin("\(screen), \(touch.title) controls")
+        let runs = screens.map { (TouchControlSize.large, $0, CGSize?.none) }
+            + [(.extraLarge, "play", nil), (.compact, "play", nil)]
+            + screens.map { (.large, $0, realWindowButtons) }
+        for (touch, screen, buttons) in runs {
+            do {
+                windowButtons = buttons
+                begin("\(screen), \(touch.title) controls\(buttons == nil ? "" : ", window buttons")")
                 guard let views = await open(screen, touch, in: window) else { check(false, "it did not open"); continue }
                 // One size after the other without closing it: the window changing during play.
                 for size in sizes {
@@ -119,11 +130,25 @@ enum PadChecks {
 
     /// Hold one screen at one size, for a picture from outside: --padshow play 590x820
     private static func show(_ screen: String, size: String, in window: UIWindow) async {
-        _ = await open(screen, .large, in: window)
+        let showing = await open(screen, .large, in: window) ?? { [] }
         let parts = size.split(separator: "x").compactMap { Double($0) }
         if parts.count == 2 { window.frame = CGRect(x: 0, y: 0, width: parts[0], height: parts[1]) }
         await pause(1)
         print("PADCHECK shown \(screen) at \(window.bounds.size)")
+        // Someone may be dragging the window's corner now. Look at every size it stops at.
+        var last = CGRect.null
+        var report = (try? String(contentsOf: .documentsDirectory.appending(path: "windows.txt"), encoding: .utf8)).map { [$0] } ?? []
+        while true {
+            await pause(0.5)
+            guard window.bounds != last else { continue }
+            last = window.bounds
+            refill()
+            await pause(0.3)
+            let found = problems(in: showing(), window: window).map { "  FAIL (window): \($0)" }
+            report += ["PADCHECK window \(screen) \(window.bounds.size) buttons \(window.windowButtons)"] + found
+            // A file, as whoever drags the window can't see what the app prints.
+            try? report.joined(separator: "\n").write(to: .documentsDirectory.appending(path: "windows.txt"), atomically: true, encoding: .utf8)
+        }
     }
 
     private static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
@@ -211,6 +236,7 @@ enum PadChecks {
     private static func problems(in roots: [UIView], window: UIWindow) -> [String] {
         var pieces: [Piece] = [], found: [String] = []
         let room = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: -0.5, dy: -0.5)
+        let taken = window.windowButtons
 
         func walk(_ v: UIView, _ scroll: UIScrollView?) {
             guard !v.isHidden, v.alpha > 0.01 else { return }
@@ -243,6 +269,8 @@ enum PadChecks {
             }
             guard let name else { v.subviews.forEach { walk($0, scroll) }; return }
             pieces.append(Piece(name: name, frame: frame, scroll: scroll))
+            let corner = CGRect(x: 0, y: 0, width: room.minX + taken.width, height: room.minY + taken.height)
+            if scroll == nil, taken != .zero, frame.intersects(corner) { found.append("\(name) is under the window's own buttons") }
             // 44 points is what a finger needs. A switch is drawn smaller by the system, so for
             // that one what answers a touch counts.
             let parts = CGFloat((v as? UISegmentedControl)?.numberOfSegments ?? 1)
