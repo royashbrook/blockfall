@@ -136,7 +136,9 @@ BF_API bf_result   bf_world_save(bf_engine e);
 
 /* iPadOS may end an app that holds a file lock while it is suspended, so the iPad app lets
  * go of the save folder in the background. Until bf_world_take_back returns BF_OK the world
- * stands still. A bf_world_save in between holds the folder only while it writes. When
+ * stands still, and others who play in it hear nothing: the engine closes its socket, which
+ * iPadOS would take anyway, and gets back to them afterwards.
+ * A bf_world_save in between holds the folder only while it writes. When
  * another copy has the world open or changed anything in the folder meanwhile, taking it
  * back gives BF_ERR_BUSY, and this engine never saves that world again. [MAIN] */
 BF_API void        bf_world_let_go(bf_engine e);
@@ -524,10 +526,13 @@ typedef enum bf_net_state {
     BF_NET_HOSTING     = 1,   /* others can join, `others` of them are here       */
     BF_NET_ASKING      = 2,   /* no answer from the host yet                      */
     BF_NET_JOINED      = 3,   /* in the host's world, `arrived` of it is here     */
+    BF_NET_LOST        = 4,   /* the host is silent; the engine keeps asking, and */
+                              /* what the player builds meanwhile gets there later */
     /* It is over, or never began, and the game goes on alone. Stays until the next try. */
     BF_NET_HOST_LEFT   = 10,
     BF_NET_NO_ANSWER   = 11,
-    BF_NET_STAYED_HOME = 12   /* the player's own world could not be saved        */
+    BF_NET_STAYED_HOME = 12,  /* the player's own world could not be saved        */
+    BF_NET_OTHER_WORLD = 13   /* the host came back with another world            */
 } bf_net_state;
 
 typedef struct bf_net_status {

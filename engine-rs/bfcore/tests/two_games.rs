@@ -99,6 +99,33 @@ fn a_game_of_its_own() {
                         w.debug_edit(n[0], n[1], n[2], n[3] as u16);
                         "placed".into()
                     }
+                    "break" => {
+                        w.debug_break(n[0], n[1], n[2]);
+                        "broken".into()
+                    }
+                    "take" => {
+                        let at = bfcore::types::IVec3 { x: n[0], y: n[1], z: n[2] };
+                        w.chest_take(at, n[3] as usize).to_string()
+                    }
+                    "gems" => w.debug_item_count(w.debug_item_id("crystal_shard")).to_string(),
+                    "fill" => {
+                        let at = bfcore::types::IVec3 { x: n[0], y: n[1], z: n[2] };
+                        while (0..9).any(|i| w.chest_take(at, i)) {}
+                        w.debug_clear_inventory();
+                        w.debug_give(w.debug_item_id("crystal_shard"), 9);
+                        w.chest_deposit(at, 0).to_string()
+                    }
+                    "stand" => {
+                        w.debug_set_camera(n[0] as f32, n[1] as f32, n[2] as f32, 0.0, 0.0);
+                        "there".into()
+                    }
+                    "where" => format!("{:.0}", w.get_player().0),
+                    // What the iPad app does in the background and back again.
+                    "away" => {
+                        bf_world_let_go(e);
+                        "away".into()
+                    }
+                    "back" => format!("{:?}", bf_world_take_back(e)),
                     "worst" => std::mem::take(&mut worst).as_micros().to_string(),
                     "save" => format!("{:?}", bf_world_save(e)),
                     "quit" => {
@@ -284,6 +311,91 @@ fn whoever_crashes_is_gone_after_a_while() {
     games[1].wait_for("players", "0", 0.5);
     println!("a guest was gone after {guest:.1} s, the host after {host:.1} s");
     assert!(guest > 5.0 && host > 5.0, "a short hiccup must not throw anyone out");
+}
+
+impl Game {
+    /// Closing the lid: the process stands still, and hears nothing.
+    fn signal(&self, what: &str) {
+        let done = Command::new("kill").args([what, &self.process.id().to_string()]).status().unwrap();
+        assert!(done.success());
+    }
+}
+
+fn brick(x: i32, y: i32, z: i32) -> (String, String) {
+    (format!("place {x} {y} {z} {}", world::BRICK), format!("block {x} {y} {z}"))
+}
+
+/// One Mac sleeps longer than the other one waits for it. Nobody does anything, and they are
+/// together again, with what both built meanwhile and one player each.
+#[test]
+fn after_a_long_sleep_they_find_each_other_again() {
+    for sleeper in [1, 0] {
+        let mut games = together(&format!("sleep{sleeper}"), 1);
+        let bricks: Vec<_> = (0..50).map(|i| brick(500 + i * 40, 70, 900)).collect();
+        // One just before the lid closes, in the same frame.
+        writeln!(games[sleeper].say, "{}", bricks[0].0).unwrap();
+        assert_eq!(games[sleeper].ask("where").is_empty(), false);
+        games[sleeper].signal("-STOP");
+        let awake = 1 - sleeper;
+        for b in &bricks[1..] {
+            games[awake].ask(&b.0);
+        }
+        games[awake].wait_for("others", "0", 15.0);
+        std::thread::sleep(Duration::from_secs(3));
+        games[sleeper].signal("-CONT");
+        let seconds = games[awake].wait_for("others", "1", 10.0);
+        println!("player {sleeper} slept, and was back after {seconds:.1} s");
+        for i in [awake, sleeper] {
+            games[i].wait_for("others", "1", 5.0);
+            games[i].wait_for("players", "1", 5.0);
+            for b in &bricks {
+                games[i].wait_for(&b.1, &world::BRICK.to_string(), 5.0);
+            }
+        }
+    }
+}
+
+/// The iPad app goes to the background and comes back: at once, whoever hosts.
+#[test]
+fn back_from_the_background_they_are_together_at_once() {
+    for away in [1, 0] {
+        let mut games = together(&format!("away{away}"), 1);
+        games[1].ask("stand 700 90 700");
+        games[away].ask("away");
+        let (place, block) = brick(700, 70, 700);
+        games[1 - away].ask(&place);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(games[away].ask("back"), "BF_OK");
+        let seconds = games[away].wait_for(&block, &world::BRICK.to_string(), 6.0);
+        println!("player {away} was back after {seconds:.1} s");
+        for g in &mut games {
+            g.wait_for("players", "1", 5.0);
+            assert_eq!(g.ask("others"), "1");
+        }
+        assert_eq!(games[1].ask("where"), "700", "the guest must still be where they were");
+    }
+}
+
+/// The wifi goes while a guest has their hand in a chest. Nothing in it is lost or doubled.
+#[test]
+fn a_chest_keeps_its_count_when_the_link_breaks() {
+    let mut games = together("chest", 1);
+    assert_eq!(games[0].ask(&format!("place 600 70 600 {}", world::CHEST)), "placed");
+    assert_eq!(games[0].ask("fill 600 70 600"), "true");
+    let full = Instant::now();
+    while games[1].ask("take 600 70 600 8") != "false" || games[1].ask("block 600 70 600") != world::CHEST.to_string() {
+        assert!(full.elapsed().as_secs() < 5);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    games[1].ask("away"); // from here on nothing gets out, and what comes in is lost
+    let had: i32 = games[1].ask("gems").parse().unwrap();
+    assert_eq!(games[1].ask("take 600 70 600 0"), "true");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(games[1].ask("back"), "BF_OK");
+    games[1].wait_for("gems", &(had + 9).to_string(), 6.0);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(games[1].ask("gems"), (had + 9).to_string());
+    assert_eq!(games[0].ask("take 600 70 600 0"), "false", "the host still has them too");
 }
 
 fn ms(micros: &str) -> f64 {

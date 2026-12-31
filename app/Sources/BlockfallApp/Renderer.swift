@@ -1217,7 +1217,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// For the iPad in the background, see bf_world_let_go. False when the world was opened or
     /// changed by another copy of the game meanwhile: this one can only be left.
     func letGoOfWorld() { bf_world_let_go(engine) }
-    func takeWorldBack() -> Bool { engine == nil || bf_world_take_back(engine) == BF_OK }
+    func takeWorldBack() -> Bool {
+        guard engine == nil || bf_world_take_back(engine) == BF_OK else { return false }
+        // The iPad stops telling others about our game while the app is in the background.
+        if netStatus.state == BF_NET_HOSTING { discovery.publish(port: coopPort) }
+        return true
+    }
     static let takenNote = "Another Blockfall opened or changed it while you were away. "
         + "So nothing gets mixed up, this game stops here. You can open the world again from the list."
 

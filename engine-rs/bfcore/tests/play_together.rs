@@ -98,6 +98,7 @@ struct Pair<'c> {
     ge: ReliableEndpoint,
     hi: Inbox,
     gi: Inbox,
+    peer: u16, // what the host calls the guest
     to_guest: Wire,
     to_host: Wire,
     now: f64,
@@ -128,7 +129,15 @@ impl<'c> Pair<'c> {
         let (he, hi) = endpoint(&to_guest);
         let (ge, gi) = endpoint(&to_host);
         gs.on_peer_join(1);
-        Pair { host, guest, hs, gs, ho, go, he, ge, hi, gi, to_guest, to_host, now: 0.0, loss: 0.0, delay: 0, air: VecDeque::new(), dice: 88172645463325252, most_bytes: 0 }
+        Pair { host, guest, hs, gs, ho, go, he, ge, hi, gi, peer: 1, to_guest, to_host, now: 0.0, loss: 0.0, delay: 0, air: VecDeque::new(), dice: 88172645463325252, most_bytes: 0 }
+    }
+    /// The guest asks to be let in again, over a new link.
+    fn relink(&mut self) {
+        self.peer += 1;
+        self.air.clear();
+        (self.he, self.hi) = endpoint(&self.to_guest);
+        (self.ge, self.gi) = endpoint(&self.to_host);
+        self.gs.on_link_lost(&mut self.guest);
     }
     fn pump(&mut self, n: usize) {
         for _ in 0..n {
@@ -161,13 +170,21 @@ impl<'c> Pair<'c> {
             a.iter().for_each(|d| self.he.on_datagram(d));
             b.iter().for_each(|d| self.ge.on_datagram(d));
             for (ch, d) in std::mem::take(&mut *self.hi.borrow_mut()) {
-                self.hs.on_payload(1, ch, &d, &mut self.host);
+                self.hs.on_payload(self.peer, ch, &d, &mut self.host);
             }
             for (ch, d) in std::mem::take(&mut *self.gi.borrow_mut()) {
                 self.gs.on_payload(1, ch, &d, &mut self.guest);
             }
         }
     }
+}
+
+/// May I join? From someone new.
+fn hello(who: u64) -> Vec<u8> {
+    let mut d = 1u16.to_le_bytes().to_vec();
+    d.extend_from_slice(&who.to_le_bytes());
+    d.extend_from_slice(&[0; 16]);
+    d
 }
 
 fn home(w: &World) -> (i32, i32, i32) {
@@ -414,7 +431,7 @@ fn nothing_is_written_to_a_guests_folder_while_they_visit() {
                     let mut welcome = 2u16.to_le_bytes().to_vec();
                     welcome.extend_from_slice(&SEED.to_le_bytes());
                     welcome.push(1);
-                    welcome.extend_from_slice(&0u32.to_le_bytes()); // no chunks
+                    welcome.extend_from_slice(&[0; 12]); // no chunks, and visit 0
                     host.send(NetChannel::ReliableOrdered, &welcome);
                 }
             }
@@ -625,6 +642,55 @@ fn two_people_at_one_chest_never_lose_or_double_an_item() {
     assert_eq!((count_everywhere(&mut p, at, gem), count_everywhere(&mut p, at, coal)), (100, 90));
 }
 
+/// The link breaks after the host gave the guest something, and before they heard of it.
+/// Asked again over the new link, the host gives the same answer, not the same thing twice.
+#[test]
+fn what_the_host_gave_just_before_the_link_broke_is_given_once() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, y, z) = home(&host);
+    let at = (x + 2, y, z + 2);
+    let pos = bfcore::types::IVec3 { x: at.0, y: at.1, z: at.2 };
+    host.debug_edit(at.0, at.1, at.2, world::CHEST);
+    while (0..9).any(|i| host.chest_take(pos, i)) {}
+    host.debug_clear_inventory();
+    let (gem, coal) = (host.debug_item_id("crystal_shard"), host.debug_item_id("coal"));
+    host.debug_give(gem, 40);
+    assert!(host.chest_deposit(pos, 0));
+    let mut p = Pair::join(host, new_world(&c));
+    p.guest.debug_clear_inventory();
+    p.guest.debug_give(coal, 20);
+    p.pump(5);
+    // Everything to the guest gets lost from here on.
+    p.delay = 100_000;
+    assert!(p.guest.chest_take(pos, 0));
+    let slot = slot_of(&p.guest, coal);
+    assert!(p.guest.chest_deposit(pos, slot));
+    p.guest.debug_edit(x + 5, y, z, world::BRICK);
+    p.pump(3);
+    let to_host: Vec<_> = p.air.drain(..).flat_map(|(a, _)| a).collect();
+    to_host.iter().for_each(|d| p.he.on_datagram(d));
+    p.delay = 0;
+    for (ch, d) in std::mem::take(&mut *p.hi.borrow_mut()) {
+        p.hs.on_payload(1, ch, &d, &mut p.host);
+    }
+    let slots = |w: &mut World| (0..9).map(|i| w.debug_chest_slot(at.0, at.1, at.2, i)).collect::<Vec<_>>();
+    assert_eq!(slots(&mut p.host)[0], (coal, 20), "control: the host has done both");
+    assert_eq!((p.guest.debug_item_count(gem), p.guest.debug_item_count(coal)), (0, 0), "control: the guest has not heard");
+    p.ho.borrow_mut().clear();
+    p.relink();
+    p.guest.debug_edit(x + 6, y, z, world::BRICK); // built while the link is down
+    p.pump(60);
+    assert_eq!((count_everywhere(&mut p, at, gem), count_everywhere(&mut p, at, coal)), (40, 20));
+    assert_eq!(p.guest.debug_item_count(gem), 40);
+    assert_eq!(slots(&mut p.host), slots(&mut p.guest));
+    for x in [x + 5, x + 6] {
+        assert_eq!(p.host.debug_block_at(x, y, z), world::BRICK);
+    }
+    assert_eq!(p.hs.peer_count(), 1, "the old link is forgotten");
+}
+
 /// Both break it in the same moment. What was in it goes to one of them.
 #[test]
 fn a_chest_that_both_break_gives_its_things_once() {
@@ -705,7 +771,6 @@ fn rejoining_does_not_leave_a_frozen_twin_behind() {
     let mut host = new_world(&c);
     host.init_world(SEED);
     let (mut hs, _ho) = session(NetRole::Host, &mut host);
-    let hello = 1u16.to_le_bytes().to_vec();
     let mut state = 6u16.to_le_bytes().to_vec();
     state.extend_from_slice(&0u16.to_le_bytes());
     for v in [100.0f32, 40.0, 100.0, 0.0] {
@@ -714,7 +779,7 @@ fn rejoining_does_not_leave_a_frozen_twin_behind() {
     state.extend_from_slice(&[1u8; 10]);
     state.extend_from_slice(&[0u8; 8]); // standing still, without armor
     for peer in [1u16, 2] {
-        hs.on_payload(peer, NetChannel::ReliableOrdered, &hello, &mut host);
+        hs.on_payload(peer, NetChannel::ReliableOrdered, &hello(peer.into()), &mut host);
         // ten minutes with nothing from the other peer
         for _ in 0..(600 * 20) {
             hs.on_payload(peer, NetChannel::Unreliable, &state, &mut host);
@@ -730,7 +795,6 @@ fn rejoining_does_not_leave_a_frozen_twin_behind() {
 
 /// Lid closed on one Mac for a while; the other keeps playing.
 #[test]
-#[ignore = "#359"]
 fn co_op_recovers_after_one_mac_sleeps() {
     let wire: Wire = Default::default();
     let back: Wire = Default::default();
@@ -755,7 +819,7 @@ fn co_op_recovers_after_one_mac_sleeps() {
         w.iter().for_each(|d| a.on_datagram(d));
     }
     let n = got.borrow().len();
-    assert!(n > 0, "awake for 32 s of frames: {n} of 8300 edits delivered, {} still queued", a.unacked_count());
+    assert_eq!(n, 8300, "awake for 32 s of frames: {} still queued", a.unacked_count());
 }
 
 /// Time the host loses per frame once a guest has gone and edits pile up unacked.
@@ -841,7 +905,7 @@ fn a_stranger_cannot_restart_the_guests_world() {
     let mut welcome = 2u16.to_le_bytes().to_vec();
     welcome.extend_from_slice(&999u64.to_le_bytes());
     welcome.push(1);
-    welcome.extend_from_slice(&0u32.to_le_bytes());
+    welcome.extend_from_slice(&[0; 12]);
     p.gs.on_payload(2, NetChannel::ReliableOrdered, &welcome, &mut p.guest);
     assert_eq!(p.guest.world_seed(), SEED, "a packet from peer 2 (not the host) replaced the world");
 }
@@ -853,8 +917,7 @@ fn odd_payloads_never_panic() {
     let mut host = new_world(&c);
     host.init_world(SEED);
     let (mut hs, _o) = session(NetRole::Host, &mut host);
-    let hello = 1u16.to_le_bytes().to_vec();
-    hs.on_payload(1, NetChannel::ReliableOrdered, &hello, &mut host);
+    hs.on_payload(1, NetChannel::ReliableOrdered, &hello(1), &mut host);
     let (x, y, z) = home(&host);
     let mut edits = vec![
         (x + 1, y, z, 65535u16),
@@ -939,8 +1002,7 @@ fn measure_idle_edit_rate() {
     host.init_world(SEED);
     frames(&mut host, 1500);
     let (mut hs, out) = session(NetRole::Host, &mut host);
-    let hello = 1u16.to_le_bytes().to_vec();
-    hs.on_payload(1, NetChannel::ReliableOrdered, &hello, &mut host);
+    hs.on_payload(1, NetChannel::ReliableOrdered, &hello(1), &mut host);
     let mut total = 0;
     for minute in 1..=10 {
         for _ in 0..3600 {

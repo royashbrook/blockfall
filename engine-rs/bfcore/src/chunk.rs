@@ -195,6 +195,13 @@ impl PaletteChunk {
         out
     }
 
+    pub fn same_blocks(&self, other: &PaletteChunk) -> bool {
+        (0..CHUNK_VOL).all(|n| {
+            let (x, y, z) = (n % CHUNK_DIM, n / CHUNK_DIM % CHUNK_DIM, n / (CHUNK_DIM * CHUNK_DIM));
+            self.get(x, y, z) == other.get(x, y, z)
+        })
+    }
+
     fn put_run(out: &mut Vec<u8>, (b, more): (BlockId, u8)) {
         out.extend_from_slice(&b.to_le_bytes());
         out.push(more);

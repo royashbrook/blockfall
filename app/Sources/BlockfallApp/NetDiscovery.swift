@@ -25,6 +25,7 @@ final class NetDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegat
         #endif
         let s = NetService(domain: "local.", type: NetDiscovery.serviceType, name: name, port: port)
         s.delegate = self
+        service?.stop()
         s.publish()
         service = s
         NSLog("Blockfall: hosting, published \(NetDiscovery.serviceType) on :\(port)")

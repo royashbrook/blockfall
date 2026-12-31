@@ -26,16 +26,31 @@ impl<'c> World<'c> {
         ok
     }
 
-    /// Every changed chunk there is, the ones nearest to home last.
-    pub(crate) fn changed_chunks(&self) -> Vec<ChunkCoord> {
+    /// Every changed chunk there is, the ones nearest to a place last. None is home.
+    pub(crate) fn changed_chunks(&self, near: Option<(f32, f32)>) -> Vec<ChunkCoord> {
         let mut chunks: Vec<ChunkCoord> = self.edited.iter().copied().collect();
-        let home = Self::to_chunk(IVec3 {
-            x: Self::ifloor(self.spawn.x),
-            y: 0,
-            z: Self::ifloor(self.spawn.z),
-        });
-        chunks.sort_by_key(|&cc| std::cmp::Reverse(Self::dist2(cc, home)));
+        let (x, z) = near.unwrap_or((self.spawn.x, self.spawn.z));
+        let place = Self::to_chunk(IVec3 { x: Self::ifloor(x), y: 0, z: Self::ifloor(z) });
+        chunks.sort_by_key(|&cc| std::cmp::Reverse(Self::dist2(Self::canon_chunk(cc), Self::canon_chunk(place))));
         chunks
+    }
+
+    /// A chunk came from the host: put a block of ours back in it.
+    pub(crate) fn keep_edit(&mut self, w: IVec3, b: BlockId) {
+        if self.store.is_resident(Self::to_chunk(w)) && self.block_at(w) != b {
+            self.set_block_remote(w, b, true);
+        }
+    }
+
+    /// Make the host's world anew, as on joining, with the player where they are.
+    pub(crate) fn enter_again(&mut self) {
+        let (pos, yaw, pitch) = (self.pos, self.yaw, self.pitch);
+        self.init_world(self.seed);
+        self.guest = true;
+        (self.pos, self.yaw, self.pitch) = (pos, yaw, pitch);
+        self.last_center = Self::to_chunk(self.player_voxel());
+        self.ensure_clear_spawn_at_pos();
+        self.recompute_stream_set();
     }
 
     pub(crate) fn pack_chunk(&self, cc: ChunkCoord) -> Option<Vec<u8>> {
@@ -47,6 +62,10 @@ impl<'c> World<'c> {
         let Some(ch) = PaletteChunk::unpack(bytes) else { return };
         let cc = ch.coord();
         if cc != Self::canon_chunk(cc) || !self.takes_from_others(cc.y.saturating_mul(KCHUNK_DIM), cc) {
+            return;
+        }
+        // Back after a break most of the world is still here as it was.
+        if self.edited.contains(&cc) && self.store.get(cc).is_some_and(|here| here.same_blocks(&ch)) {
             return;
         }
         self.edited.insert(cc);

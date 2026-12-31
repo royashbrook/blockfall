@@ -397,6 +397,9 @@ pub unsafe extern "C" fn bf_world_let_go(e: bf_engine) {
     if e.left.is_none() {
         e.left = Some(folder_state(&cstr_or(e.cfg.save_dir, "")));
     }
+    if let Some(transport) = e.transport.as_mut() {
+        transport.close();
+    }
     e.folder = None;
 }
 
@@ -407,9 +410,15 @@ pub unsafe extern "C" fn bf_world_take_back(e: bf_engine) -> bf_result {
         return bf_result::BF_ERR_BAD_ARG;
     };
     // Once it was not ours to take back, it stays that way, also when the other one is gone.
-    if e.left.is_some() && (!e.world_ready || open_elsewhere(e)) {
+    let was_away = e.left.is_some();
+    if was_away && (!e.world_ready || open_elsewhere(e)) {
         e.world_ready = false;
+        teardown_net(e);
         return bf_result::BF_ERR_BUSY;
+    }
+    // A guest asks to be let in again at once, instead of waiting for the silence.
+    if let Some(session) = e.session.as_mut().filter(|_| was_away) {
+        session.on_link_lost(&mut e.world);
     }
     bf_result::BF_OK
 }
@@ -571,7 +580,13 @@ fn pump_net(e: &mut Engine) {
     for (peer, ch, payload) in std::mem::take(&mut *e.net_inbox.borrow_mut()) {
         session.on_payload(peer, ch, &payload, &mut e.world);
     }
+    if transport.take_link_lost() {
+        session.on_link_lost(&mut e.world);
+    }
     session.update(dt, &mut e.world);
+    if session.take_relink() {
+        transport.reconnect();
+    }
     for (peer, ch, payload) in std::mem::take(&mut *e.net_outbox.borrow_mut()) {
         transport.send(ch, &payload, u32::from(peer));
     }
@@ -980,12 +995,14 @@ pub unsafe extern "C" fn bf_net_status_get(e: bf_engine, out: *mut bf_net_status
             Some(Ended::HostLeft) => BF_NET_HOST_LEFT,
             Some(Ended::NoAnswer) => BF_NET_NO_ANSWER,
             Some(Ended::StayedHome) => BF_NET_STAYED_HOME,
+            Some(Ended::OtherWorld) => BF_NET_OTHER_WORLD,
         };
         *out = bf_net_status { state, others: 0, arrived: 0.0 };
         return;
     };
     let state = match (e.transport.as_ref().is_some_and(|t| t.is_host()), s.joined()) {
         (true, _) => BF_NET_HOSTING,
+        _ if s.lost() => BF_NET_LOST,
         (false, true) => BF_NET_JOINED,
         (false, false) => BF_NET_ASKING,
     };

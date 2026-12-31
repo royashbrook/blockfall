@@ -33,6 +33,8 @@ pub const NET_HEADER_SIZE: usize = 42;
 pub const FLAG_ACK_ONLY: u8 = 0x01;
 /// The next packet carries more of the same message.
 const FLAG_MORE: u8 = 0x02;
+/// "I don't know you (any more)", in answer to someone who thinks we have a link.
+const FLAG_NO_LINK: u8 = 0x04;
 /// "I speak this version", in answer to another one. Never answered itself.
 const FLAG_OTHER_VERSION: u8 = 0x80;
 
@@ -381,6 +383,9 @@ pub struct UdpTransport {
     peers: Vec<Peer>,
     next_peer_id: u32,
     is_host: bool,
+    port: u16,                // ours as a host
+    host: Option<SocketAddr>, // as a guest
+    link_lost: bool,
     receiver: Option<ReceiveCallback>,
     outbox: Shared<(SocketAddr, Vec<u8>)>,
     inbox: Shared<(u32, NetChannel, Vec<u8>)>,
@@ -396,6 +401,9 @@ impl UdpTransport {
             peers: Vec::new(),
             next_peer_id: 1,
             is_host: false,
+            port: 0,
+            host: None,
+            link_lost: false,
             receiver: None,
             outbox: Default::default(),
             inbox: Default::default(),
@@ -420,6 +428,7 @@ impl UdpTransport {
 
     pub fn start_host(&mut self, port: u16) -> bool {
         self.is_host = true;
+        self.port = port;
         self.socket = Self::open(port);
         self.socket.is_some()
     }
@@ -427,15 +436,30 @@ impl UdpTransport {
     /// The host becomes peer 1.
     pub fn connect(&mut self, host: &str, port: u16) -> bool {
         self.is_host = false;
+        self.host = (host, port).to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4));
+        self.reconnect();
+        self.host.is_some() && self.socket.is_some()
+    }
+
+    /// As a guest: a new socket and a new link to the same host.
+    pub fn reconnect(&mut self) {
         self.socket = Self::open(0);
-        let addr = (host, port).to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4));
-        match addr {
-            Some(addr) if self.socket.is_some() => {
-                self.add_peer(addr);
-                true
-            }
-            _ => false,
+        self.peers.clear();
+        self.next_peer_id = 1;
+        if let Some(host) = self.host {
+            self.add_peer(host);
         }
+    }
+
+    /// iPadOS may take the socket of an app in the background, and never says so. So it is
+    /// closed on the way there.
+    pub fn close(&mut self) {
+        self.socket = None;
+    }
+
+    /// Has the host told us that it does not know us any more?
+    pub fn take_link_lost(&mut self) -> bool {
+        std::mem::take(&mut self.link_lost)
     }
 
     pub fn stop(&mut self) {
@@ -468,6 +492,10 @@ impl UdpTransport {
     /// got lost.
     pub fn poll(&mut self) {
         let now = self.started.elapsed().as_secs_f64();
+        if self.socket.is_none() {
+            // Closed in the background, or the port was not free again yet.
+            self.socket = Self::open(if self.is_host { self.port } else { 0 });
+        }
         let mut buf = [0u8; 2048];
         for _ in 0..MAX_PER_POLL {
             let Some(Ok((n, from))) = self.socket.as_ref().map(|s| s.recv_from(&mut buf)) else { break };
@@ -502,7 +530,17 @@ impl UdpTransport {
                 return;
             }
         }
+        let Some(h) = Header::read(d) else { return };
+        if h.flags & FLAG_NO_LINK != 0 {
+            self.link_lost |= known.is_some_and(|i| !self.is_host && self.peers[i].endpoint.me == h.to);
+            return;
+        }
         if known.is_none() {
+            if h.to != 0 {
+                // They were asleep for so long that we gave them up.
+                self.answer(from, FLAG_ACK_ONLY | FLAG_NO_LINK, h.from);
+                return;
+            }
             if self.peers.len() >= MOST_PEERS {
                 return;
             }

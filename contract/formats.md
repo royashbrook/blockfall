@@ -79,8 +79,8 @@ uint32 seq; uint32 ack; uint128 ack_bits; // every packet up to ack, and bit k: 
 uint32 from; uint32 to;                   // the two ends of this link, 0 = not known yet
 uint16 payload_len;                       // then payload
 ```
-Flags: 1 only the acks count, 2 the message goes on in the next packet, 128 "I speak this
-version". The first 8 bytes are the same in every version. A datagram of another version is
+Flags: 1 only the acks count, 2 the message goes on in the next packet, 4 "I have no link
+with you", 128 "I speak this version". The first 8 bytes are the same in every version. A datagram of another version is
 answered with a bare header with flag 128 and does nothing else, so both players can be told
 to update. **Raise the version when anything here changes, and when the world generator
 does**: each side makes the untouched land itself.
@@ -90,8 +90,8 @@ at most 64 KiB.
 
 | Message (`uint16 type` first) | From | Then |
 |---|---|---|
-| 1 Hello | guest | |
-| 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow |
+| 1 Hello | guest | `uint64 who`, a random number until the guest leaves, `uint64 visit` to get back into or 0, `float x,z` there |
+| 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow, `uint64 visit`, a random number |
 | 3 BlockEdit | both | `int32 x,y,z, uint16 block`; the host sends every edit on to all, in its own order |
 | 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
 | 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
@@ -103,7 +103,10 @@ at most 64 KiB.
 | 13 Bye | both | said three times on channel 2 when a player leaves |
 | 14 Left | host | `uint16 who` of the other guests has left |
 
-Whoever is not heard for 10 seconds has left too.
+Whoever is not heard for 10 seconds has left too. A guest who loses the host that way, or is
+told with flag 4 that the host does not know them, asks every 2 seconds on a new link. What
+they build and wish meanwhile is sent after the next welcome. The host keeps its last 64
+grants for each `who`, so a wish that is asked again is not done twice.
 
 A stack is `uint16 item, count, durability`. Only the host moves things in and out of chests.
 A guest asks, and waits for the answer: what they put in leaves their backpack at once, and

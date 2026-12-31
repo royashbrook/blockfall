@@ -636,9 +636,11 @@ pub enum bf_net_state {
     BF_NET_HOSTING = 1,
     BF_NET_ASKING = 2,
     BF_NET_JOINED = 3,
+    BF_NET_LOST = 4,
     BF_NET_HOST_LEFT = 10,
     BF_NET_NO_ANSWER = 11,
     BF_NET_STAYED_HOME = 12,
+    BF_NET_OTHER_WORLD = 13,
 }
 
 #[repr(C)]
