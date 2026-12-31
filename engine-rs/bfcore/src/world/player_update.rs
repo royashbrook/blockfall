@@ -219,6 +219,7 @@ impl<'c> World<'c> {
             y: Self::ifloor(self.pos.y),
             z: Self::ifloor(self.pos.z),
         });
+        let stream_start = std::time::Instant::now();
         if pc != self.last_center || self.first_stream {
             self.last_center = pc;
             self.first_stream = false;
@@ -239,6 +240,7 @@ impl<'c> World<'c> {
         }
         self.stream_tick();
         self.maybe_expand_stream_radius();
+        self.stream_spent = stream_start.elapsed();
         // #258: only the nearest loaded, intact road runs a physical caravan.
         // Far routes stay abstract and cost no creature/pathfinding work.
         self.update_route_caravan(dtf);

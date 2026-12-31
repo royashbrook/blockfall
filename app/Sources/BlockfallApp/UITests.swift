@@ -309,6 +309,8 @@ final class UITests: NSObject {
         makeWorlds(["Old"])
         let root = MenuController.worldsRoot
         let families = String(repeating: "👨‍👩‍👧‍👦", count: 48)
+        // A second "Old" becomes "Old 2". An earlier world with that name was on hard.
+        UserDefaults.standard.set(2, forKey: "difficulty.Old 2")
         for typed in ["Cats/Dogs", "../../Outside", "..", ".hidden", "a:b", "/", "", "Old", "👨‍👩‍👧‍👦 house", "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
                       "tab\u{7}\u{202E}bell", families] {
             var made: String?
@@ -329,6 +331,7 @@ final class UITests: NSObject {
                   "control characters must not get into a folder name")
         }
         check(names(in: menu).count == 13, "every name must give its own world")
+        check(UserDefaults.standard.object(forKey: "difficulty.Old 2") == nil, "a new world must not get the difficulty of an earlier one")
 
         // A world 0.1.0 made from a name with a slash sits one folder too deep.
         makeWorlds(["Plain", "Cats/Dogs"])

@@ -20,7 +20,10 @@ pub(super) struct ShadowVol {
     pub(super) dirty: Vec<(IVec3, IVec3)>,
     pub(super) have_cx0: i32,
     pub(super) have_cz0: i32,
+    /// Columns to stamp again now: a block in them changed.
     pub(super) refill_cols: std::collections::HashSet<(i32, i32)>,
+    /// Columns where land has streamed in. They take their turn, a few a frame.
+    pub(super) new_cols: std::collections::HashSet<(i32, i32)>,
 }
 
 const SHADOW_MAX_DIRTY: usize = 4;
@@ -40,6 +43,7 @@ impl ShadowVol {
             have_cx0: i32::MIN,
             have_cz0: i32::MIN,
             refill_cols: std::collections::HashSet::new(),
+            new_cols: std::collections::HashSet::new(),
         }
     }
 
@@ -238,6 +242,7 @@ impl<'c> World<'c> {
                 }
             }
             self.shadow.refill_cols.clear();
+            self.shadow.new_cols.clear();
             self.shadow.mark_full();
             self.shadow.revision = self.shadow.revision.wrapping_add(1);
             self.shadow.needs_full = false;
@@ -253,6 +258,26 @@ impl<'c> World<'c> {
         let old_cx0 = cx0 - Self::wrap_signed_chunk(cx0 - self.shadow.have_cx0);
         let old_cz0 = cz0 - Self::wrap_signed_chunk(cz0 - self.shadow.have_cz0);
         let moved = old_cx0 != cx0 || old_cz0 != cz0;
+
+        // Take in new land only when the renderer has fetched the last changes, and no more
+        // columns than it takes as separate boxes: one more and it uploads the whole grid,
+        // which made long frames while the view filled (#361). Nearest first.
+        if !moved && self.shadow.dirty.is_empty() && !self.shadow.new_cols.is_empty() {
+            let from = |v: i32, center: i32| Self::wrap_signed_chunk(v - center).abs();
+            let mut cols: Vec<(i32, i32)> = self.shadow.new_cols.iter().copied().collect();
+            let near = |&(x, z): &(i32, i32)| from(x, pc.x).max(from(z, pc.z));
+            cols.retain(|c| near(c) <= rc);
+            cols.sort_unstable_by_key(near);
+            cols.truncate(SHADOW_MAX_DIRTY.saturating_sub(self.shadow.refill_cols.len()));
+            if cols.is_empty() && self.shadow.refill_cols.is_empty() {
+                // All of it is outside the grid. Scrolling stamps whatever comes in.
+                self.shadow.new_cols.clear();
+            }
+            for c in cols {
+                self.shadow.new_cols.remove(&c);
+                self.shadow.refill_cols.insert(c);
+            }
+        }
 
         if !moved && self.shadow.refill_cols.is_empty() {
             return;
@@ -462,5 +487,52 @@ impl<'c> World<'c> {
     pub fn debug_shadow_revision(&mut self) -> u32 {
         self.ensure_shadow_volume();
         self.shadow.revision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// New land waits its turn, a changed block doesn't, and in the end the grid is the same as
+    /// one stamped all at once.
+    #[test]
+    fn new_land_is_stamped_a_few_columns_a_frame_and_edits_at_once() {
+        let mut world = World::new(None);
+        let pc = World::to_chunk(world.player_voxel());
+        world.ensure_shadow_volume();
+        world.shadow.empty_dirty();
+        let col = |i: i32| World::canon_chunk(ChunkCoord { x: pc.x + i % 5, y: 0, z: pc.z + i / 5 });
+        for i in 0..20 {
+            let cc = col(i);
+            world.store.get_or_create(cc).set(3, 5, i as usize % 16, STONE);
+            world.shadow.new_cols.insert((cc.x, cc.z));
+        }
+        // The player builds in the farthest one.
+        let edit = col(19);
+        world.shadow.new_cols.remove(&(edit.x, edit.z));
+        world.shadow.refill_cols.insert((edit.x, edit.z));
+
+        let mut frames = 0;
+        while !world.shadow.new_cols.is_empty() {
+            world.ensure_shadow_volume();
+            // The renderer asks twice a frame, first for the size. That must not stamp more.
+            world.ensure_shadow_volume();
+            assert!(world.shadow.dirty.len() <= SHADOW_MAX_DIRTY);
+            assert!(world.shadow.dirty.iter().all(|(lo, hi)| hi.x - lo.x < KCHUNK_DIM), "never the whole grid");
+            if frames == 0 {
+                assert!(world.shadow.dirty.iter().any(|(lo, _)| {
+                    World::to_chunk(*lo).x == edit.x && World::to_chunk(*lo).z == edit.z
+                }));
+            }
+            world.shadow.empty_dirty();
+            frames += 1;
+        }
+        assert_eq!(frames, 5, "20 columns, 4 a frame");
+        let stamped = world.shadow.voxels.clone();
+        assert_eq!(stamped.iter().filter(|&&v| v != 0).count(), 20);
+        world.shadow.needs_full = true;
+        world.ensure_shadow_volume();
+        assert!(stamped == world.shadow.voxels);
     }
 }

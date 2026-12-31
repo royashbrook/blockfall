@@ -1,4 +1,14 @@
 use super::*;
+use std::cell::RefCell;
+use std::time::Instant;
+
+thread_local! {
+    // One mesher per worker thread, used again for every job. It goes when the thread does.
+    static MESHER: RefCell<GreedyMesher> = RefCell::new(GreedyMesher::new());
+}
+
+/// Jobs handed out and not yet uploaded. Enough to keep every worker busy for a frame.
+const MESH_INFLIGHT_CAP: usize = 64;
 
 impl<'c> World<'c> {
     pub(super) fn gpu_alloc(&self, bytes: u32) -> bf_gpu_buffer {
@@ -24,6 +34,9 @@ impl<'c> World<'c> {
             Some(c) => c,
             None => return props,
         };
+        if !ch.palette().iter().any(|&b| Self::is_prop_block(b) || Self::is_tree_block(b)) {
+            return props;
+        }
         let sat = self.region_sat(cc);
         let bx = cc.x * KCHUNK_DIM;
         let by = cc.y * KCHUNK_DIM;
@@ -164,6 +177,9 @@ impl<'c> World<'c> {
             Some(c) => c,
             None => return false,
         };
+        if !ch.palette().contains(&WATER) {
+            return false;
+        }
         for lz in 0..KCHUNK_DIM {
             for ly in 0..KCHUNK_DIM {
                 for lx in 0..KCHUNK_DIM {
@@ -184,37 +200,22 @@ impl<'c> World<'c> {
         if async_mode {
             self.ensure_pool();
         }
-        let bulk = self.bulk_fill();
-        let catchup = self.catchup_fill();
+        let start = Instant::now();
+        let budget = STREAM_BUDGET.saturating_sub(self.stream_spent);
 
         if async_mode {
-            let upload_budget = if bulk {
-                8
-            } else if catchup {
-                6
-            } else {
-                4
-            };
-            let upload_drain = upload_budget * 4;
             if let Some(rx) = self.mesh_rx.as_ref() {
-                while self.pending_mesh_results.len() < upload_drain {
-                    match rx.try_recv() {
-                        Ok(r) => self.pending_mesh_results.push(r),
-                        Err(_) => break,
-                    }
-                }
+                self.pending_mesh_results.extend(rx.try_iter());
             }
             self.pending_mesh_results.sort_by(|a, b| {
                 Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
             });
-            let mut uploaded = 0;
-            while uploaded < upload_budget {
-                let Some(r) = self.pending_mesh_results.pop() else {
-                    break;
-                };
+            // Half the time at most, so that the workers get their next jobs too.
+            while let Some(r) = self.pending_mesh_results.pop() {
                 self.mesh_inflight.remove(&r.cc);
-                self.upload_mesh_result(r);
-                uploaded += 1;
+                if self.upload_mesh_result(r) && start.elapsed() >= budget / 2 {
+                    break;
+                }
             }
         }
 
@@ -294,29 +295,21 @@ impl<'c> World<'c> {
             }
             s
         };
-        let mesh_budget = if !async_mode {
-            MESH_BUDGET
-        } else if bulk {
-            12
-        } else if catchup {
-            10
+        // Synchronous streaming (tests, tools) keeps fixed counts, so that it is repeatable.
+        let mesh_budget = if async_mode { MESH_INFLIGHT_CAP } else { MESH_BUDGET };
+        let kremesh_cap = if async_mode {
+            MESH_INFLIGHT_CAP
+        } else if self.bulk_fill() {
+            6
         } else {
-            8
-        };
-        let kremesh_cap = if bulk { 6 } else { 3 };
-        let mesh_inflight_cap = if bulk {
-            48
-        } else if catchup {
-            40
-        } else {
-            32
+            3
         };
         // Top-k selection instead of a full sort: the dirty set can hold thousands of
         // chunks during fill and only ~mesh_budget of them are dispatched per tick, so
         // sorting all of them every frame was measurable main-thread time (profiled).
-        // Keep 4x budget so the skip conditions below (inflight, remesh cap) still find
-        // enough candidates, then order just that head.
-        let keep = (mesh_budget * 4).min(todo.len());
+        // Keep a few times the budget so the skip conditions below (inflight, remesh cap)
+        // still find enough candidates, then order just that head.
+        let keep = (if async_mode { 2 } else { 4 } * mesh_budget).min(todo.len());
         if todo.len() > keep {
             todo.select_nth_unstable_by(keep - 1, |a, b| {
                 score(*a)
@@ -337,11 +330,15 @@ impl<'c> World<'c> {
             if done >= mesh_budget {
                 break;
             }
-            if async_mode
-                && (self.mesh_inflight.contains(&cc)
-                    || self.mesh_inflight.len() >= mesh_inflight_cap)
-            {
-                continue;
+            if async_mode {
+                if self.mesh_inflight.len() >= MESH_INFLIGHT_CAP
+                    || (done > 0 && start.elapsed() >= budget)
+                {
+                    break;
+                }
+                if self.mesh_inflight.contains(&cc) {
+                    continue;
+                }
             }
             let fresh = !self.meshes.contains_key(&cc);
             if !fresh && remeshes >= kremesh_cap {
@@ -438,7 +435,7 @@ impl<'c> World<'c> {
             add(&mut chunks, d);
         }
         let mut filled_loot_barrels = HashSet::new();
-        if let Some(chunk) = chunks.get(&cc) {
+        if let Some(chunk) = chunks.get(&cc).filter(|ch| ch.palette().contains(&CHEST)) {
             for z in 0..KCHUNK_DIM as usize {
                 for y in 0..KCHUNK_DIM as usize {
                     for x in 0..KCHUNK_DIM as usize {
@@ -474,9 +471,8 @@ impl<'c> World<'c> {
         }
         let version = self.mesh_version(cc);
         self.mesh_inflight.insert(cc);
-        let mesher = GreedyMesher::new();
         let job = move || {
-            let (mr, vbytes, ibytes) = mesher.mesh(cc, &snap, false);
+            let (mr, vbytes, ibytes) = MESHER.with_borrow_mut(|m| m.mesh(cc, &snap, false));
             let empty = mr.empty || mr.index_count == 0;
             let _ = tx.send(MeshJobResult {
                 cc,
@@ -490,13 +486,19 @@ impl<'c> World<'c> {
         self.pool.as_ref().unwrap().submit(job);
     }
 
-    fn upload_mesh_result(&mut self, r: MeshJobResult) {
+    /// Put a finished mesh on screen. False when it was out of date and thrown away.
+    fn upload_mesh_result(&mut self, r: MeshJobResult) -> bool {
         if !self.store.is_resident(r.cc) {
-            return;
+            return false;
         }
         if r.version != self.mesh_version(r.cc) {
+            // Mostly a neighbour arrived meanwhile. Land that isn't on screen yet is worth
+            // showing now, borders or not. Anything drawn since, a player's edit above all,
+            // is newer than this.
             self.dirty.insert(r.cc);
-            return;
+            if self.meshes.contains_key(&r.cc) {
+                return false;
+            }
         }
         let props = self.scan_chunk_props(r.cc);
         let has_water = self.chunk_has_water(r.cc);
@@ -512,7 +514,7 @@ impl<'c> World<'c> {
         rec.has_buffers = false;
         if r.empty {
             rec.index_count = 0;
-            return;
+            return true;
         }
         let vbytes_len = r.vbytes.len() as u32;
         let ibytes_len = r.ibytes.len() as u32;
@@ -534,7 +536,7 @@ impl<'c> World<'c> {
             }
             let rec = self.meshes.get_mut(&r.cc).unwrap();
             rec.index_count = 0;
-            return;
+            return true;
         }
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -553,6 +555,7 @@ impl<'c> World<'c> {
         rec.ibuf = ib;
         rec.index_count = r.index_count;
         rec.has_buffers = true;
+        true
     }
 
     fn remesh_one(&mut self, cc: ChunkCoord) {
@@ -604,6 +607,68 @@ impl<'c> World<'c> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" fn alloc(_user: *mut std::os::raw::c_void, bytes: u32) -> bf_gpu_buffer {
+        let p = Box::leak(vec![0u8; bytes as usize].into_boxed_slice()).as_mut_ptr();
+        bf_gpu_buffer { handle: p as bf_handle, contents: p.cast(), bytes }
+    }
+
+    /// A live world with one block in each of `n` chunks in a row.
+    fn live_world(n: i32) -> World<'static> {
+        let mut world = World::new(None);
+        world.set_allocator(bf_gpu_allocator {
+            user: std::ptr::null_mut(),
+            alloc: Some(alloc),
+            free_: None,
+        });
+        for x in 0..n {
+            let cc = ChunkCoord { x, y: 0, z: 0 };
+            world.store.get_or_create(cc).set(8, 7, 8, GRASS);
+            world.mark_dirty(cc);
+        }
+        world
+    }
+
+    fn result(cc: ChunkCoord, version: u64, index_count: u32) -> MeshJobResult {
+        MeshJobResult { cc, version, vbytes: vec![0; 64], ibytes: vec![0; 24], index_count, empty: false }
+    }
+
+    #[test]
+    fn a_frame_with_no_time_left_still_does_one_job_and_every_edit() {
+        let mut world = live_world(12);
+        let edited = [ChunkCoord { x: 9, y: 0, z: 0 }, ChunkCoord { x: 10, y: 0, z: 0 }];
+        world.urgent_dirty.extend(edited);
+        world.stream_spent = STREAM_BUDGET * 100;
+
+        world.remesh_dirty();
+
+        for cc in edited {
+            assert!(world.meshes[&cc].has_buffers, "an edit is on screen the same frame");
+        }
+        assert_eq!(world.mesh_inflight.len(), 1, "and streaming still moves on");
+    }
+
+    #[test]
+    fn an_out_of_date_mesh_is_shown_only_where_there_is_nothing_yet() {
+        let mut world = live_world(1);
+        let cc = ChunkCoord { x: 0, y: 0, z: 0 };
+        world.dirty.clear();
+        let old = world.mesh_version(cc);
+        world.mark_dirty(cc); // a neighbour arrived while the job ran
+        world.dirty.clear();
+
+        assert!(world.upload_mesh_result(result(cc, old, 6)));
+        assert_eq!(world.meshes[&cc].index_count, 6, "land shows as soon as there is a mesh");
+        assert!(world.dirty.contains(&cc), "and is put right afterwards");
+
+        // The player breaks a block: that mesh is drawn at once and nothing older replaces it.
+        world.urgent_dirty.insert(cc);
+        world.remesh_dirty();
+        let edited = world.meshes[&cc].index_count;
+        assert_ne!(edited, 6);
+        assert!(!world.upload_mesh_result(result(cc, old, 6)));
+        assert_eq!(world.meshes[&cc].index_count, edited);
+    }
 
     #[test]
     fn urgent_remesh_does_not_wait_for_stale_inflight_job() {

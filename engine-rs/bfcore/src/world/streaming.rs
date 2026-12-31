@@ -1,5 +1,12 @@
 use super::*;
 
+/// Generated chunks one frame takes in at most, if STREAM_BUDGET allows, and how many may be
+/// waiting on the workers. The second is a queue length, so a slower machine works through the
+/// same queue in more frames. Moving gets the smaller pair: every worker busy at once makes the
+/// slowest frames longer, and that shows most in motion (#361).
+const GEN_STILL: (usize, usize) = (24, 48);
+const GEN_MOVING: (usize, usize) = (16, 32);
+
 impl<'c> World<'c> {
     pub(super) fn recompute_stream_set(&mut self) {
         self.gen_queue.clear();
@@ -217,10 +224,6 @@ impl<'c> World<'c> {
         !self.moving && near < 128 && self.stream_backlog() > 384
     }
 
-    pub(super) fn catchup_fill(&self) -> bool {
-        !self.bulk_fill() && self.stream_backlog() > 192
-    }
-
     pub(super) fn ensure_pool(&mut self) {
         if self.pool.is_some() {
             return;
@@ -264,16 +267,8 @@ impl<'c> World<'c> {
         }
 
         self.ensure_pool();
-        let bulk = self.bulk_fill();
-        let catchup = self.catchup_fill();
-
-        let gen_collect = if bulk {
-            24
-        } else if catchup {
-            16
-        } else {
-            12
-        };
+        let start = std::time::Instant::now();
+        let (gen_collect, gen_inflight) = if self.moving { GEN_MOVING } else { GEN_STILL };
         let gen_drain = gen_collect * 4;
         if let Some(rx) = self.gen_rx.as_ref() {
             while self.pending_gen_results.len() < gen_drain {
@@ -287,7 +282,7 @@ impl<'c> World<'c> {
             Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
         });
         let mut handled = 0;
-        while handled < gen_collect {
+        while handled < gen_collect && (handled == 0 || start.elapsed() < STREAM_BUDGET / 2) {
             let Some(r) = self.pending_gen_results.pop() else {
                 break;
             };
@@ -307,18 +302,11 @@ impl<'c> World<'c> {
             }
             self.store.insert(chunk);
             self.dirty_chunk_and_resident_neighbours(r.cc);
-            self.shadow.refill_cols.insert((r.cc.x, r.cc.z));
+            self.shadow.new_cols.insert((r.cc.x, r.cc.z));
         }
 
-        let max_inflight = if bulk {
-            48
-        } else if catchup {
-            32
-        } else {
-            24
-        };
         let seed = self.seed;
-        while !self.gen_queue.is_empty() && self.gen_inflight.len() < max_inflight {
+        while !self.gen_queue.is_empty() && self.gen_inflight.len() < gen_inflight {
             let cc = self.gen_queue.pop().unwrap();
             if self.store.is_resident(cc) || self.gen_inflight.contains(&cc) {
                 continue;
