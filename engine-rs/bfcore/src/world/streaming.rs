@@ -1,10 +1,11 @@
 use super::*;
 
-/// Generated chunks one frame takes in at most, if STREAM_BUDGET allows.
-const GEN_COLLECT: usize = 24;
-/// Chunks being generated at once. It is a queue length, so a slower machine works through the
-/// same queue in more frames.
-const GEN_INFLIGHT: usize = 48;
+/// Generated chunks one frame takes in at most, if STREAM_BUDGET allows, and how many may be
+/// waiting on the workers. The second is a queue length, so a slower machine works through the
+/// same queue in more frames. Moving gets the smaller pair: every worker busy at once makes the
+/// slowest frames longer, and that shows most in motion (#361).
+const GEN_STILL: (usize, usize) = (24, 48);
+const GEN_MOVING: (usize, usize) = (16, 32);
 
 impl<'c> World<'c> {
     pub(super) fn recompute_stream_set(&mut self) {
@@ -267,7 +268,8 @@ impl<'c> World<'c> {
 
         self.ensure_pool();
         let start = std::time::Instant::now();
-        let gen_drain = GEN_COLLECT * 4;
+        let (gen_collect, gen_inflight) = if self.moving { GEN_MOVING } else { GEN_STILL };
+        let gen_drain = gen_collect * 4;
         if let Some(rx) = self.gen_rx.as_ref() {
             while self.pending_gen_results.len() < gen_drain {
                 match rx.try_recv() {
@@ -280,7 +282,7 @@ impl<'c> World<'c> {
             Self::dist2(b.cc, self.last_center).cmp(&Self::dist2(a.cc, self.last_center))
         });
         let mut handled = 0;
-        while handled < GEN_COLLECT && (handled == 0 || start.elapsed() < STREAM_BUDGET / 2) {
+        while handled < gen_collect && (handled == 0 || start.elapsed() < STREAM_BUDGET / 2) {
             let Some(r) = self.pending_gen_results.pop() else {
                 break;
             };
@@ -304,7 +306,7 @@ impl<'c> World<'c> {
         }
 
         let seed = self.seed;
-        while !self.gen_queue.is_empty() && self.gen_inflight.len() < GEN_INFLIGHT {
+        while !self.gen_queue.is_empty() && self.gen_inflight.len() < gen_inflight {
             let cc = self.gen_queue.pop().unwrap();
             if self.store.is_resident(cc) || self.gen_inflight.contains(&cc) {
                 continue;
