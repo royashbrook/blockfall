@@ -115,7 +115,7 @@ fn each_number_is_done_once() {
 /// starts again from its save.
 #[test]
 fn what_a_guest_built_while_the_host_restarted() {
-    let mut p = Party::new("r2restart", 1, 4242);
+    let mut p = Party::new("restart", 1, 4242);
     let (x, y, z) = p.games[0].home();
     assert_eq!(p.games[0].save(), bf_result::BF_OK);
     p.wifi[0].cut_to_guest = true; p.wifi[0].cut_to_host = true;
@@ -151,7 +151,7 @@ fn what_a_guest_built_while_the_host_restarted() {
 /// On a wifi with 100 ms each way: what does the guest see at a place they work on?
 #[test]
 fn nothing_flickers_while_the_answer_is_on_its_way() {
-    let mut p = Party::new("r2flicker", 2, 4242);
+    let mut p = Party::new("flicker", 2, 4242);
     let (x, y, z) = p.games[0].home();
     p.wifi.iter_mut().for_each(|w| { w.delay_ms = 100; w.jitter_ms = 50; w.loss = 5; });
     let q = (x + 4, y + 5, z);
@@ -172,6 +172,7 @@ fn nothing_flickers_while_the_answer_is_on_its_way() {
     p.settle();
     p.until_heard(2, 0);
     p.until_heard(0, 1);
+    p.until_heard(0, 2);
     let end = [0, 1, 2].map(|i| p.games[i].w().debug_block_at(q.0, q.1, q.2));
     println!("in 1200 frames the guest saw something else {wrong} times; in the end all see {end:?}, wanted {wanted}");
     p.end();
@@ -181,7 +182,7 @@ fn nothing_flickers_while_the_answer_is_on_its_way() {
 /// The things a guest sees: together never more than there are, also for a moment.
 #[test]
 fn nothing_shows_twice_while_the_answer_is_on_its_way() {
-    let mut p = Party::new("r2twice", 1, 4242);
+    let mut p = Party::new("twice", 1, 4242);
     let (x, y, z) = p.games[0].home();
     let gem = p.games[0].w().debug_item_id("crystal_shard");
     let b = at(x + 3, y + 10, z + 3);
@@ -217,7 +218,7 @@ fn nothing_shows_twice_while_the_answer_is_on_its_way() {
 /// Joining over a bad wifi, again and again, while the host has work to do.
 #[test]
 fn joining_over_a_bad_wifi() {
-    let mut p = Party::new("r2join", 1, 4242);
+    let mut p = Party::new("join", 1, 4242);
     let step_ms: u64 = std::env::var("FRAME_MS").map_or(8, |v| v.parse().unwrap());
     let (mut failed, mut slowest) = (0, 0.0f64);
     for n in 0..12u64 {
@@ -229,7 +230,7 @@ fn joining_over_a_bad_wifi() {
         let d = old.dir.clone(); old.close(); let _ = std::fs::remove_dir_all(d);
         let host = p.wifi[0].host();
         p.wifi[0] = Wifi::new(host, 1000 + n).bad();
-        p.games.push(Game::new_world(&scratch(&format!("r2join-{n}")), 900 + n));
+        p.games.push(Game::new_world(&scratch(&format!("join-{n}")), 900 + n));
         assert_eq!(p.games[1].join(p.wifi[0].port), bf_result::BF_OK);
         let t = std::time::Instant::now();
         let mut frames = 0;
