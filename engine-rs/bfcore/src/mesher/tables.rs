@@ -33,6 +33,9 @@ const CLASS: [u8; 65] = {
     t
 };
 
+/// How many cells away a face behind leaves looks for light, the last one leaf or not.
+pub const LEAF_REACH: usize = 5;
+
 #[inline(always)]
 pub fn class_of(b: BlockId) -> u8 {
     CLASS[(b as usize).min(64)]
