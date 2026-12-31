@@ -42,6 +42,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// How the world is painted (#362). Can change between any two frames.
     var look = Look.saved()
     private lazy var lampLight = LampLight(device)
+    private lazy var plantCorners = PlantCorners(device)
     private var depthState: MTLDepthStencilState!
     private var skyDepthState: MTLDepthStencilState!
     // World-space voxel sun shadows: no shadow-map render pass (see uploadShadowVolume).
@@ -1488,15 +1489,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                     propDrawBuckets[i].removeAll(keepingCapacity: true)
                 }
                 var batchedPropN = 0
+                let cone = PictureCone(eye: SIMD3(camPosW.x, camPosW.y, camPosW.z), forward: camFwd, right: camRight,
+                                       up: camUp, tall: tanHalfFov, aspect: aspect)
                 for i in 0..<propN {
                     let inst = insts[i]
                     let row = Renderer.propRow(for: inst.type)
                     if row >= 0 {
                         var slot = row
-                        if look != nil, inst.type == 5 || inst.type == 27 {
-                            var d = SIMD3(inst.position.x - camPosW.x, inst.position.y - camPosW.y, inst.position.z - camPosW.z)
-                            d -= 32768 * (d / 32768).rounded(.toNearestOrAwayFromZero)
-                            if simd_length_squared(d) < 28 * 28 { slot = Renderer.propRowCount + (inst.type == 5 ? 0 : 1) }
+                        let way = cone.way(to: inst.position)
+                        guard cone.mayShow(way) else { continue }
+                        if look != nil, inst.type == 5 || inst.type == 27, simd_length_squared(way) < 28 * 28 {
+                            slot = Renderer.propRowCount + (inst.type == 5 ? 0 : 1)
                         }
                         propDrawBuckets[slot].append(inst)
                         batchedPropN += 1
@@ -1534,9 +1537,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         rowPu.params.w = Float(Renderer.propRowVertsPerShape[row])
                         if look != nil { enc.setCullMode(Renderer.propCullMode(row)) }
                         enc.setVertexBytes(&rowPu, length: MemoryLayout<PropUniforms>.stride, index: 1)
-                        enc.drawPrimitives(type: .triangle, vertexStart: 0,
-                                           vertexCount: Renderer.propRowVertexCounts[row],
-                                           instanceCount: bucket.count)
+                        plantCorners.draw(enc, row: row, count: bucket.count)
                         offsetBytes += bucket.count * stride
                     }
                 }
@@ -2600,7 +2601,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // #62: which primitive each prop type's parts use. 0=box, 1=sphere, 2=cone,
     // 3=cylinder. Tree foliage becomes round spheres, trunks become round (octagonal)
     // cylinders. Everything else stays a box.
-    private static func propPartShape(_ type: UInt32) -> Float {
+    static func propPartShape(_ type: UInt32) -> Float {
         switch type {
         case 5, 27, 42: return 1   // oak/birch foliage and berry bushes → sphere
         case 48:    return 2   // pine needles → cone (conifer look)

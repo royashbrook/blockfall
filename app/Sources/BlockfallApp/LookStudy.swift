@@ -7,7 +7,8 @@
 //   Blockfall --looks <folder>          every view: one picture per look, one sheet per view
 //   BF_LOOK_VIEW=village,forest,grey    only these views
 //   BF_LOOK_LIST=fresh-morning,classic  only these looks
-//   BF_LOOK_BENCH=<frames>              also time each look, once the load is below 20
+//   BF_LOOK_BENCH=<rounds>              also time each look against Classic, once the load is below 20
+//   BF_LOOK_SCREEN=mac|ipad             the size and view distance of an M1 MacBook Air or M1 iPad
 //   BF_LOOK_MOVE=1                      also turn, walk, wait and let a day pass, and compare
 //                                       each frame with the ones beside it
 // Only the hand is left out, and there is no HUD.
@@ -60,7 +61,10 @@ private final class Stage {
     private let device: MTLDevice
     private let save: String
     private var last: (MTLCommandBuffer, MTLTexture)?
-    static let size = CGSize(width: 2560, height: 1600)   // the scene itself is 1280 wide, as on any Retina screen
+    /// The scene itself is never wider than 1280, on any screen.
+    static let screen = ProcessInfo.processInfo.environment["BF_LOOK_SCREEN"]
+    static let size = screen == "mac" ? CGSize(width: 2880, height: 1800)
+        : screen == "ipad" ? CGSize(width: 2360, height: 1640) : CGSize(width: 2560, height: 1600)
 
     init(_ device: MTLDevice, _ view: LookView) {
         self.device = device
@@ -75,6 +79,7 @@ private final class Stage {
         renderer = Renderer(view: game, device: device, saveDir: save, audio: nil, fresh: true, seed: view.seed)
         game.autoResizeDrawable = false
         game.drawableSize = Stage.size
+        if Stage.screen == "ipad" { renderer.setRenderDistance(16) }     // what the iPad starts with
         bf_set_difficulty(renderer.engine, 0)
         renderer.showsHand = false
         renderer.adjustFrame = { [unowned self] in adjust(&$0) }
@@ -241,35 +246,46 @@ func runLookStudy(folder: String) -> Bool {
                       writeCGImagePNG(sheet, to: "\(folder)/sheet-\(view.name).png") else { print("FAIL: sheet"); return false }
             }
             print("\(view.name): \(looks.count) looks")
-            if let frames = env["BF_LOOK_BENCH"].flatMap({ Int($0) }) { ok = time(stage, looks, frames) && ok }
+            if let rounds = env["BF_LOOK_BENCH"].flatMap({ Int($0) }) {
+                let who = (looks.filter { $0.look == nil } + looks.filter { $0.look != nil })
+                    .map { look in (name: look.name, use: { stage.renderer.look = look.look }) }
+                ok = time(stage, who, rounds) && ok
+            }
             if env["BF_LOOK_MOVE"] == "1" { move(stage, looks, folder) }
         }
     }
     return ok
 }
 
-/// How long the graphics chip works on a frame. The looks take turns in short runs, and the
-/// first frames of a run do not count.
-private func time(_ stage: Stage, _ looks: [(id: String, name: String, look: Look?)], _ frames: Int) -> Bool {
+/// How long the graphics chip works on a frame. In every round each contestant draws the same
+/// frame once, one after the other and in a new order, and is compared with the first contestant
+/// of that same round. Whatever else the Mac is doing then hits all of them alike.
+private func time(_ stage: Stage, _ who: [(name: String, use: () -> Void)], _ rounds: Int) -> Bool {
     let asked = CACurrentMediaTime()
     while loadAverage() >= 20 && CACurrentMediaTime() - asked < 1200 { sleep(5) }
     let before = loadAverage()
     guard before < 20 else { print("FAIL: too busy to time, load \(before)"); return false }
-    var ms: [String: [Double]] = [:]
-    for turn in 0..<8 {
-        for i in looks.indices {
-            let look = looks[(i + turn) % looks.count]
-            stage.renderer.look = look.look
-            let run = (0..<(6 + frames / 8)).compactMap { _ in stage.frame()?.cmd }
-            run.forEach { $0.waitUntilCompleted() }
-            ms[look.id, default: []] += run.dropFirst(6).map { ($0.gpuEndTime - $0.gpuStartTime) * 1000 }
+    var ms = [[Double]](repeating: [], count: who.count), work = ms      // graphics chip, main thread
+    for round in -8..<rounds {
+        for i in who.indices.shuffled() {
+            who[i].use()
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            guard let cmd = stage.frame()?.cmd else { print("FAIL: no frame"); return false }
+            let end = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            cmd.waitUntilCompleted()
+            if round >= 0 {
+                ms[i].append((cmd.gpuEndTime - cmd.gpuStartTime) * 1000)
+                work[i].append(Double(end - start) / 1e6)
+            }
         }
     }
-    for look in looks {
-        let s = (ms[look.id] ?? []).sorted()
-        guard !s.isEmpty else { return false }
-        print(String(format: "LOOKTIME %@ %@: gpu fastest tenth to %.2f ms, median %.2f ms, slowest tenth from %.2f ms (%d frames, load %.1f to %.1f)",
-                     stage.view.name, look.id, s[s.count / 10], s[s.count / 2], s[s.count * 9 / 10], s.count, before, loadAverage()))
+    func at(_ v: [Double], _ p: Double) -> Double { let s = v.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
+    print(String(format: "LOOKTIME %@: %d rounds, load %.1f to %.1f, %@ takes %.2f ms, processor %.2f ms", stage.view.name, rounds,
+                 before, loadAverage(), who[0].name, at(ms[0], 0.5), at(work[0], 0.5)))
+    for i in who.indices.dropFirst() {
+        let more = zip(ms[i], ms[0]).map { $0 - $1 }, share = zip(ms[i], ms[0]).map { ($0 / $1 - 1) * 100 }
+        print(String(format: "LOOKTIME   %@ %+5.2f ms, %+4.0f%%, half of the rounds between %+4.0f%% and %+4.0f%%, processor %+.2f ms",
+                     who[i].name.padding(toLength: 26, withPad: " ", startingAt: 0), at(more, 0.5), at(share, 0.5), at(share, 0.25), at(share, 0.75), at(zip(work[i], work[0]).map { $0 - $1 }, 0.5)))
     }
     return true
 }

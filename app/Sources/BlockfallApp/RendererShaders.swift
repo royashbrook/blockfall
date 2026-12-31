@@ -1109,11 +1109,21 @@ extension Renderer {
     // =========================================================
     // TERRAIN VERTEX SHADER (applies foliage wind sway)
     // =========================================================
+    #if BF_LOOK == 0
     vertex VOut vmain(uint vid [[vertex_id]],
                       device const PackedVertex* verts [[buffer(0)]],
                       constant Uniforms& u [[buffer(1)]],
-                      constant WindUniforms& wu [[buffer(3)]] LK_TABLE) {
+                      constant WindUniforms& wu [[buffer(3)]]) {
         PackedVertex p = verts[vid];
+    #else
+    // only: 0 land, 1 water and glass, 2 both. What another pass draws is put behind the camera
+    // here, so no pixel has to be thrown away later and the chip can skip hidden land.
+    static VOut lkCorner(uint vid, device const PackedVertex* verts, constant Uniforms& u,
+                         constant WindUniforms& wu, constant LkTable& K, uint only) {
+        PackedVertex p = verts[vid];
+        bool wet = p.material == 9 || p.material == 25 || p.material == 26;
+        if (only != 2u && wet != (only == 1u)) { VOut none = {}; none.position = float4(0, 0, -1, 1); return none; }
+    #endif
         uint xBits = (p.pos & 0x3f) | ((p.reserved & 1u) << 6);
         uint yBits = ((p.pos >> 6) & 0x3f) | (((p.reserved >> 1) & 1u) << 6);
         uint zBits = ((p.pos >> 12) & 0x3f) | (((p.reserved >> 2) & 1u) << 6);
@@ -1195,6 +1205,14 @@ extension Renderer {
 
         return o;
     }
+    #if BF_LOOK > 0
+    #define LK_CORNER(name, only) \\
+    vertex VOut name(uint vid [[vertex_id]], device const PackedVertex* verts [[buffer(0)]], constant Uniforms& u [[buffer(1)]], \\
+                     constant WindUniforms& wu [[buffer(3)]] LK_TABLE) { return lkCorner(vid, verts, u, wu, K, only); }
+    LK_CORNER(landVmain, 0u)
+    LK_CORNER(waterVmain, 1u)
+    LK_CORNER(vmain, 2u)      // for the checks, which draw land and water with one pipeline
+    #endif
 
     // =========================================================
     // PCF SHADOW LOOKUP helper

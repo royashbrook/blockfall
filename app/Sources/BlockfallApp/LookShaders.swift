@@ -194,16 +194,10 @@ static float lkSunVis(constant LkTable& K, texture3d<uint, access::read> occ, te
     return mix(1.0, marchSunOcclusion(occ, coarse, wu.voxOrigin.xyz, wu.voxDims.xyz, p, L.dir, len), far);
 }
 
-fragment float4 fmain(VOut in [[stage_in]],
-                      constant WaterUniforms& wu [[buffer(2)]],
-                      constant WindUniforms& wind [[buffer(3)]],
-                      constant LkTable& K [[buffer(7)]],
-                      constant float4& boxAt [[buffer(8)]],
-                      texture3d<uint, access::read> occ    [[texture(0)]],
-                      texture3d<uint, access::read> occCoarse [[texture(1)]],
-                      texture3d<float> box [[texture(7)]]) {
+static float4 lkLand(VOut in, constant WaterUniforms& wu, constant WindUniforms& wind, constant LkTable& K,
+                     constant float4& boxAt, texture3d<uint, access::read> occ,
+                     texture3d<uint, access::read> occCoarse, texture3d<float> box) {
     uint mat = in.material;
-    if (mat == 9u || mat == 25u || mat == 26u) discard_fragment();   // drawn by the water pass
     bool farLod = in.lod > 0.5;
     bool glows = (mat==7u||mat==32u||mat==34u||mat==35u||mat==40u);
     float3 n = LK_NORMAL[min(in.faceNorm, 5u)];
@@ -256,6 +250,22 @@ fragment float4 fmain(VOut in [[stage_in]],
 
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
+}
+
+// Land alone, from landVmain. A shader that never leaves out a pixel lets the chip skip what is hidden.
+fragment float4 landFmain(VOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
+                          constant WindUniforms& wind [[buffer(3)]], constant LkTable& K [[buffer(7)]],
+                          constant float4& boxAt [[buffer(8)]], texture3d<uint, access::read> occ [[texture(0)]],
+                          texture3d<uint, access::read> occCoarse [[texture(1)]], texture3d<float> box [[texture(7)]]) {
+    return lkLand(in, wu, wind, K, boxAt, occ, occCoarse, box);
+}
+// The same for the checks, which draw land and water with one pipeline.
+fragment float4 fmain(VOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
+                      constant WindUniforms& wind [[buffer(3)]], constant LkTable& K [[buffer(7)]],
+                      constant float4& boxAt [[buffer(8)]], texture3d<uint, access::read> occ [[texture(0)]],
+                      texture3d<uint, access::read> occCoarse [[texture(1)]], texture3d<float> box [[texture(7)]]) {
+    if (in.material == 9u || in.material == 25u || in.material == 26u) discard_fragment();
+    return lkLand(in, wu, wind, K, boxAt, occ, occCoarse, box);
 }
 
 // ---- water: see-through at the edge, deeper colour further in, foam where it meets land ----
