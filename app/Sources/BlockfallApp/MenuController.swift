@@ -563,11 +563,11 @@ final class MenuController: NSObject {
     /// Called when the player taps Quit.
     var onQuit: (() -> Void)?
 
-    // The world's way out, and the questions around it. The headless checks answer these
-    // themselves (--uitest).
-    lazy var ask: (NSAlert, @escaping (Bool) -> Void) -> Void = { [weak self] alert, answer in
+    // The question before a world goes, its way out, and the message if that fails. The
+    // headless checks (--uitest) stand in for these three; which button deletes is not theirs.
+    lazy var present: (NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { [weak self] alert, done in
         guard let window = self?.rootView.window else { return }
-        alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
+        alert.beginSheetModal(for: window, completionHandler: done)
     }
     var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     var tell: (String) -> Void = { msg in
@@ -612,44 +612,78 @@ final class MenuController: NSObject {
                                                   withIntermediateDirectories: true,
                                                   attributes: nil)
         return worldFolders(in: root).map { url in
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+            let date = (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentModificationDateKey]))?
                             .contentModificationDate
-            let name = url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
-            return WorldInfo(name: name, saveDir: url.path, lastPlayed: date)
+            return WorldInfo(name: worldName(url), saveDir: url.path, lastPlayed: date)
         }.sorted { ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast) }
     }
 
+    /// What the list calls it: its folder, with a slash if it is inside another one.
+    private static func worldName(_ world: URL) -> String {
+        world.pathComponents.dropFirst(worldsRoot.pathComponents.count).joined(separator: "/")
+    }
+
     /// Every folder with a save in it. A slash in a name used to put the world in a folder
-    /// inside a folder, where the list never looked: those are found again here.
-    private static func worldFolders(in dir: URL) -> [URL] {
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
-        return entries.flatMap { entry -> [URL] in
-            let url = dir.appendingPathComponent(entry.lastPathComponent)
-            guard let inside = try? FileManager.default.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
-            else { return [] }   // a file, not a folder
-            func isFolder(_ u: URL) -> Bool { (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
-            return (inside.allSatisfy(isFolder) ? [] : [url]) + (inside.contains(where: isFolder) ? worldFolders(in: url) : [])
+    /// inside a folder, where the list never looked: those are found again here. A link to a
+    /// folder counts too, but nothing is looked for behind it: it could lead round in a circle.
+    /// `all` adds what the list leaves out, folders that are hidden or can't be read.
+    private static func worldFolders(in dir: URL, all: Bool = false) -> [URL] {
+        func inside(_ folder: URL) -> [URL]? {
+            try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: all ? [] : [.skipsHiddenFiles])
+        }
+        func isFolder(_ u: URL) -> Bool { (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+        return (inside(dir) ?? []).flatMap { entry -> [URL] in
+            let url = dir.appendingPathComponent(entry.lastPathComponent), real = url.resolvingSymlinksInPath()
+            guard let files = inside(real) else { return all && isFolder(real) ? [url] : [] }   // mostly just a file
+            let found = files.allSatisfy { isFolder($0.resolvingSymlinksInPath()) } ? [] : [url]
+            return isLink(url) ? found : found + worldFolders(in: url, all: all)
         }
     }
 
-    /// A new, empty folder for a world. The name is what the player typed, less what a
-    /// folder name can't hold: a slash would nest it, a dot in front would hide it.
+    private static func isLink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+
+    /// Out of the folder of another world and into the worlds folder, under a name that is
+    /// free. It keeps its difficulty, which goes by folder name.
+    private static func moveToTop(_ world: URL) throws {
+        let new = freeFolder(named: worldName(world))
+        try FileManager.default.moveItem(at: world, to: new)
+        let settings = UserDefaults.standard
+        if let level = settings.object(forKey: Renderer.difficultyKey(saveDir: world.path)) {
+            settings.set(level, forKey: Renderer.difficultyKey(saveDir: new.path))
+        }
+    }
+
+    /// Joined emoji and some scripts need these, though they count as control characters: the
+    /// joiners, and the letters that make up some flags.
+    private static let harmless = CharacterSet(charactersIn: "\u{200C}\u{200D}")
+        .union(CharacterSet(charactersIn: "\u{E0020}"..."\u{E007F}"))
+
+    /// A new, empty folder for a world.
     static func makeWorldFolder(named typed: String) throws -> URL {
-        let safe = typed.components(separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters))
+        let dir = freeFolder(named: typed)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// A place in the worlds folder where nothing is yet. The name is what the player typed,
+    /// less what a folder name can't hold: a slash would nest it, a dot in front would hide it.
+    private static func freeFolder(named typed: String) -> URL {
+        let unsafe = CharacterSet(charactersIn: "/:").union(CharacterSet.controlCharacters.subtracting(harmless))
+        var safe = typed.components(separatedBy: unsafe)
             .joined(separator: "-")
             .drop(while: { $0 == "." || $0.isWhitespace })
             .prefix(48).trimmingCharacters(in: .whitespacesAndNewlines)
+        while safe.utf8.count > 240 { safe.removeLast() }   // the disk allows 255; one emoji can be 25
         let base = safe.isEmpty ? "My World" : safe
         // Never an existing folder, so a name used twice gives two worlds.
         var name = base, n = 2
         while FileManager.default.fileExists(atPath: worldsRoot.appendingPathComponent(name).path) {
             name = "\(base) \(n)"; n += 1
         }
-        let dir = worldsRoot.appendingPathComponent(name)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        return worldsRoot.appendingPathComponent(name)
     }
 
     // ── Init ──────────────────────────────────────────────────────────────────
@@ -939,22 +973,36 @@ extension MenuController: WorldRowDelegate {
         onPlayWorld?(saveDir, name, false, 0)   // existing world → load its save
     }
 
-    /// Always asks. The world goes to the Trash, so a wrong click can be undone.
+    /// Always asks. The world goes to the Trash, so a wrong click can be undone. Worlds inside
+    /// its folder are other worlds: they move out first, and if one can't, nothing goes.
     func worldRowDidTapDelete(name: String, saveDir: String) {
+        let world = URL(fileURLWithPath: saveDir), isLink = MenuController.isLink(world)
+        let inside = { isLink ? [] : MenuController.worldFolders(in: world, all: true) }
         let alert = NSAlert()
         alert.messageText = "Move \"\(name)\" to the Trash?"
         alert.informativeText = "It will be gone from this list. A grown-up can get it back from the Trash."
-        alert.addButton(withTitle: "Move to Trash")
+        if isLink {
+            alert.informativeText = "This world is kept in another folder. Only the shortcut to it goes to the Trash. The world stays where it is."
+        }
+        let others = inside().map { "\"\(MenuController.worldName($0))\"" }
+        if !others.isEmpty {
+            alert.informativeText += "\n\n\(others.joined(separator: ", ")) will stay in your list."
+        }
+        let move = alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Keep It")
         alert.alertStyle = .warning
         // Return keeps the world.
         alert.buttons[0].hasDestructiveAction = true
         alert.buttons[0].keyEquivalent = ""
         alert.buttons[1].keyEquivalent = "\r"
-        ask(alert) { [weak self] yes in
-            guard let self, yes else { return }
+        present(alert) { [weak self] pressed in
+            guard let self, pressed.rawValue == move.tag else { return }
             do {
-                try self.moveToTrash(URL(fileURLWithPath: saveDir))
+                // The deepest first, so none is still inside another when that one moves.
+                for other in inside().sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) {
+                    try MenuController.moveToTop(other)
+                }
+                try self.moveToTrash(world)
             } catch {
                 NSLog("Blockfall: could not trash %@: %@", saveDir, "\(error)")
                 self.tell("\"\(name)\" could not go to the Trash, so it is still here. Ask a grown-up to help.")

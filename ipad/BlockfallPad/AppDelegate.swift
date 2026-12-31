@@ -106,6 +106,7 @@ final class WorldMenuViewController: UIViewController {
 
     private let worldsStack = UIStackView()
     private let emptyLabel = UILabel()
+    private var headerTop = NSLayoutConstraint()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -158,10 +159,11 @@ final class WorldMenuViewController: UIViewController {
         view.addSubview(scroll)
 
         let safe = view.safeAreaLayoutGuide
+        headerTop = header.topAnchor.constraint(equalTo: safe.topAnchor, constant: 20)
         let width = scroll.widthAnchor.constraint(equalToConstant: 760)
         width.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: safe.topAnchor, constant: 20),
+            headerTop,
             header.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 20),
             scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
@@ -174,6 +176,11 @@ final class WorldMenuViewController: UIViewController {
             worldsStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             worldsStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        headerTop.constant = max(20, view.windowButtons.height + 4)
     }
 
     private func reloadWorlds() {

@@ -11,6 +11,7 @@ final class AudioTests {
         memory()
         sameSound()
         otherDevice()
+        noDeviceWhenTheTrackShouldChange()
         print(failures == 0 ? "AUDIOTEST OK" : "AUDIOTEST FAIL: \(failures) problem(s)")
         return failures == 0
     }
@@ -93,6 +94,25 @@ final class AudioTests {
         wait(0.5)
         check(!engine.isRunning, "sound that was switched off must stay off")
         print("audiotest: a new sound device")
+    }
+
+    /// The time for the next track comes while there is no output at all. The music must still
+    /// go on to other tracks once there is one again.
+    private func noDeviceWhenTheTrackShouldChange() {
+        let audio = GameAudio(offline: true)
+        audio.trackSeconds = 1.5
+        audio.start()
+        guard let engine = audio.engine else { check(false, "no sound engine"); return }
+        wait(120) { audio.trackBuffers[1] != nil }
+        let first = audio.currentTrackIndex
+        engine.stop()
+        wait(3)
+        check(audio.currentTrackIndex == first, "the track changed with nothing to play it on")
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        wait(6) { audio.currentTrackIndex != first }
+        check(audio.currentTrackIndex != first, "the music never goes on to another track")
+        audio.stop()
+        print("audiotest: no device when the track should change")
     }
 
     private func render(_ buffers: [AVAudioPCMBuffer]) -> [Float] {

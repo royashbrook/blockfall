@@ -59,10 +59,13 @@ final class HUDView: UIView {
     private var touchControlSize = TouchControlSize.saved
     private let hotbarRows = [UIStackView(), UIStackView()]
     private let topButtons = UIStackView()
+    /// Map, mode, pack and pause: 284 or 226 wide with the gaps between them.
+    private static let topButtonSizes: [(wide: CGFloat, narrow: CGFloat)] = [(64, 44), (70, 56), (72, 58), (54, 44)]
+    private var topButtonWidths: [NSLayoutConstraint] = []
     /// Status and town, and in a narrow window the quest under them.
     private let notes = UIStackView()
     private var minimapWanted = true
-    private var fitted: (CGRect, TouchControlSize)?
+    private var fitted: (CGRect, TouchControlSize, CGSize)?
     private var smallTexts = false
     /// Sizes that follow the window; fitWindow() sets them.
     private lazy var joystickSide = joystick.widthAnchor.constraint(equalToConstant: 160)
@@ -73,12 +76,15 @@ final class HUDView: UIView {
     private lazy var hotbarWidth = hotbar.widthAnchor.constraint(equalToConstant: 510)
     private lazy var hotbarHeight = hotbar.heightAnchor.constraint(equalToConstant: 66)
     private lazy var minimapSide = minimap.widthAnchor.constraint(equalToConstant: 150)
-    private lazy var topButtonsWidth = topButtons.widthAnchor.constraint(equalToConstant: 284)
     private lazy var notesWidth = notes.widthAnchor.constraint(equalToConstant: 330)
     private lazy var joystickAtBottom = joystick.bottomAnchor.constraint(
         equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -22)
     private lazy var joystickOnHotbar = joystick.bottomAnchor.constraint(equalTo: hotbar.topAnchor, constant: -12)
     private lazy var notesAtTop = notes.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10)
+    private lazy var notesLeading = notes.leadingAnchor.constraint(
+        equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12)
+    private lazy var topButtonsTop = topButtons.topAnchor.constraint(
+        equalTo: safeAreaLayoutGuide.topAnchor, constant: 10)
     private lazy var notesUnderButtons = notes.topAnchor.constraint(equalTo: topButtons.bottomAnchor, constant: 8)
     private lazy var questInMiddle = [
         questLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -238,9 +244,9 @@ final class HUDView: UIView {
     /// Fit everything to the window. It can be any size from a third of an 11 inch iPad to a
     /// whole 13 inch, and it can change during play.
     private func fitWindow() {
-        let safe = safeAreaLayoutGuide.layoutFrame
-        guard safe.width > 0, fitted.map({ $0 != (safe, touchControlSize) }) ?? true else { return }
-        fitted = (safe, touchControlSize)
+        let safe = safeAreaLayoutGuide.layoutFrame, taken = windowButtons
+        guard safe.width > 0, fitted.map({ $0 != (safe, touchControlSize, taken) }) ?? true else { return }
+        fitted = (safe, touchControlSize, taken)
         let width = safe.width, height = safe.height
 
         // Below: the hotbar, in two rows when nine slots in one would be too small to tap.
@@ -273,8 +279,16 @@ final class HUDView: UIView {
         let mapFits = width >= 340 && height >= 420
         minimapSide.constant = map
         minimap.isHidden = !minimapWanted || !mapFits
-        topButtonsWidth.constant = min(284, width - 20)
-        notesWidth.constant = min(330, wide ? 330 : width - 24 - (mapFits ? map + 10 : 0))
+        // Beside the window's own buttons, a little narrower if it has to be, or else under them.
+        let row = width - taken.width - 10 - 8, narrow = row < 284 && row >= 226
+        for (constraint, sizes) in zip(topButtonWidths, Self.topButtonSizes) {
+            constraint.constant = narrow ? sizes.narrow : sizes.wide
+        }
+        topButtonsTop.constant = row >= 226 ? 10 : max(10, taken.height + 4)
+        // In one line the quest is in the middle, 390 wide, and the texts end before it.
+        notesLeading.constant = 12 + (wide ? taken.width : 0)
+        notesWidth.constant = min(330, wide ? width / 2 - 195 - 8 - notesLeading.constant
+                                            : width - 24 - (mapFits ? map + 10 : 0))
         notesAtTop.isActive = false
         notesUnderButtons.isActive = false
         (wide ? notesAtTop : notesUnderButtons).isActive = true
@@ -289,7 +303,8 @@ final class HUDView: UIView {
             label.font = .boldSystemFont(ofSize: small ? 12 : label === villageLabel ? 14 : 15)
             label.preferredMaxLayoutWidth = room - 20
         }
-        targetLabel.alpha = small && width < 560 ? 0 : 1
+        let stickTop = safe.maxY - 12 - hotbarHeight.constant - 12 - joystickSide.constant
+        targetLabel.alpha = width < 560 && !beside && bounds.midY + 64 > stickTop ? 0 : 1
         if wide {
             if questLabel.superview !== self { insertSubview(questLabel, aboveSubview: notes) }
             NSLayoutConstraint.activate(questInMiddle)
@@ -392,9 +407,10 @@ final class HUDView: UIView {
         modeButton.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
         mapButton.addTarget(self, action: #selector(mapTapped), for: .touchUpInside)
         topButtons.spacing = 8
-        topButtons.distribution = .fillProportionally
         topButtons.translatesAutoresizingMaskIntoConstraints = false
         [mapButton, modeButton, inventoryButton, pauseButton].forEach(topButtons.addArrangedSubview)
+        topButtonWidths = topButtons.arrangedSubviews.map { $0.widthAnchor.constraint(equalToConstant: 64) }
+        NSLayoutConstraint.activate(topButtonWidths)
         addSubview(topButtons)
 
         hotbar.axis = .vertical
@@ -434,17 +450,15 @@ final class HUDView: UIView {
             lookPad.topAnchor.constraint(equalTo: topAnchor),
             lookPad.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            // Clear of the window's own buttons, which iPadOS puts in the top left corner.
-            notes.leadingAnchor.constraint(equalTo: clearOfWindowButtons.leadingAnchor, constant: 12),
+            notesLeading,
             notesWidth,
             statusLabel.widthAnchor.constraint(equalTo: notes.widthAnchor),
             statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
             villageLabel.widthAnchor.constraint(lessThanOrEqualTo: notes.widthAnchor),
 
             topButtons.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            topButtons.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            topButtonsTop,
             topButtons.heightAnchor.constraint(equalToConstant: 44),
-            topButtonsWidth,
 
             minimap.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
             minimap.topAnchor.constraint(equalTo: topButtons.bottomAnchor, constant: 12),
@@ -534,7 +548,7 @@ final class HUDView: UIView {
             close.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -14),
             close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 76),
-            close.heightAnchor.constraint(equalToConstant: 40),
+            close.heightAnchor.constraint(equalToConstant: 44),
             inventoryGrid.leadingAnchor.constraint(equalTo: inventoryPanel.leadingAnchor, constant: 18),
             inventoryGrid.trailingAnchor.constraint(equalTo: inventoryPanel.trailingAnchor, constant: -18),
             inventoryGrid.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
@@ -588,7 +602,7 @@ final class HUDView: UIView {
             close.centerXAnchor.constraint(equalTo: chestPanel.centerXAnchor),
             close.topAnchor.constraint(equalTo: chestGrid.bottomAnchor, constant: 10),
             close.widthAnchor.constraint(equalToConstant: 100),
-            close.heightAnchor.constraint(equalToConstant: 40),
+            close.heightAnchor.constraint(equalToConstant: 44),
             close.bottomAnchor.constraint(equalTo: chestPanel.bottomAnchor, constant: -16),
         ])
         fitPanel(chestPanel, gridHeight: chestGridHeight)
@@ -776,10 +790,17 @@ final class HUDView: UIView {
 }
 
 extension UIView {
-    /// The safe area, less the corner where iPadOS 26 and later put a window's own buttons.
-    var clearOfWindowButtons: UILayoutGuide {
-        if #available(iOS 26, *) { return layoutGuide(for: .safeArea(cornerAdaptation: .horizontal)) }
-        return safeAreaLayoutGuide
+    /// The top left corner inside the safe area that iPadOS 26 and later use for a window's own
+    /// buttons (close, minimise, arrange). Nothing to read or tap may be in there.
+    var windowButtons: CGSize {
+        #if DEBUG
+        if let standIn = PadChecks.windowButtons { return standIn }
+        #endif
+        guard #available(iOS 26, *) else { return .zero }
+        // How far content has to move in to be beside them, and down to be under them.
+        let beside = edgeInsets(for: .safeArea(cornerAdaptation: .horizontal)).left - safeAreaInsets.left
+        let under = edgeInsets(for: .safeArea(cornerAdaptation: .vertical)).top - safeAreaInsets.top
+        return beside > 0 && under > 0 ? CGSize(width: beside, height: under) : .zero
     }
 }
 
