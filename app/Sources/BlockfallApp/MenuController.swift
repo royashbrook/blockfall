@@ -671,10 +671,12 @@ final class MenuController: NSObject {
     private static let harmless = CharacterSet(charactersIn: "\u{200C}\u{200D}")
         .union(CharacterSet(charactersIn: "\u{E0020}"..."\u{E007F}"))
 
-    /// A new, empty folder for a world.
+    /// A new, empty folder for a world. A deleted world may have had this name, so its
+    /// difficulty goes.
     static func makeWorldFolder(named typed: String) throws -> URL {
         let dir = freeFolder(named: typed)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        UserDefaults.standard.removeObject(forKey: Renderer.difficultyKey(saveDir: dir.path))
         return dir
     }
 
