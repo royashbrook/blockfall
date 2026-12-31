@@ -493,11 +493,10 @@ fn a_chest_keeps_its_count_when_the_link_breaks() {
     let mut games = together("chest", 1);
     assert_eq!(games[0].ask(&format!("place 600 70 600 {}", world::CHEST)), "placed");
     assert_eq!(games[0].ask("fill 600 70 600"), "true");
-    let full = Instant::now();
-    while games[1].ask("take 600 70 600 8") != "false" || games[1].ask("block 600 70 600") != world::CHEST.to_string() {
-        assert!(full.elapsed().as_secs() < 5);
-    }
-    std::thread::sleep(Duration::from_millis(300));
+    // All arrives in order: with this block the guest also has what is in the chest.
+    let (last, seen) = brick(600, 75, 600);
+    games[0].ask(&last);
+    games[1].wait_for(&seen, &world::BRICK.to_string(), 15.0);
     games[1].ask("away"); // from here on nothing gets out, and what comes in is lost
     let had: i32 = games[1].ask("gems").parse().unwrap();
     assert_eq!(games[1].ask("take 600 70 600 0"), "true");

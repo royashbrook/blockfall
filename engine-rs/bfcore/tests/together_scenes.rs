@@ -11,7 +11,7 @@ fn barrel_with(p: &mut Party, item: u16, n: u16) -> bfcore::types::IVec3 {
     while (0..9).any(|i| w.chest_take(b, i)) {}
     w.debug_clear_inventory();
     if n > 0 { w.debug_give(item, n); assert!(w.chest_deposit(b, 0)); }
-    p.play(0.4);
+    p.until_heard(0, 1);
     b
 }
 fn in_barrel(p: &Party, item: u16) -> i32 { p.games[0].w().debug_chests().values().flatten().filter(|s| s.0 == item).map(|s| i32::from(s.1)).sum() }
@@ -42,7 +42,7 @@ fn a_barrel_broken_while_the_host_restarts() {
     p.games.insert(0, host);
     assert_eq!(p.games[1].join(port), bf_result::BF_OK); // the app does this when it finds the host again
     p.until(15.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED && p.games[1].status().arrived >= 1.0);
-    p.play(2.0);
+    p.settle();
     println!("block for the host {}, for the guest {}; gems: host's barrels {}, guest {}, host {}",
         p.games[0].w().debug_block_at(b.x, b.y, b.z), p.games[1].w().debug_block_at(b.x, b.y, b.z), in_barrel(&p, gem), p.games[1].count(gem), p.games[0].count(gem));
     let visible = if p.games[0].w().debug_block_at(b.x, b.y, b.z) == world::CHEST { in_barrel(&p, gem) } else { 0 };
@@ -76,12 +76,12 @@ fn a_hundred_wishes_and_a_link_that_breaks_twice() {
         if p.games[1].status().state == bf_net_state::BF_NET_JOINED { p.wifi[0].cut_to_guest = true; }
         p.games[0].frame();
     }
-    p.play(0.3);
+    p.until(15.0, "as many as may be on their way", |p| in_barrel(p, gem) >= 64);
     let first = in_barrel(&p, gem);
     p.until(15.0, "lost again", |p| p.games[1].status().state == bf_net_state::BF_NET_LOST);
     p.wifi[0].cut_to_guest = false;
     p.until(15.0, "back again", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
-    p.play(2.0);
+    p.settle();
     println!("in the barrel after the first time {first}, now {}, guest {}", in_barrel(&p, gem), p.games[1].count(gem));
     let sum = in_barrel(&p, gem) + p.games[1].count(gem);
     p.end();
@@ -105,7 +105,7 @@ fn a_village_the_guest_helps() {
     let start = differ(&p).0;
     // What giving the woodcutter the last log does.
     p.games[1].w().debug_set_village_tier(ax, az, 2);
-    p.play(3.0);
+    p.settle();
     let d = differ(&p);
     println!("after the guest finished the wall: tier host {} guest {}, {d:?} chunks differ", p.games[0].w().debug_village_tier(ax, az), p.games[1].w().debug_village_tier(ax, az));
     // The host does anything for any village: the guest's goes back.
@@ -144,7 +144,7 @@ fn the_guests_own_folder_is_never_touched() {
     same("joining twice");
     // Vanishes in the middle, and the guest goes on alone, saves, hosts (refused), joins another.
     p.games[0].stop();
-    p.until(5.0, "host left", |p| p.games[1].status().state == BF_NET_HOST_LEFT);
+    p.until(15.0, "host left", |p| p.games[1].status().state == BF_NET_HOST_LEFT);
     build(&p.games[1], 3);
     for _ in 0..70 { p.games[1].frame_dt(1.0); }
     same("alone in the friend's world");
@@ -198,7 +198,7 @@ fn a_host_that_vanishes_while_its_world_arrives() {
     assert_eq!(p.games[1].status().others, 0);
     p.wifi[0].cut_to_guest = false; p.wifi[0].cut_to_host = false;
     p.until(30.0, "all", |p| { let s = p.games[1].status(); s.state == bf_net_state::BF_NET_JOINED && s.arrived >= 1.0 });
-    p.play(1.0);
+    p.settle();
     assert!(p.games[0].w().debug_edited() == p.games[1].w().debug_edited());
     assert!(folder(&dir) == own);
     p.end();
@@ -227,16 +227,16 @@ fn a_guest_gives_logs_to_the_woodcutter() {
     };
     p.games.iter_mut().for_each(|g| g.worst = std::time::Duration::ZERO);
     let logs = w.debug_item_id("oak_log");
-    for _ in 0..2 { give(w, "oak_log", 4); p.play(0.5); }
+    for _ in 0..2 { give(w, "oak_log", 4); p.settle(); }
     assert_eq!(p.games[1].count(logs), 4, "a stack of 64 logs is 32 of 62 places in the wall, the rest comes back");
     let bricks = w.debug_item_id("stone_brick");
     give(w, "stone_brick", 5);
-    p.until(10.0, "the host's village grows for both", |p| p.games.iter().all(|g| g.w().debug_village_tier(ax, az) == 2));
-    p.play(0.5);
+    p.until(30.0, "the host's village grows for both", |p| p.games.iter().all(|g| g.w().debug_village_tier(ax, az) == 2));
+    p.settle();
     assert_eq!(p.games[1].count(bricks), 48, "the mason needs 16");
     // And what the village has no use for.
     give(w, "dirt", 5);
-    p.play(0.5);
+    p.settle();
     assert_eq!(p.games[1].count(w.debug_item_id("dirt")), 64);
     println!("longest frames: host {:?}, guest {:?}", p.games[0].worst, p.games[1].worst);
     let differ = |p: &Party| { let (h, g) = (p.games[0].w().debug_resident(), p.games[1].w().debug_resident()); h.iter().filter(|(k, v)| g.get(*k).is_some_and(|m| m != *v)).count() };
@@ -244,6 +244,48 @@ fn a_guest_gives_logs_to_the_woodcutter() {
     let tiers = (p.games[0].w().debug_village_tier(ax, az), p.games[1].w().debug_village_tier(ax, az), differ(&p));
     p.end();
     assert_eq!((tiers.0, tiers.2), (tiers.1, 0));
+}
+
+/// The host may take as long as it likes to answer, and the answer may get lost with the link:
+/// what the woodcutter does not need comes back, also when a second gift from the same place
+/// in the backpack was on its way before the first answer, and something else is there by now.
+#[test]
+fn logs_come_back_however_late_the_answer_is() {
+    for lost in [false, true] {
+        let mut p = Party::new(&format!("latelogs{lost}"), 1, 4242);
+        let (x, _, z) = p.games[0].home();
+        let (ax, az) = (0..).step_by(256).find_map(|r| {
+            let (kind, ax, az, _) = bfcore::worldgen::worldgen_structure_near(x + r, z, 4242);
+            (bfcore::worldgen::worldgen_settlement_near(ax, az, 1, 4242).is_some() && !bfcore::worldgen::worldgen_is_city(kind)).then_some((ax, az))
+        }).unwrap();
+        let s = bfcore::worldgen::worldgen_surface_height(ax, az, 4242);
+        let g = p.games[1].w();
+        g.debug_set_camera(ax as f32, s as f32 + 12.0, az as f32, 0.0, 0.0);
+        let (logs, dirt) = (g.debug_item_id("oak_log"), g.debug_item_id("dirt"));
+        let wall = |p: &Party| p.games[0].w().debug_villages().iter().map(|v| v.4).max().unwrap_or(0);
+        // Two seconds there and two back, or only there and no way back.
+        if lost { p.wifi[0].cut_to_guest = true; } else { p.wifi[0].delay_ms = 2000; }
+        g.debug_clear_inventory();
+        g.debug_set_selected(0);
+        for _ in 0..2 {
+            g.debug_give(logs, 64);
+            assert_eq!(g.debug_inventory_slot(0), (logs, 64), "both from the same place");
+            let i = g.debug_spawn_villager_role(ax, az, 4);
+            assert!(g.debug_try_donation(i));
+        }
+        g.debug_give(dirt, 10);
+        p.until(20.0, "the host has both gifts", |p| wall(p) == 62);
+        for _ in 0..5 { p.step(); }
+        assert_eq!((g.debug_item_count(logs), g.debug_inventory_slot(0)), (0, (dirt, 10)), "control: the answers are not here yet");
+        if lost {
+            p.until(20.0, "lost", |p| p.games[1].status().state == bf_net_state::BF_NET_LOST);
+            p.wifi[0].cut_to_guest = false;
+            p.until(20.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
+        }
+        p.settle();
+        assert_eq!((g.debug_item_count(logs), g.debug_owed(logs), g.debug_item_count(dirt)), (4, 0, 10), "128 logs for 62 places, lost: {lost}");
+        p.end();
+    }
 }
 
 /// Eight torches around a village: whoever puts them there, everybody's ward counts them once.
@@ -257,21 +299,23 @@ fn torches_of_two_players_light_one_ward() {
     let before = p.games[0].w().debug_village_lights(ax, az);
     for i in 0..5 { p.games[1].w().debug_place_torch(ax + i, s + 20, az); }
     for i in 0..2 { p.games[0].w().debug_place_torch(ax + i, s + 21, az); }
-    p.play(1.0);
     let lights = |p: &Party| [0, 1].map(|i| p.games[i].w().debug_village_lights(ax, az));
-    let seven = lights(&p);
+    p.settle();
+    let seven = lights(&p)[0];
+    p.until(15.0, "the guest is told of seven", |p| lights(p)[1] == seven);
     // The last one while the link is gone.
     p.wifi[0].cut_to_guest = true; p.wifi[0].cut_to_host = true;
     p.until(15.0, "lost", |p| p.games[1].status().state == bf_net_state::BF_NET_LOST);
     p.games[1].w().debug_place_torch(ax + 7, s + 20, az);
     p.wifi[0].cut_to_guest = false; p.wifi[0].cut_to_host = false;
     p.until(20.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
-    p.play(2.0);
-    let eight = lights(&p);
-    let colour = [0, 1].map(|i| p.games[i].w().debug_region_sat(ax >> 4, az >> 4));
+    p.settle();
+    let eight = lights(&p)[0];
+    p.until(15.0, "the guest is told of eight", |p| lights(p)[1] == eight);
+    let colours = |p: &Party| [0, 1].map(|i| p.games[i].w().debug_region_sat(ax >> 4, az >> 4));
+    p.until(15.0, "the colours come back for both", |p| colours(p).iter().all(|&c| c > 0.9));
     p.end();
-    assert_eq!((before, seven, eight), (0, [7, 7], [8, 8]));
-    assert!(colour[0] > 0.9 && colour[1] > 0.9, "the colours come back for both, {colour:?}");
+    assert_eq!((before, seven, eight), (0, 7, 8));
 }
 
 /// A city leads roads to its neighbours once somebody has found it. The guest finds one far
@@ -288,10 +332,11 @@ fn a_city_the_guest_finds() {
     p.games[1].w().debug_set_camera(cx as f32, s as f32 + 20.0, cz as f32, 0.0, 0.0);
     p.play(0.2);
     p.games[1].w().debug_visit_village(cx, cz);
-    p.until(5.0, "on both maps", |p| p.games.iter().all(|g| g.w().debug_visited_village_count() > before[0].0));
+    p.until(20.0, "on both maps", |p| p.games.iter().all(|g| g.w().debug_visited_village_count() > before[0].0));
     // The host comes to look, and the land must be the same.
     p.games[0].w().debug_set_camera(cx as f32, s as f32 + 20.0, cz as f32, 0.0, 0.0);
     p.play(4.0);
+    p.settle();
     let after = [0, 1].map(|i| (p.games[i].w().debug_visited_village_count(), p.games[i].w().debug_road_route_count()));
     let (h, g) = (p.games[0].w().debug_resident(), p.games[1].w().debug_resident());
     let differ = h.iter().filter(|(k, v)| g.get(*k).is_some_and(|m| m != *v)).count();
@@ -334,7 +379,7 @@ fn what_the_host_builds_while_the_guest_is_lost() {
     println!("chunks the guest changed meanwhile {}, host {}", p.games[1].w().debug_edit_count(), p.games[0].w().debug_edit_count());
     p.wifi[0].cut_to_guest = false; p.wifi[0].cut_to_host = false;
     p.until(20.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED && p.games[1].status().arrived >= 1.0);
-    p.play(3.0);
+    p.settle();
     let after = wrong(&p);
     let mut kinds = std::collections::BTreeMap::new();
     for q in &built { *kinds.entry(p.games[0].w().debug_block_at(q.0, q.1, q.2)).or_insert(0) += 1; }
@@ -352,7 +397,7 @@ fn what_waits_for_room_when_the_host_restarts() {
     let b = barrel_with(&mut p, gem, 40);
     p.games[1].w().debug_fill_inventory(dirt, 64);
     p.games[1].w().debug_break(b.x, b.y, b.z);
-    p.play(0.5);
+    p.settle();
     println!("waiting for room: {}, in the host's barrels {}", p.games[1].w().debug_owed(gem), in_barrel(&p, gem));
     assert_eq!(p.games[1].w().debug_owed(gem), 40);
     assert_eq!(p.games[0].save(), bf_result::BF_OK);
@@ -368,7 +413,7 @@ fn what_waits_for_room_when_the_host_restarts() {
     p.games[1].join(port);
     p.until(15.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED);
     p.games[1].w().debug_clear_inventory();
-    p.play(1.0);
+    p.settle();
     let sum = in_barrel(&p, gem) + p.games[1].count(gem) + p.games[0].count(gem);
     println!("afterwards there are {sum}");
     p.end();
@@ -388,17 +433,17 @@ fn a_block_that_only_the_guest_has() {
     p.games[1].w().debug_edit(ghost.0, ghost.1, ghost.2, world::BRICK);
     if std::env::var("CONTROL").is_err() { p.games[1].w().debug_break(same.0, same.1, same.2); }
     p.games[0].w().debug_break(same.0, same.1, same.2);
-    p.play(1.0);
+    p.until_heard(0, 1); // that the host broke it too
     p.wifi[0].cut_to_guest = true;
     p.until(20.0, "lost", |p| p.games[1].status().state == bf_net_state::BF_NET_LOST);
     p.wifi[0].cut_to_host = false; p.wifi[0].cut_to_guest = false;
     p.until(20.0, "back", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED && p.games[1].status().arrived >= 1.0);
-    p.play(2.0);
+    p.settle();
     let see = |p: &Party| [0, 1].map(|i| p.games[i].w().debug_block_at(ghost.0, ghost.1, ghost.2));
     let first = see(&p);
     // The host builds beside it.
     p.games[0].w().debug_edit(ghost.0 + 1, ghost.1, ghost.2, world::BRICK);
-    p.play(2.0);
+    p.settle();
     println!("host and guest see {first:?}, and after the host built beside it {:?}", see(&p));
     p.end();
     assert_eq!(first[0], first[1], "they see different blocks");
@@ -415,7 +460,7 @@ fn a_host_who_opens_another_world_ends_the_visit() {
             let r = if load { bfcore::ffi::bf_world_load(p.games[0].e) } else { bfcore::ffi::bf_world_new(p.games[0].e, 99) };
             assert_eq!(r, bf_result::BF_OK);
         }
-        let seconds = p.until(3.0, "it is over for the guest", |p| p.games[1].status().state == bf_net_state::BF_NET_HOST_LEFT);
+        let seconds = p.until(8.0, "it is over for the guest", |p| p.games[1].status().state == bf_net_state::BF_NET_HOST_LEFT);
         println!("after {seconds:.2} s");
         assert_eq!(p.games[0].status().state, bf_net_state::BF_NET_OFF);
         // Nothing the guest does now gets into the new world.
@@ -448,11 +493,11 @@ fn what_has_no_place_in_a_barrel_comes_back() {
         }
         assert!(g.chest_deposit(b, 1), "for the guest it is still there, with room");
         assert_eq!(g.debug_item_count(gem), 0);
-        p.play(1.0);
+        p.settle();
         assert_eq!((g.debug_inventory_slot(1), in_barrel(&p, gem)), ((gem, 40), 0), "full: {full}");
         p.wifi[0].delay_ms = 0;
         h.debug_edit(b.x, b.y, b.z, world::AIR);
-        p.play(0.3);
+        p.settle();
     }
     p.end();
 }
@@ -478,7 +523,7 @@ fn leaving_gives_back_what_never_arrived() {
         assert!(g.debug_try_donation(villager));
         p.play(0.5);
         assert_eq!((g.debug_item_count(gem), g.debug_item_count(logs)), (0, 0), "control: on their way");
-        if stop { p.games[1].stop(); } else { p.games[0].stop(); p.play(0.5); }
+        if stop { p.games[1].stop(); } else { p.games[0].stop(); p.until(8.0, "the host has left", |p| p.games[1].status().state == bf_net_state::BF_NET_HOST_LEFT); }
         assert_eq!((g.debug_item_count(gem), g.debug_item_count(logs), in_barrel(&p, gem)), (40, 30, 0), "stop: {stop}");
         p.end();
     }
@@ -495,7 +540,7 @@ fn the_socket_is_closed_in_the_background() {
     unsafe { bfcore::ffi::bf_world_let_go(p.games[0].e); }
     assert!(!taken(), "the host still holds its port in the background");
     assert_eq!(unsafe { bfcore::ffi::bf_world_take_back(p.games[0].e) }, bf_result::BF_OK);
-    p.play(0.2);
+    p.settle();
     assert!(taken());
     assert_eq!(p.games[0].status().others, 1, "and the guest is still there");
     p.end();
@@ -512,7 +557,7 @@ fn the_host_only_does_what_a_player_can_do() {
     let g = p.games[1].w();
     g.debug_edit(near.0, near.1, near.2, world::BRICK);
     g.debug_edit(far.0, far.1, far.2, world::BRICK);
-    p.play(0.5);
+    p.settle();
     assert_eq!((sees(&p, near), sees(&p, far)), ([world::BRICK; 2], [world::AIR; 2]));
     // Both build in one place at once: the first one stays. But leaves and water make way.
     p.wifi[0].delay_ms = 60;
@@ -521,7 +566,7 @@ fn the_host_only_does_what_a_player_can_do() {
     p.games[0].w().debug_edit(leaf.0, leaf.1, leaf.2, world::LEAF);
     g.debug_edit(stone.0, stone.1, stone.2, world::BRICK);
     g.debug_edit(leaf.0, leaf.1, leaf.2, world::BRICK);
-    p.play(1.0);
+    p.settle();
     assert_eq!((sees(&p, stone), sees(&p, leaf)), ([world::STONE; 2], [world::BRICK; 2]));
     p.end();
 }
@@ -550,7 +595,7 @@ fn a_fortress_far_from_the_host() {
             w.debug_set_selected(0);
             let i = w.debug_spawn_villager_role(ax, az, npc);
             assert!(w.debug_try_donation(i));
-            p.play(1.0);
+            p.settle();
         }
     }
     let state = |p: &Party| [0, 1].map(|i| p.games[i].w().debug_villages().into_iter().find(|v| (v.0, v.1) == (ax & 32767, az & 32767)));
@@ -563,10 +608,11 @@ fn a_fortress_far_from_the_host() {
     g.debug_set_camera((ax + 45) as f32, up, az as f32, 0.0, 0.0);
     let y = bfcore::worldgen::worldgen_surface_height(ax + 52, az, 4242) + 1;
     assert!(g.debug_toggle_fortress_gate(ax + 52, y, az));
-    p.play(2.0);
+    for _ in 0..60 { p.step(); } // a gate takes half a second of the game's time
     p.games[0].w().debug_set_camera(ax as f32, up, az as f32, 0.0, 0.0);
     p.games[1].w().debug_set_camera(ax as f32, up, az as f32, 0.0, 0.0);
     p.play(5.0);
+    p.settle();
     let gate = [0, 1].map(|i| p.games[i].w().debug_block_at(ax + 52, y, az));
     let (h, g) = (p.games[0].w().debug_resident(), p.games[1].w().debug_resident());
     let differ: Vec<_> = h.iter().filter(|(k, v)| g.get(*k).is_some_and(|m| m != *v)).map(|(k, _)| *k).collect();

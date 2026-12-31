@@ -183,6 +183,22 @@ impl Party {
         std::thread::sleep(Duration::from_millis(8).saturating_sub(t.elapsed()));
     }
     pub fn play(&mut self, seconds: f64) { let t = Instant::now(); while t.elapsed().as_secs_f64() < seconds { self.step(); } }
+    /// Until a block that `from` places now is there for `to`. All they say arrives in order,
+    /// so by then everything `from` said before has arrived too, however slow this Mac is.
+    pub fn until_heard(&mut self, from: usize, to: usize) {
+        static HEIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+        let up = HEIGHT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 40;
+        let (x, y, z) = self.games[from].home();
+        let mark = ((x + 9) & 32767, y + 60 + up, (z + 9) & 32767);
+        let b = if self.games[to].w().debug_block_at(mark.0, mark.1, mark.2) == bfcore::world::GLOW { bfcore::world::BRICK } else { bfcore::world::GLOW };
+        self.games[from].w().debug_edit(mark.0, mark.1, mark.2, b);
+        self.until(40.0, "heard", |p| p.games[to].w().debug_block_at(mark.0, mark.1, mark.2) == b);
+    }
+    /// Until the host has done all that the guest did, and the guest has every answer.
+    pub fn settle(&mut self) {
+        self.until_heard(1, 0);
+        self.until_heard(0, 1);
+    }
     pub fn until(&mut self, at_most: f64, what: &str, f: impl Fn(&Party) -> bool) -> f64 {
         let t = Instant::now();
         while !f(self) {
