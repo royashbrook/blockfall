@@ -15,6 +15,7 @@ final class GameViewController: UIViewController {
     let hud = HUDView()
     private let loadingLabel = UILabel()
     let pauseOverlay = PauseOverlay()
+    let togetherOverlay = TogetherOverlay()
     private var controllerObservers: [NSObjectProtocol] = []
     private var dialoguePresented = false
     private var sceneIsActive = false
@@ -80,14 +81,7 @@ final class GameViewController: UIViewController {
             self?.gameView.toggleMode()
             self?.pauseOverlay.showStatus("Mode toggled.")
         }
-        pauseOverlay.onHost = { [weak self] in
-            self?.renderer?.startHost()
-            self?.pauseOverlay.showStatus("Hosting on this local network.")
-        }
-        pauseOverlay.onJoin = { [weak self] in
-            self?.renderer?.joinLAN()
-            self?.pauseOverlay.showStatus("Looking for a nearby Blockfall game…")
-        }
+        pauseOverlay.onTogether = { [weak self] in self?.showTogether() }
         pauseOverlay.onTouchSize = { [weak self] size in
             self?.hud.setTouchControlSize(size)
             self?.pauseOverlay.showStatus("Touch controls: \(size.title)")
@@ -95,6 +89,10 @@ final class GameViewController: UIViewController {
         pauseOverlay.onWorlds = { [weak self] in self?.exitToWorlds() }
         pauseOverlay.onGraphics = { [weak self] in self?.showGraphicsSettings() }
         view.addSubview(pauseOverlay)
+        togetherOverlay.translatesAutoresizingMaskIntoConstraints = false
+        togetherOverlay.isHidden = true
+        togetherOverlay.onClose = { [weak self] in self?.togetherOverlay.isHidden = true }
+        view.addSubview(togetherOverlay)
 
         NSLayoutConstraint.activate([
             metalView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -113,6 +111,10 @@ final class GameViewController: UIViewController {
             pauseOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             pauseOverlay.topAnchor.constraint(equalTo: view.topAnchor),
             pauseOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            togetherOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            togetherOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            togetherOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            togetherOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
         gameView = metalView
@@ -140,6 +142,16 @@ final class GameViewController: UIViewController {
             hud.onChestClose = { [weak renderer] in renderer?.closeChest() }
             renderer.onDialogue = { [weak self] npcId in
                 DispatchQueue.main.async { self?.showDialogue(npcId: npcId) }
+            }
+            togetherOverlay.together = renderer.together
+            renderer.together?.onChange = { [weak self, weak renderer] in
+                self?.togetherOverlay.refresh()
+                self?.hud.togetherNote = renderer?.together?.short ?? ""
+            }
+            // Off into the friend's world, without a menu in the way.
+            renderer.together?.onJoined = { [weak self] in
+                guard let self, !self.pauseOverlay.isHidden else { return }
+                self.setPaused(false)
             }
             renderer.onReady = { [weak self] in
                 UIView.animate(withDuration: 0.25) {
@@ -236,7 +248,15 @@ final class GameViewController: UIViewController {
         gameView.setPaused(paused)
         pauseOverlay.showStatus("")
         pauseOverlay.isHidden = !paused
+        togetherOverlay.isHidden = true
         if paused { view.bringSubviewToFront(pauseOverlay) }
+    }
+
+    /// On top of the pause screen.
+    func showTogether() {
+        togetherOverlay.refresh()
+        togetherOverlay.isHidden = false
+        view.bringSubviewToFront(togetherOverlay)
     }
 
     private func suspendForSystem() {

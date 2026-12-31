@@ -61,7 +61,7 @@ way to start device testing; it is not a public App Store/TestFlight build.
 - Tap hotbar slots to equip them. **PACK** opens inventory, crafting, and
   armor controls.
 - **Ⅱ** pauses. The pause card can change touch-control size, switch modes,
-  or host/join a LAN game.
+  or open **Play Together**.
 - An Xbox/PlayStation-style controller is also supported: sticks move/look,
   A/B jump/descend, triggers mine/use, Y opens the pack, D-pad changes slots,
   and Menu pauses.
@@ -94,9 +94,13 @@ Use a fresh iPad World and check each item:
    unavailable.
 7. **Controller:** connect a controller before launch and repeat move/look,
    mine/use, hotbar, pack, and pause.
-8. **LAN:** put a Mac and iPad on the same non-guest Wi-Fi. Host on one, join
-   nearby on the other, then confirm both players can move and see the same
-   block edit.
+8. **Playing together:** put a Mac and iPad on the same non-guest Wi-Fi. Build
+   something on one, choose **Play Together → Let a Friend Join** there, and
+   **Join a Friend** on the other. Both must see what was built before, see
+   each other move, and share the contents of a barrel. Send the iPad to the
+   background for a minute, then let the Mac sleep for a minute: each time they
+   must be together again without a tap. Quit on one: the other must say so.
+   Try it with the iPad letting the Mac join too.
 9. **Stability:** play for 20 minutes while flying quickly through several
    biomes. Watch for thermal warnings, memory termination, long hitches,
    unloaded chunks, or sustained frame-rate trouble. Repeat once at an

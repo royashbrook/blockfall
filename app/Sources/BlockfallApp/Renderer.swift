@@ -1072,6 +1072,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         alloc.free_ = freeTrampoline
         _ = bf_set_gpu_allocator(e, &alloc)
         bf_set_event_callback(e, eventTrampoline, Unmanaged.passUnretained(self).toOpaque())
+        together = PlayTogether(engine: e)
         // A brand-new world starts fresh (ignore any stale save in this folder);
         // an existing world loads its save.
         if freshWorld {
@@ -1114,24 +1115,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let e = engine { bf_set_difficulty(e, d) }
     }
 
-    private let discovery = NetDiscovery()
-    private let coopPort: Int32 = 27355
-
-    func startHost() {
-        guard let e = engine else { return }
-        guard bf_net_host_start(e, UInt16(coopPort)) == BF_OK else { return }
-        discovery.publish(port: coopPort)
-    }
-    func joinLAN() {
-        discovery.onHostFound = { [weak self] ip, port in
-            DispatchQueue.main.async {
-                guard let self = self, let e = self.engine else { return }
-                ip.withCString { _ = bf_net_client_connect(e, $0, port) }
-                NSLog("Blockfall: joining \(ip):\(port)")
-            }
-        }
-        discovery.browse()
-    }
+    /// There as long as the engine is.
+    private(set) var together: PlayTogether?
 
     var onDialogue: ((Int) -> Void)?   // #82 villager dialogue hook (npc_id), wired by the app
     func handleEvent(_ ev: bf_event) {
@@ -1167,12 +1152,6 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func spawnBreakParticles(_ pos: bf_ivec3, blockId: Int = 0) { particles.spawn(at: pos, blockId: blockId) }
 
-    /// How playing together stands.
-    var netStatus: bf_net_status {
-        var status = bf_net_status()
-        if let engine { bf_net_status_get(engine, &status) }
-        return status
-    }
 
     /// Someone else is in this world, as its host or as a guest.
     var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
@@ -1184,7 +1163,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// fine rest. With others, the world goes on for them, and they must keep hearing us.
     private func playOnUnseen() {
         guard let e = engine else { return }
-        let state = netStatus.state
+        let state = together?.status.state ?? BF_NET_OFF
         let together = state != BF_NET_OFF && state.rawValue < BF_NET_HOST_LEFT.rawValue
         if together != (stayAwake != nil) {
             if let old = stayAwake { ProcessInfo.processInfo.endActivity(old) }
@@ -1200,6 +1179,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     /// Each frame: tell the app when the last other player has gone.
     func noticeWhoIsHere() {
+        together?.tick()
         let others = othersConnected
         if hadOthers && !others, let tell = onAloneAgain { DispatchQueue.main.async(execute: tell) }
         hadOthers = others
@@ -1219,8 +1199,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     func letGoOfWorld() { bf_world_let_go(engine) }
     func takeWorldBack() -> Bool {
         guard engine == nil || bf_world_take_back(engine) == BF_OK else { return false }
-        // The iPad stops telling others about our game while the app is in the background.
-        if netStatus.state == BF_NET_HOSTING { discovery.publish(port: coopPort) }
+        together?.backFromTheBackground()
         return true
     }
     static let takenNote = "Another Blockfall opened or changed it while you were away. "
@@ -1237,8 +1216,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func shutdown() {
         guard let e = engine else { return }
-        discovery.stopPublishing()
-        discovery.stopBrowsing()
+        together?.onChange = nil
+        together?.stop()   // the others hear it at once
+        together = nil
         unseenFrames?.invalidate()
         if let stayAwake { ProcessInfo.processInfo.endActivity(stayAwake) }
         stayAwake = nil

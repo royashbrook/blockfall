@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var loadStartTime: CFTimeInterval = 0
     private let kMinLoadingSecs: CFTimeInterval = 1.2   // avoid a flicker on fast loads
     let dialogue = DialogueController()   // #82 villager dialogue
+    private(set) var togetherView: TogetherView?   // #359
     // #71 character editor state.
     var charEditorOverlay: NSView?
     private weak var charPreview: CharacterPreviewView?
@@ -252,8 +253,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let lost = r.lostNote { tell(Renderer.lostTitle, lost) }
         mtkView.delegate = r
-        mtkView.onHost = { [weak r] in r?.startHost() }
-        mtkView.onJoin = { [weak r] in r?.joinLAN() }
+        mtkView.onHost = { [weak self, weak r] in self?.openTogether(); r?.together?.letAFriendJoin() }
+        mtkView.onJoin = { [weak self, weak r] in self?.openTogether(); r?.together?.joinAFriend() }
         mtkView.onPause = { [weak self] in self?.pauseGame() }
         // #182 'M' opens the world map (the overlay handles its own close keys).
         mtkView.onOpenMap = { [weak self] in self?.openMap() }
@@ -291,6 +292,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         h.hudScale = AppDelegate.loadHUDScale()
         h.hudVisible = AppDelegate.loadHUDVisible()
         r.hud = h
+        r.together?.onChange = { [weak self, weak h, weak r] in
+            self?.togetherView?.refresh()
+            h?.togetherNote = r?.together?.short ?? ""
+        }
+        // Off into the friend's world, without a menu in the way.
+        r.together?.onJoined = { [weak self] in
+            guard let self else { return }
+            self.togetherView?.removeFromSuperview(); self.togetherView = nil
+            self.pauseOverlay?.removeFromSuperview(); self.pauseOverlay = nil
+            self.gameView?.setPaused(false)
+            // Not while they are in another app: it would catch their pointer there.
+            if self.appIsActive() { self.resumeGame() }
+        }
 
         let container = NSView(frame: frame)
         mtkView.autoresizingMask = [.width, .height]
@@ -436,8 +450,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pauseGame() {
-        // The character editor sits on the pause menu: leaving it leaves the menu up.
+        // These two sit on the pause menu: leaving them leaves the menu up.
         if charEditorOverlay != nil { closeCharacterEditor(); return }
+        if togetherView != nil { closeTogether(); return }
         // ESC toggles: if the pause overlay is already up, ESC resumes (keep playing)
         // instead of being a no-op. Lets the player open the pause menu, click a graphics
         // checkbox, and ESC straight back to the game without reaching for the mouse.
@@ -610,11 +625,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         leftCol.orientation = .vertical; leftCol.spacing = 14; leftCol.alignment = .leading
         let rightCol = NSStackView(views: [sliderRow, showHUD, rdRow, diffRow, auTitle, auStack])
         rightCol.orientation = .vertical; rightCol.spacing = 16; rightCol.alignment = .leading
-        let optionsStack = NSStackView(views: policy.twoOptionColumns ? [leftCol, rightCol] : [rightCol, leftCol])
-        optionsStack.orientation = policy.twoOptionColumns ? .horizontal : .vertical
-        optionsStack.spacing = policy.twoOptionColumns ? 36 : 20
-        optionsStack.alignment = policy.twoOptionColumns ? .top : .leading
+        let columns = NSStackView(views: policy.twoOptionColumns ? [leftCol, rightCol] : [rightCol, leftCol])
+        columns.orientation = policy.twoOptionColumns ? .horizontal : .vertical
+        columns.spacing = policy.twoOptionColumns ? 36 : 20
+        columns.alignment = policy.twoOptionColumns ? .top : .leading
+        // First of all, so it is in view at every size.
+        let togetherBtn = pauseButton("Play Together", #selector(openTogether))
+        togetherBtn.layer?.backgroundColor = TogetherView.green.cgColor
+        let optionsStack = NSStackView(views: [togetherBtn, columns])
+        optionsStack.orientation = .vertical
+        optionsStack.spacing = 16
+        optionsStack.alignment = .leading
         optionsStack.translatesAutoresizingMaskIntoConstraints = false
+        togetherBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: mfs(240)).isActive = true
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -699,14 +722,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Vertical-only scroll; options get a left/right margin so the
             // checkboxes on the left column are never clipped at the edge.
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            optionsStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 6),
+            optionsStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 2),
             optionsStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -6),
             optionsStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
             optionsW,
         ])
-        // Built again after a resize, which must not cover an open character editor.
-        if let editor = charEditorOverlay {
-            container.addSubview(ov, positioned: .below, relativeTo: editor)
+        // Built again after a resize, which must not cover what is open on top of it.
+        if let top = charEditorOverlay ?? togetherView {
+            container.addSubview(ov, positioned: .below, relativeTo: top)
         } else {
             container.addSubview(ov)
         }
@@ -730,6 +753,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.setContentCompressionResistancePriority(.init(490), for: .horizontal)   // see scrollW
         return b
     }
+    // ---- playing together (#359) ----
+    // From the pause menu, or over the game with H and J.
+    @objc private func openTogether() {
+        guard togetherView == nil, let container = gameContainer, let together = renderer?.together else { return }
+        gameView?.setPaused(true)
+        let view = TogetherView(frame: container.bounds, together: together, textScale: menuScale) { [weak self] in
+            self?.closeTogether()
+        }
+        container.addSubview(view)
+        togetherView = view
+    }
+
+    private func closeTogether() {
+        guard togetherView != nil else { return }
+        togetherView?.removeFromSuperview(); togetherView = nil
+        if pauseOverlay == nil { resumeGame() }
+    }
+
     // ---- world map (#182) ----
     // Opens the full-screen map overlay: pauses the world (creatures + sun
     // freeze, #127-consistent), releases the pointer, and feeds the MapView a
@@ -1134,6 +1175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         saveBeforeLeaving()
         stopUncappedDrawPump()
         pauseOverlay?.removeFromSuperview(); pauseOverlay = nil
+        togetherView?.removeFromSuperview(); togetherView = nil
         charEditorOverlay?.removeFromSuperview(); charEditorOverlay = nil
         mapOverlay?.removeFromSuperview(); mapOverlay = nil   // #182
         tradeOverlay?.removeFromSuperview(); tradeOverlay = nil   // #203

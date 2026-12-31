@@ -47,6 +47,10 @@ final class HUDView: UIView {
     private let questLabel = HUDView.makeLabel(size: 15, alignment: .center, padded: true)
     private let targetLabel = HUDView.makeLabel(size: 14, alignment: .center, padded: true)
     private let villageLabel = HUDView.makeLabel(size: 14, alignment: .left, padded: true)
+    /// What the engine has to tell, for a few seconds, or else togetherNote.
+    private let messageLabel = HUDView.makeLabel(size: 15, alignment: .left, padded: true)
+    /// #359 how playing together stands, while there is something to wait for.
+    var togetherNote = ""
     private let crosshair = UILabel()
     private let pauseButton = HUDView.makeTopButton(title: "Ⅱ")
     private let inventoryButton = HUDView.makeTopButton(title: "PACK")
@@ -133,6 +137,7 @@ final class HUDView: UIView {
         let questTitle = cString(from: &copy.quest_title)
         let questObjective = cString(from: &copy.quest_objective)
         let lookName = cString(from: &copy.look_name)
+        let message = cString(from: &copy.achievement_toast)
         let biome = cString(from: &copy.biome_name)
 
         onMain { [weak self] in
@@ -152,8 +157,11 @@ final class HUDView: UIView {
                 + "\(biome.isEmpty ? "Unknown biome" : biome) · \(phase)   "
                 + "\(Int(self.playerX.rounded())), \(Int(self.playerY.rounded())), "
                 + "\(Int(self.playerZ.rounded())) \(compass)"
+            let news = message.isEmpty ? self.togetherNote : message
+            Self.say(news, in: self.messageLabel)
             let quest = self.smallTexts ? questObjective : "\(questTitle)\n\(questObjective)"
-            Self.say(questTitle.isEmpty ? "" : quest, in: self.questLabel)
+            // In the smallest windows there is room for one of them.
+            Self.say(questTitle.isEmpty || (self.smallTexts && !news.isEmpty) ? "" : quest, in: self.questLabel)
             Self.say(lookName, in: self.targetLabel)
             self.inventoryVisible = state.inventory_open != 0
             self.inventoryPanel.isHidden = !self.inventoryVisible
@@ -299,6 +307,7 @@ final class HUDView: UIView {
         notes.spacing = small ? 3 : 6
         notesUnderButtons.constant = small ? 4 : 8
         for (label, room) in [(statusLabel, notesWidth.constant), (villageLabel, notesWidth.constant),
+                              (messageLabel, notesWidth.constant),
                               (questLabel, wide ? 390 : notesWidth.constant)] {
             label.font = .boldSystemFont(ofSize: small ? 12 : label === villageLabel ? 14 : 15)
             label.preferredMaxLayoutWidth = room - 20
@@ -358,7 +367,7 @@ final class HUDView: UIView {
         minimap.isUserInteractionEnabled = false
         insertSubview(minimap, aboveSubview: lookPad)
 
-        for label in [statusLabel, questLabel, targetLabel, villageLabel] {
+        for label in [statusLabel, questLabel, targetLabel, villageLabel, messageLabel] {
             label.numberOfLines = 0
             label.backgroundColor = UIColor(white: 0.04, alpha: 0.56)
             label.layer.cornerRadius = 10
@@ -374,7 +383,9 @@ final class HUDView: UIView {
         notes.spacing = 6
         notes.isUserInteractionEnabled = false
         notes.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.textColor = .systemYellow
         notes.addArrangedSubview(statusLabel)
+        notes.addArrangedSubview(messageLabel)
         notes.addArrangedSubview(villageLabel)
         addSubview(notes)
 
@@ -455,6 +466,7 @@ final class HUDView: UIView {
             statusLabel.widthAnchor.constraint(equalTo: notes.widthAnchor),
             statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
             villageLabel.widthAnchor.constraint(lessThanOrEqualTo: notes.widthAnchor),
+            messageLabel.widthAnchor.constraint(lessThanOrEqualTo: notes.widthAnchor),
 
             topButtons.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
             topButtonsTop,

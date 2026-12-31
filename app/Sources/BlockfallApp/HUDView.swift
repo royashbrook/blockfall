@@ -331,6 +331,20 @@ final class HUDView: NSView {
     }
     private var peers: [PeerMarker] = []
 
+    /// #359 how playing together stands, while there is something to wait for.
+    var togetherNote = "" { didSet { if togetherNote != oldValue { needsDisplay = true } } }
+    private func drawTogetherNote(in b: NSRect) {
+        guard !togetherNote.isEmpty else { return }
+        let text = NSAttributedString(string: togetherNote, attributes: [
+            .font: NSFont.boldSystemFont(ofSize: fs(16)), .foregroundColor: NSColor.white])
+        let size = text.size()
+        // Under the place of the other messages.
+        let at = NSPoint(x: b.midX - size.width / 2, y: b.maxY - 112 - size.height)
+        NSColor(red: 0.10, green: 0.14, blue: 0.10, alpha: 0.82).setFill()
+        NSBezierPath(roundedRect: NSRect(origin: at, size: size).insetBy(dx: -14, dy: -6), xRadius: 10, yRadius: 10).fill()
+        text.draw(at: at)
+    }
+
     // Renderer pushes the per-frame peer list. We always request a repaint when
     // peers are present (or were present last frame) so markers/arrows track the
     // moving camera; an empty→empty transition is a no-op so an idle solo game
@@ -641,6 +655,7 @@ final class HUDView: NSView {
         // inventory / quest log, so the backslash key always gives feedback). Set by
         // the Renderer AFTER the captured frame, so it never appears in the saved PNG.
         drawScreenshotFlash(in: b)
+        drawTogetherNote(in: b)
 
         // #109 the chest panel replaces the in-world HUD while a chest is open. It is
         // its own screen (chest slots + player inventory + click-to-move).

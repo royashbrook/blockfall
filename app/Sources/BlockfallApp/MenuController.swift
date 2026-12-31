@@ -330,8 +330,8 @@ private final class HowToPlayOverlay: NSView {
             ("C",                   "Switch Creative ↔ Survival mode"),
             ("G",                   "Ask the Guide for a hint!"),
             ("Esc",                 "Release the mouse / pause"),
-            ("H",                   "Host a LAN game for friends"),
-            ("J",                   "Join a friend's LAN game"),
+            ("H",                   "Let a friend join your world"),
+            ("J",                   "Join a friend on the same wi-fi"),
         ]
 
         let rows = controls.map { (key, desc) -> NSView in

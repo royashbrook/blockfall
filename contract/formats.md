@@ -80,12 +80,17 @@ uint32 from; uint32 to;                   // the two ends of this link, 0 = not 
 uint16 payload_len;                       // then payload
 ```
 Flags: 1 only the acks count, 2 the message goes on in the next packet, 4 "I have no link
-with you", 128 "I speak this version". The first 8 bytes are the same in every version. A datagram of another version is
-answered with a bare header with flag 128 and does nothing else, so both players can be told
-to update. Bonjour's TXT record holds `id`, a random number for this copy of the game while it
-runs, so nobody joins themselves. Version 1 has no such record, which is how it is told
-apart. It says nothing itself when versions differ, so only the newer side tells its player. **Raise the version when anything here changes, and when the world generator
-does**: each side makes the untouched land itself.
+with you", 128 "I speak this version".
+
+The first 8 bytes are the same in every version. A datagram of another version is answered
+with a bare header with flag 128 and does nothing else, so both players can be told to
+update. **Raise the version when anything here changes, and when the world generator does**:
+each side makes the untouched land itself.
+
+Bonjour's TXT record holds `id`, a random number for this copy of the game while it runs, so
+nobody joins themselves. Version 1 (Blockfall 0.1.0) has no such record, which is how it is
+told apart. It says nothing itself when versions differ, so only the newer side tells its
+player.
 
 At most 128 reliable packets of at most 1200 bytes are on their way per link. A message is
 at most 64 KiB.

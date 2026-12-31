@@ -25,6 +25,7 @@ final class UITests: NSObject {
             return false
         }
         NSApplication.shared.setActivationPolicy(.prohibited)
+        NetDiscovery.silent = true
 
         deletingAWorld()
         worldsInsideAWorld()
@@ -46,6 +47,9 @@ final class UITests: NSObject {
             loadedInTheBackground(device)
             leftAlone(device)
             lookingForAHost()
+            theTogetherCard(device)
+            joiningAFriend(device)
+            lettingAFriendIn(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -62,16 +66,16 @@ final class UITests: NSObject {
         if !ok { failures += 1; print("  FAIL (\(section)): \(what())") }
     }
 
-    private func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
+    fileprivate func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
         v.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + v.subviews.flatMap { all(type, in: $0) }
     }
 
-    private func button(_ title: String, in v: NSView) -> NSButton? {
+    fileprivate func button(_ title: String, in v: NSView) -> NSButton? {
         all(NSButton.self, in: v).first { $0.title == title || $0.attributedTitle.string == title }
     }
 
     /// Lay a view out at a size and, when pictures were asked for, save one.
-    private func shot(_ v: NSView, _ size: NSSize, _ name: String) {
+    fileprivate func shot(_ v: NSView, _ size: NSSize, _ name: String) {
         v.frame = NSRect(origin: .zero, size: size)
         v.layoutSubtreeIfNeeded()
         check(v.frame.size == size, "\(name) can't get as small as \(size), it became \(v.frame.size)")
@@ -340,7 +344,7 @@ final class UITests: NSObject {
     // ---- in the game -------------------------------------------------------
 
     /// The whole app on a new world, in a window that is never shown.
-    private func startGame(saveDir: String, device: MTLDevice) -> AppDelegate {
+    fileprivate func startGame(saveDir: String, device: MTLDevice) -> AppDelegate {
         let app = AppDelegate()
         app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
@@ -389,7 +393,7 @@ final class UITests: NSObject {
     }
 
     /// A key or modifier event, sent to whatever has the keyboard in the app's window.
-    private func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
+    fileprivate func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
                       again: Bool = false, to app: AppDelegate) {
         guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                                        windowNumber: app.window.windowNumber, context: nil, characters: "",
@@ -402,10 +406,10 @@ final class UITests: NSObject {
         }
     }
 
-    private let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
+    fileprivate let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
 
     /// A game that is past its loading screen.
-    private func newGame(_ device: MTLDevice) -> AppDelegate {
+    fileprivate func newGame(_ device: MTLDevice) -> AppDelegate {
         makeWorlds(["Test"])
         let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
         app.loadingOverlay?.removeFromSuperview()
@@ -544,7 +548,7 @@ final class UITests: NSObject {
         }
     }
 
-    private func readable(_ title: String, in menu: NSView, _ place: String) {
+    fileprivate func readable(_ title: String, in menu: NSView, _ place: String) {
         guard let b = all(NSButton.self, in: menu).first(where: { $0.title.hasSuffix(title) }) else {
             check(false, "no \(title) button"); return
         }
@@ -840,6 +844,8 @@ extension UITests {
     /// The search ends when it has found a host, and never finds this copy of the game itself.
     fileprivate func lookingForAHost() {
         begin("looking for a host")
+        NetDiscovery.silent = false   // this search asks nobody anyway
+        defer { NetDiscovery.silent = true }
         let search = NetDiscovery(), browser = FakeSearch()
         var found: [String] = [], older = 0
         search.onHostFound = { ip, port in found.append("\(ip):\(port)") }
@@ -872,9 +878,123 @@ extension UITests {
     }
 }
 
+extension UITests {
+    /// Everything the card can say, with bigger text and in the smallest window.
+    fileprivate func theTogetherCard(_ device: MTLDevice) {
+        begin("the Play Together card")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let root = app.window.contentView, let together = app.renderer?.together else { check(false, "no game"); return }
+        for (text, size) in [(1.0, NSSize(width: 1280, height: 800)), (2.0, NSSize(width: 1280, height: 800)),
+                             (1.0, NSSize(width: 560, height: 440)), (2.0, NSSize(width: 560, height: 440))] {
+            app.hud?.hudScale = text
+            shot(root, size, "together-first")
+            let name = "together-\(Int(size.width))\(text > 1 ? "-big" : "")"
+            send(.keyDown, esc, to: app)
+            shot(root, size, name + "-pause")
+            guard let menu = app.pauseOverlay, let open = button("Play Together", in: menu),
+                  let list = all(NSScrollView.self, in: menu).first else { check(false, "no Play Together button"); return }
+            let place = open.convert(open.bounds, to: list)
+            check(list.bounds.insetBy(dx: -1, dy: -1).contains(place), "the button must be in view without scrolling, \(name): \(place) in \(list.bounds)")
+            readable("Play Together", in: menu, name)
+            open.performClick(nil)
+            guard let card = app.togetherView else { check(false, "the card must open"); return }
+            for what in ["idle", "waiting", "still looking"] {
+                if what == "waiting" { together.letAFriendJoin() }
+                if what == "still looking" { together.stop(); together.joinAFriend(); together.pretendItTakesLong() }
+                shot(root, size, name + "-" + what.replacingOccurrences(of: " ", with: "-"))
+                check(!card.words.stringValue.isEmpty && card.words.stringValue == together.words, "it must say how it stands (\(what))")
+                let pieces = all(NSButton.self, in: card).map { ($0.title, $0 as NSView) } + [("the words", card.words as NSView)]
+                for (piece, v) in pieces {
+                    let r = v.convert(v.bounds, to: card)
+                    check(card.bounds.contains(r), "\"\(piece)\" must fit, \(name) \(what): \(r)")
+                }
+                let needs = card.words.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: card.words.bounds.width, height: 10_000))
+                check(needs.height <= card.words.bounds.height + 1, "the words are cut off, \(name) \(what): \(needs) in \(card.words.bounds.size)")
+                for b in all(NSButton.self, in: card) { readable(b.title, in: card, name + " " + what) }
+            }
+            together.stop()
+            send(.keyDown, esc, to: app)
+            check(app.togetherView == nil && app.pauseOverlay != nil, "Esc must go back to the pause menu")
+            send(.keyDown, esc, to: app)
+            check(app.pauseOverlay == nil && app.gameView?.worldIsPaused == false, "and then to the game")
+        }
+        // The old keys do the same, and say so.
+        for (key, name, said) in [(UInt16(4), "H", "Waiting for a friend"), (38, "J", "Looking for a friend")] {
+            send(.keyDown, key, to: app)
+            check(app.togetherView?.words.stringValue.hasPrefix(said) == true, "\(name) must say \"\(said)\", it says \(app.togetherView?.words.stringValue ?? "nothing")")
+            send(.keyDown, esc, to: app)
+            check(app.togetherView == nil && app.gameView?.worldIsPaused == false, "Esc must go back to the game")
+            check(app.hud?.togetherNote.hasPrefix(said) == true, "the game must go on saying so")
+            together.stop()
+            check(app.hud?.togetherNote == "", "until it is over")
+        }
+    }
+
+    /// Frames of both games until something is so.
+    private func play(_ app: AppDelegate, _ friend: Friend, _ until: () -> Bool) -> Bool {
+        for _ in 0..<200 where !until() {
+            friend.frame()
+            if let r = app.renderer, let view = app.gameView { r.draw(in: view) }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        return until()
+    }
+
+    fileprivate func joiningAFriend(_ device: MTLDevice) {
+        begin("joining a friend")
+        let friend = Friend(), app = newGame(device)
+        defer { app.quitToMenu(); friend.leave() }
+        guard let together = app.renderer?.together else { check(false, "no game"); return }
+        friend.host()
+        send(.keyDown, esc, to: app)
+        app.pauseOverlay.flatMap { button("Play Together", in: $0) }?.performClick(nil)
+        func words() -> String { app.togetherView?.words.stringValue ?? "no card" }
+        app.togetherView.flatMap { button("Join a Friend", in: $0) }?.performClick(nil)
+        check(words().hasPrefix("Looking"), "it must say that it looks, it says \(words())")
+        // What Bonjour would find.
+        together.discovery.onHostFound?("127.0.0.1", friend.port)
+        check(words().hasPrefix("Found a game"), "it must say that it found one, it says \(words())")
+        check(play(app, friend) { friend.others == 1 && app.renderer?.othersConnected == true }, "they must be together")
+        check(app.togetherView == nil && app.pauseOverlay == nil && app.gameView?.worldIsPaused == false,
+              "the menus must make way for the friend's world")
+        send(.keyDown, 4, to: app)   // H
+        check(words().contains("your friend's world"), "it must say where they are, it says \(words())")
+        check(together.choices.isEmpty, "a friend's world is not theirs to share")
+        friend.stop()
+        check(play(app, friend) { words().hasPrefix("Your friend stopped") }, "it must say that the friend has gone, it says \(words())")
+        check(together.choices.map(\.title) == ["Join a Friend"], "they may join again, and can't share this world, they can \(together.choices.map(\.title))")
+        // Nobody answers.
+        together.joinAFriend()
+        together.discovery.onOlderFound?()
+        check(words().contains("older Blockfall"), "it must say who has to update, it says \(words())")
+    }
+
+    fileprivate func lettingAFriendIn(_ device: MTLDevice) {
+        begin("letting a friend in")
+        let friend = Friend(), app = newGame(device)
+        defer { app.quitToMenu(); friend.leave() }
+        guard let together = app.renderer?.together else { check(false, "no game"); return }
+        send(.keyDown, 4, to: app)
+        func words() -> String { app.togetherView?.words.stringValue ?? "no card" }
+        together.discovery.onRefused?()
+        check(words().contains("allow Local Network"), "it must say what to do, it says \(words())")
+        friend.join(together.port)
+        check(play(app, friend) { words() == "1 friend is in your world." }, "it must say that somebody came, it says \(words())")
+        check(app.gameView?.worldIsPaused == true, "control: the card is open")
+        send(.keyDown, 4, to: app)
+        friend.stop()
+        check(play(app, friend) { words().hasPrefix("Waiting for a friend") }, "and that they left, it says \(words())")
+        // On this Mac a second copy finds another way in.
+        let second = PlayTogether(engine: friend.engine)
+        second.letAFriendJoin()
+        check(second.port != together.port && second.status.state == BF_NET_HOSTING, "two copies on one Mac can both let friends in")
+    }
+}
+
 /// Another player's game: the same engine, without a window.
 final class Friend {
-    private var engine: bf_engine!
+    private(set) var engine: bf_engine!
     private(set) var port: UInt16 = 0
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bf-friend-\(UUID().uuidString)")
 
@@ -899,6 +1019,7 @@ final class Friend {
         var input = bf_frame_input()
         _ = bf_frame_begin(engine, &input, 0.02)
     }
+    func join(_ port: UInt16) { _ = "127.0.0.1".withCString { bf_net_client_connect(engine, $0, port) } }
     func stop() { _ = bf_net_stop(engine) }
     func leave() {
         bf_engine_destroy(engine)
