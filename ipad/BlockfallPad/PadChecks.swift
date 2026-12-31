@@ -118,7 +118,9 @@ enum PadChecks {
         let alert = game.presentedViewController as? UIAlertController
         check(Double(alert?.title ?? "") != nil, "it must show one number, it showed \(alert?.title ?? "nothing")")
         check(renderer.look?.id == Look.choices[1].id, "timing must leave the look as it was")
+        await pause(0.7)   // it slides in, and can't be closed before that
         alert?.dismiss(animated: false)
+        game.gameView.isPaused = true     // as the layouts left it
         await pause(0.2)
     }
 
