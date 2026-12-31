@@ -11,6 +11,7 @@
 //! openness) into owned locals first, then mutates the target. The borrow checker forces
 //! that split, which also makes the read/write phases obvious.
 
+use crate::mesher::{class_of, LEAF, LEAF_REACH, OPAQUE};
 use crate::store::ChunkStore;
 use crate::types::{BlockId, ChunkCoord, CHUNK_DIM, CHUNK_VOL};
 
@@ -56,6 +57,16 @@ pub fn light_emit(b: BlockId) -> u8 {
         40 => 8,  // color_crystal
         59 => 9,  // blacksmith_forge embers
         _ => 0,
+    }
+}
+
+/// The cell `depth` steps in from the border that faces direction `f`, at `(a, b)` along it.
+fn at_depth(f: usize, depth: usize, a: usize, b: usize) -> usize {
+    let p = if f % 2 == 0 { N - 1 - depth } else { depth };
+    match f / 2 {
+        0 => idx(p, a, b),
+        1 => idx(a, p, b),
+        _ => idx(a, b, p),
     }
 }
 
@@ -130,7 +141,9 @@ fn bfs(blocks: &[BlockId], lvl: &mut [u8], q: &mut Vec<usize>) {
 }
 
 /// Recompute light for resident chunk `cc`. Returns a 6-bit mask of which boundary faces
-/// changed (bit order {+x,-x,+y,-y,+z,-z}) so the caller can re-dirty those neighbours.
+/// changed (bit order {+x,-x,+y,-y,+z,-z}) so the caller can re-dirty those neighbours. A face
+/// counts as changed too if only light further in did, where the neighbour's mesh shows it: a
+/// cube behind leaves takes the light of the first cell past them (#363).
 ///
 /// A neighbour that has never been lit gives no light. It reads as open sky in every cell, solid
 /// rock too, and taking that in put false light into caves that then had to fade a step at a
@@ -286,18 +299,32 @@ pub fn light_chunk(store: &mut ChunkStore, cc: ChunkCoord) -> u8 {
             z: cc.z + dz,
         });
         let nb_light = nb.and_then(|nb| nb.light());
+        // The cell `depth` steps in from this border, or from the neighbour's side of it.
+        let inside = |depth: usize, a: usize, b: usize| at_depth(f, depth, a, b);
+        let beyond = |depth: usize, a: usize, b: usize| at_depth(f ^ 1, depth, a, b);
+        let differs = |i: usize| old_sky[i] != sky[i] || old_blk[i] != blk[i];
+        let leaf = |id: BlockId| class_of(id) & LEAF != 0;
+        let shows_past_leaves = |a: usize, b: usize| {
+            if !leaf(blocks[inside(0, a, b)]) {
+                return false;
+            }
+            let theirs = |depth: usize| {
+                let i = beyond(depth, a, b);
+                nb.map_or(0, |nb| nb.get(i % N, i / N % N, i / (N * N)))
+            };
+            // The neighbour's cube may have leaves of its own in front of it.
+            let Some(cube) = (0..LEAF_REACH - 1).find(|&depth| !leaf(theirs(depth))) else {
+                return false;
+            };
+            class_of(theirs(cube)) & OPAQUE != 0
+                && (1..LEAF_REACH - cube)
+                    .take_while(|&depth| leaf(blocks[inside(depth - 1, a, b)]))
+                    .any(|depth| differs(inside(depth, a, b)))
+        };
         let changed = (0..N * N).any(|k| {
             let (a, b) = (k / N, k % N);
-            // our boundary cell and the neighbour's cell beside it
-            let (ours, theirs) = match f {
-                0 => (idx(N - 1, a, b), idx(0, a, b)),
-                1 => (idx(0, a, b), idx(N - 1, a, b)),
-                2 => (idx(a, N - 1, b), idx(a, 0, b)),
-                3 => (idx(a, 0, b), idx(a, N - 1, b)),
-                4 => (idx(a, b, N - 1), idx(a, b, 0)),
-                _ => (idx(a, b, 0), idx(a, b, N - 1)),
-            };
-            if old_sky[ours] != sky[ours] || old_blk[ours] != blk[ours] {
+            let (ours, theirs) = (inside(0, a, b), beyond(0, a, b));
+            if differs(ours) || shows_past_leaves(a, b) {
                 return true;
             }
             // The neighbour took nothing from us while we were unlit. Does it miss anything?

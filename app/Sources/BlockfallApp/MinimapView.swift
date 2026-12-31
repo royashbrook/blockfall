@@ -1,6 +1,6 @@
 // ============================================================================
 // Blockfall — MinimapView (#187)
-// A always-on corner minimap, the navigation aid people love in Minecraft mods.
+// A small map that is always on in the corner, to find your way.
 // North-up circular chart centred on the player: nearby home / village / totem
 // markers as coloured dots, a heading arrow for the player, N/E/S/W ticks, and a
 // live compass heading readout. Display-only (never eats clicks): it reads the

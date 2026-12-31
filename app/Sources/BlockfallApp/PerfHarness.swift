@@ -479,17 +479,20 @@ private func folderIsFree(_ path: String) -> Bool {
 /// and returns its whole, engine and acquire milliseconds (acquire is all of
 /// bf_frame_acquire_render: remeshing and building the draw lists). `liveBuffers` counts mesh buffers, which
 /// tells when the land itself has all appeared. Lighting and borders go on settling after that.
+/// It draws 60 frames a second, like the game. The engine does a little of the work in each frame,
+/// so drawing them as fast as possible hid that the view needed thousands of them. That is also
+/// why every time comes with its number of frames.
 private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
                          liveBuffers: () -> Int,
                          frame: (_ flying: Bool) -> (Double, Double, Double)) -> Bool {
     struct Phase {
         var whole: [Double] = [], engine: [Double] = [], acquire: [Double] = [], backlog: [Double] = []
         var at: [Double] = [], live: [Int] = []
-        /// Seconds until the number of mesh buffers stayed within 1% of its last value.
-        func landSeconds() -> Double {
-            guard let start = at.first, let end = live.last else { return 0 }
+        /// Until the number of mesh buffers stayed within 1% of its last value.
+        func land() -> (seconds: Double, frames: Int) {
+            guard let start = at.first, let end = live.last else { return (0, 0) }
             let i = live.lastIndex { abs($0 - end) * 100 > end } ?? 0
-            return at[i] - start
+            return (at[i] - start, i + 1)
         }
         /// Only the frames of the first seconds. A phase that ends sooner has no quiet tail to
         /// water down its slow frames, so whole phases can't be compared with each other.
@@ -516,22 +519,25 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
     }
     var active: Int32 = 0, target: Int32 = 0, backlog: UInt32 = 0
     func step(_ phase: inout Phase, flying: Bool) {
+        let next = CACurrentMediaTime() + 1.0 / 60
         let ms = frame(flying)
         _ = bf_debug_stream_status(e, &active, &target, &backlog)
         phase.whole.append(ms.0); phase.engine.append(ms.1); phase.acquire.append(ms.2)
         phase.backlog.append(Double(backlog))
         phase.at.append(CACurrentMediaTime()); phase.live.append(liveBuffers())
+        // Not a sleep: macOS can make those 10 ms too long for a program without a window.
+        while CACurrentMediaTime() < next {}
     }
     // Full radius and next to nothing left to generate or mesh. Water, footprints and shadows
     // keep a few chunks busy for ever, so an empty backlog is not the test.
     // It goes on for at least `least` seconds, full or not.
-    func fill(_ phase: inout Phase, least: Double = 0) -> Double? {
+    func fill(_ phase: inout Phase, least: Double = 0) -> (seconds: Double, frames: Int)? {
         let start = CACurrentMediaTime()
-        var filled: Double?
+        var filled: (Double, Int)?
         repeat {
             step(&phase, flying: false)
             let now = CACurrentMediaTime() - start
-            if filled == nil && active == target && backlog <= 16 { filled = now }
+            if filled == nil && active == target && backlog <= 16 { filled = (now, phase.at.count) }
             if filled != nil && now >= least { return filled }
         } while CACurrentMediaTime() - start < 180
         return nil
@@ -547,10 +553,12 @@ private func runFillPerf(_ e: bf_engine, seconds: Double, jsonPath: String?,
     let flyStart = CACurrentMediaTime()
     while CACurrentMediaTime() - flyStart < seconds { step(&fly, flying: true) }
     guard let caughtUp = fill(&rest) else { print("FAIL: the view never caught up"); return false }
-    let json = "{ \"load_call_s\": \(String(format: "%.3f", loadCall)), \"fill_s\": \(String(format: "%.3f", filled)), "
-        + "\"land_s\": \(String(format: "%.3f", load.landSeconds())), "
-        + "\"catch_up_s\": \(String(format: "%.3f", caughtUp)), "
-        + "\"catch_up_land_s\": \(String(format: "%.3f", rest.landSeconds())), \"radius\": \(target), "
+    func both(_ name: String, _ x: (seconds: Double, frames: Int)) -> String {
+        "\"\(name)_s\": \(String(format: "%.3f", x.seconds)), \"\(name)_frames\": \(x.frames), "
+    }
+    let json = "{ \"load_call_s\": \(String(format: "%.3f", loadCall)), "
+        + both("fill", filled) + both("land", load.land())
+        + both("catch_up", caughtUp) + both("catch_up_land", rest.land()) + "\"radius\": \(target), "
         + "\"footprint_mb\": \(String(format: "%.0f", residentFootprintMB())), "
         + "\"first_10s\": \(load.first(10).json()), \"filling\": \(load.json()), \"flying\": \(fly.json()), \"catching_up\": \(rest.json()) }"
     print("FILLPERF \(json)")
