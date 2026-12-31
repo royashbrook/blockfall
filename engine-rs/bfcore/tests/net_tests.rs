@@ -122,8 +122,8 @@ fn reliable_ordered() {
     let link_ab: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0xDEAD_BEEF, 0.30, 0.30)));
     let link_ba: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0xCAFE_BABE, 0.30, 0.30)));
 
-    let mut ep_b = ReliableEndpoint::new(make_sink(link_ba.clone()), 2);
-    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()), 1);
+    let mut ep_b = ReliableEndpoint::new(make_sink(link_ba.clone()));
+    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()));
 
     let received: Rc<RefCell<Vec<i32>>> = Rc::new(RefCell::new(Vec::new()));
     let rx = received.clone();
@@ -161,8 +161,8 @@ fn reliable_unordered() {
     let link_ab: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0x1234_5678, 0.30, 0.0)));
     let link_ba: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0x8765_4321, 0.30, 0.0)));
 
-    let mut ep_b = ReliableEndpoint::new(make_sink(link_ba.clone()), 2);
-    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()), 1);
+    let mut ep_b = ReliableEndpoint::new(make_sink(link_ba.clone()));
+    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()));
 
     let received: Rc<RefCell<Vec<i32>>> = Rc::new(RefCell::new(Vec::new()));
     let rx = received.clone();
@@ -206,8 +206,8 @@ fn unreliable() {
     let link_ab: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0xFEED_FACE, 0.40, 0.0)));
 
     // B's sink is a no-op (no acks needed for the unreliable test).
-    let mut ep_b = ReliableEndpoint::new(Box::new(|_dg: &[u8]| {}), 2);
-    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()), 1);
+    let mut ep_b = ReliableEndpoint::new(Box::new(|_dg: &[u8]| {}));
+    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()));
 
     let received: Rc<RefCell<Vec<i32>>> = Rc::new(RefCell::new(Vec::new()));
     let monotone: Rc<RefCell<bool>> = Rc::new(RefCell::new(true));
@@ -259,8 +259,8 @@ fn acks_clear_unacked() {
     let link_ab: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0x9999_AAAA, 0.30, 0.0)));
     let link_ba: LinkHandle = Rc::new(RefCell::new(LossyLink::new(0xBBBB_CCCC, 0.30, 0.0)));
 
-    let mut ep_b = ReliableEndpoint::new(make_sink(link_ba.clone()), 2);
-    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()), 1);
+    let mut ep_b = ReliableEndpoint::new(make_sink(link_ba.clone()));
+    let mut ep_a = ReliableEndpoint::new(make_sink(link_ab.clone()));
     ep_b.set_receiver(Box::new(|_ch, _pl: &[u8]| {}));
 
     for i in 0..MSGS {
@@ -286,4 +286,51 @@ fn acks_clear_unacked() {
         0,
         "after lossless convergence sender unacked_count == 0"
     );
+}
+
+// ===========================================================================
+// Test 5: two versions of the game meet. Both notice, and that is all that happens.
+// ===========================================================================
+#[test]
+fn another_version_is_noticed_on_both_sides() {
+    use bfcore::net::{UdpTransport, NET_VERSION};
+    use std::net::UdpSocket;
+    let port = UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+    let mut host = UdpTransport::new();
+    let heard = Rc::new(RefCell::new(0));
+    let h = heard.clone();
+    host.set_receive_callback(Box::new(move |_, _, _| *h.borrow_mut() += 1));
+    assert!(host.start_host(port));
+    let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+    other.set_read_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
+    let poll = |host: &mut UdpTransport| {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            host.poll();
+        }
+    };
+    // What version 1 sends to join, header and all, and what a later one might.
+    let mut hello = b"BFNW\x01\x00\x00\x00\x01\x00\x00\x00".to_vec();
+    hello.resize(24, 0);
+    hello[20] = 1;
+    hello[22] = 2;
+    hello.extend_from_slice(&[1, 0]);
+    let mut later = hello.clone();
+    later[4] = NET_VERSION as u8 + 1;
+    for (bytes, version) in [(&hello, 1), (&later, NET_VERSION + 1)] {
+        std::thread::sleep(std::time::Duration::from_millis(210)); // it answers now and then
+        assert!(other.send_to(bytes, ("127.0.0.1", port)).is_ok());
+        poll(&mut host);
+        assert_eq!(host.other_version(), Some(version));
+        let mut buf = [0u8; 100];
+        let (n, _) = other.recv_from(&mut buf).expect("the other one must hear which version this is");
+        assert_eq!((&buf[..4], buf[4]), (&b"BFNW"[..], NET_VERSION as u8));
+        // The other one's own such answer is not answered again.
+        buf[4] = version as u8;
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        other.send_to(&buf[..n], ("127.0.0.1", port)).unwrap();
+        poll(&mut host);
+        assert!(other.recv_from(&mut buf).is_err(), "two versions must not keep answering each other");
+    }
+    assert_eq!((host.peer_count(), *heard.borrow()), (0, 0), "nobody has joined");
 }

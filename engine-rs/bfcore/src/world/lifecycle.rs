@@ -211,9 +211,6 @@ impl<'c> World<'c> {
     pub fn clear_edit_callback(&mut self) {
         self.edit_cb = None;
     }
-    pub fn apply_remote_edit(&mut self, w: IVec3, b: BlockId) {
-        self.set_block_remote(w, b, true);
-    }
     pub fn set_extra(&mut self, x: &'c ContentExtra) {
         self.extra = Some(x);
     }

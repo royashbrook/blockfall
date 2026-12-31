@@ -801,7 +801,7 @@ impl<'c> World<'c> {
         changed
     }
 
-    fn materialize_resident_settlement_growth(
+    pub(super) fn materialize_resident_settlement_growth(
         &mut self,
         ax: i32,
         az: i32,

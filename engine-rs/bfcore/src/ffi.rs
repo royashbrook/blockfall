@@ -1431,6 +1431,12 @@ pub unsafe extern "C" fn bf_debug_stream_status(
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// The world itself, for tests that go through the real calls. Not part of the C API.
+#[doc(hidden)]
+pub unsafe fn world_of_engine<'a>(e: bf_engine) -> &'a mut World<'static> {
+    &mut engine_mut(e).expect("an engine").world
+}
+
 /// Borrow the Engine immutably from a `bf_engine`. None if null.
 fn engine_ref<'a>(e: bf_engine) -> Option<&'a Engine> {
     if e.is_null() {

@@ -61,33 +61,44 @@ chunk blobs (§1). Only edited/generated-then-touched chunks are stored; pure
 procedural chunks regenerate from seed (saves space, verified by determinism
 hash, Track C).
 
-## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 1)
+## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 2)
 
-Server-authoritative, custom reliability over UDP (spec §4.7). Bonjour
-discovery (`_blockfall._udp`). Three channels (`NetChannel`):
+The host owns the world (`session.rs`), over custom reliability on UDP (`net.rs`), on the
+home network only. Bonjour discovery (`_blockfall._udp`). Three channels (`NetChannel`):
 
 | Channel | Reliability | Carries |
 |---|---|---|
-| 0 ReliableOrdered | ack+resend, in-order | **block edits**, inventory ops, quest state, mode |
-| 1 ReliableUnordered | ack+resend | chunk stream blobs (§1), structure spawns |
-| 2 Unreliable | newest-wins, seq-gated | movement/creature position snapshots (20 Hz) |
+| 0 ReliableOrdered | ack+resend, in-order | everything but the two below |
+| 1 ReliableUnordered | ack+resend | nothing yet |
+| 2 Unreliable | newest-wins, seq-gated | where the players are (20 Hz) |
 
-Datagram header:
+Datagram header, 42 bytes, little-endian like everything here:
 ```
 char magic[4]='BFNW'; uint16 version; uint8 channel; uint8 flags;
-uint32 seq; uint32 ack; uint32 ack_bits;  // sliding-window reliability
-uint16 peer_id; uint16 payload_len;       // then payload
+uint32 seq; uint32 ack; uint128 ack_bits; // every packet up to ack, and bit k: ack+k+1
+uint32 from; uint32 to;                   // the two ends of this link, 0 = not known yet
+uint16 payload_len;                       // then payload
 ```
+Flags: 1 only the acks count, 2 the message goes on in the next packet, 128 "I speak this
+version". The first 8 bytes are the same in every version. A datagram of another version is
+answered with a bare header with flag 128 and does nothing else, so both players can be told
+to update. **Raise the version when anything here changes, and when the world generator
+does**: each side makes the untouched land itself.
 
-Packet types (payload `uint16 type` first): `HELLO`, `WELCOME`,
-`SNAPSHOT`(full), `DELTA`(since seq), `BLOCK_EDIT`, `INV_OP`, `QUEST_OP`,
-`CREATURE_STATE`, `CHUNK_DATA`, `PING/PONG`. Client prediction +
-reconciliation: client applies BLOCK_EDIT locally with a provisional tag,
-server echoes authoritative edit; client rolls back/forward on mismatch.
+At most 128 reliable packets of at most 1200 bytes are on their way per link. A message is
+at most 64 KiB.
 
-**Co-op consistency:** all authoritative edits serialize on the host Sim
-thread, so two clients editing the same block converge to the host's order.
-Convergence under 5% loss / 100 ms is a Track H exit-gate.
+| Message (`uint16 type` first) | From | Then |
+|---|---|---|
+| 1 Hello | guest | |
+| 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow |
+| 3 BlockEdit | both | `int32 x,y,z, uint16 block`; the host sends every edit on to all, in its own order |
+| 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
+| 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
+| 8 Got | guest | `uint32` bytes of chunk messages taken in; the host stays within 64 KiB of it |
+| 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified`, then found places `int32 x,z` |
+
+Nothing that arrives is trusted: a message that is cut short or out of range does nothing.
 
 ## 4. Render vertex layout  (FROZEN — Tracks D mesher ↔ E renderer)
 

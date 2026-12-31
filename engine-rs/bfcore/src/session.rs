@@ -1,50 +1,31 @@
-//! bfcore: co-op session / replication (Track H, Rust port of session.hpp).
+//! bfcore: playing together in one world.
 //!
-//! Server-authoritative. The HOST owns the authoritative World; clients run the
-//! same deterministic worldgen (same seed) so only EDITS and player positions
-//! are networked. Terrain regenerates locally, so there is no chunk streaming
-//! over the wire.
+//! The HOST owns the world. Clients make the untouched land themselves, from the same seed,
+//! so only what players changed goes over the network: every changed chunk after joining,
+//! nearest to home first, and every block from then on.
 //!
-//! Consistency: every block edit funnels through the host, which applies edits
-//! in arrival order and broadcasts the authoritative result to ALL clients, so
-//! two clients editing the same block converge to the host's order.
+//! Every block edit goes through the host, which applies them in the order they arrive and
+//! sends the result to ALL clients, so two clients who edit the same block end up with the
+//! host's order. Chunks travel in the same ordered stream as the edits and are read at the
+//! moment they are sent, so a chunk never brings back an older block.
 //!
-//! Transport-agnostic: `NetSession` emits payloads through a `sender` callback
-//! and is fed delivered payloads via `on_payload()`. The app wires these to the
-//! UDP `ReliableEndpoint`s (net.rs); tests wire them to an in-memory lossy link.
+//! `NetSession` sends through a callback and is fed through `on_payload()`. The app wires
+//! it to the `UdpTransport` in net.rs, tests to a link in memory. The messages are listed at
+//! `PktType`. Nothing that arrives is trusted.
 //!
-//! ## Wire format (matches session.hpp byte-for-byte, all little-endian)
-//!
-//! Every payload starts with a uint16 packet type:
-//!   Hello    = 1  : (no body)
-//!   Welcome  = 2  : uint64 seed, uint8 mode
-//!   BlockEdit= 3  : IVec3 (3x int32), BlockId (uint16)        -> 12 + 2 bytes
-//!   PlayerPos= 4  : float x, y, z, yaw                        -> 16 bytes
-//!   Snapshot = 5  : (reserved; not currently emitted)
-//!
-//! ## Borrow model
-//!
-//! Unlike the C++ (which stores a `World&`), this `NetSession` does NOT hold a
-//! reference to the World. Methods that touch the world take `&mut World` as a
-//! parameter. This sidesteps the self-referential-struct problem entirely with
-//! zero `unsafe`: the FFI layer owns both the World and the session and passes
-//! `&mut world` into each session call.
-//!
-//! Local edits still need to replicate. The C++ installs a World edit callback
-//! in the session ctor; here the session owns a shared `local_edits` queue and
-//! `install_edit_callback()` wires a boxed World closure that pushes edits into
-//! it. `drain_local_edits(&mut world)` flushes the queue and replicates each one
-//! (host broadcasts; client sends to host). The FFI layer calls it each frame.
+//! The session does NOT hold on to the World: every method that needs it takes `&mut World`.
+//! Local edits reach it through a shared queue that the World's edit callback fills, see
+//! `install_edit_callback()`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::abi::{
     bf_entity_draw, bf_entity_role_action, bf_game_mode, bf_player_appearance, bf_vec3,
 };
 use crate::net::NetChannel;
-use crate::types::{BlockId, IVec3};
+use crate::types::{BlockId, ChunkCoord, IVec3};
 use crate::world::World;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,18 +34,29 @@ pub enum NetRole {
     Client,
 }
 
-/// Application packet types (first 2 bytes of every payload). Matches `PktType`.
+/// The first two bytes of every message.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u16)]
 enum PktType {
+    /// Client: may I join?
     Hello = 1,
+    /// Host: u64 seed, u8 mode, u32 how many chunks are coming.
     Welcome = 2,
+    /// 3x i32 position, u16 block.
     BlockEdit = 3,
-    PlayerPos = 4,
-    #[allow(dead_code)]
-    Snapshot = 5,
     PlayerState = 6,
+    /// Host: a changed chunk, see PaletteChunk::pack.
+    Chunk = 7,
+    /// Client: u32 how many bytes of chunks it has taken in so far.
+    Got = 8,
+    /// Host: villages and places, see World::pack_places.
+    Places = 9,
 }
+
+/// Bytes of chunks on their way to one client. The next ones wait until it has taken these
+/// in, so a slow network or a slow Mac gets them slowly, and edits never queue behind more
+/// than this.
+const CHUNKS_AHEAD: u32 = 64 * 1024;
 
 impl PktType {
     fn from_u16(v: u16) -> Option<PktType> {
@@ -72,31 +64,29 @@ impl PktType {
             1 => Some(PktType::Hello),
             2 => Some(PktType::Welcome),
             3 => Some(PktType::BlockEdit),
-            4 => Some(PktType::PlayerPos),
-            5 => Some(PktType::Snapshot),
             6 => Some(PktType::PlayerState),
+            7 => Some(PktType::Chunk),
+            8 => Some(PktType::Got),
+            9 => Some(PktType::Places),
             _ => None,
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// little-endian payload writer/reader (match PktWriter/PktReader).
-// The C++ `put(T)` writes the raw struct bytes; on the little-endian targets we
-// support (arm64/x86_64) this equals the explicit LE encoding below, so the
-// wire bytes are identical.
+// Little-endian writer and reader.
 // ---------------------------------------------------------------------------
 struct PktWriter {
     buf: Vec<u8>,
 }
 impl PktWriter {
-    fn new() -> PktWriter {
-        PktWriter { buf: Vec::new() }
-    }
-    fn put_type(&mut self, t: PktType) {
-        self.put_u16(t as u16);
+    fn new(t: PktType) -> PktWriter {
+        PktWriter { buf: (t as u16).to_le_bytes().to_vec() }
     }
     fn put_u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn put_u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
     fn put_u64(&mut self, v: u64) {
@@ -109,54 +99,46 @@ impl PktWriter {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
     fn put_ivec3(&mut self, v: IVec3) {
-        self.buf.extend_from_slice(&v.x.to_le_bytes());
-        self.buf.extend_from_slice(&v.y.to_le_bytes());
-        self.buf.extend_from_slice(&v.z.to_le_bytes());
+        for n in [v.x, v.y, v.z] {
+            self.buf.extend_from_slice(&n.to_le_bytes());
+        }
     }
 }
 
 struct PktReader<'a> {
     p: &'a [u8],
-    pos: usize,
 }
 impl<'a> PktReader<'a> {
     fn new(s: &'a [u8]) -> PktReader<'a> {
-        PktReader { p: s, pos: 0 }
+        PktReader { p: s }
     }
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.pos + n > self.p.len() {
-            return None;
-        }
-        let s = &self.p[self.pos..self.pos + n];
-        self.pos += n;
-        Some(s)
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.p.split_first_chunk::<N>()?;
+        self.p = rest;
+        Some(*head)
     }
     fn get_u16(&mut self) -> Option<u16> {
-        let s = self.take(2)?;
-        Some(u16::from_le_bytes([s[0], s[1]]))
+        self.take().map(u16::from_le_bytes)
+    }
+    fn get_u32(&mut self) -> Option<u32> {
+        self.take().map(u32::from_le_bytes)
     }
     fn get_u64(&mut self) -> Option<u64> {
-        let s = self.take(8)?;
-        Some(u64::from_le_bytes(s.try_into().unwrap()))
+        self.take().map(u64::from_le_bytes)
     }
     fn get_u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
+        self.take::<1>().map(|b| b[0])
     }
+    /// A number that is one: these end up as positions on the screen.
     fn get_f32(&mut self) -> Option<f32> {
-        let s = self.take(4)?;
-        Some(f32::from_le_bytes(s.try_into().unwrap()))
+        self.take().map(f32::from_le_bytes).filter(|v| v.is_finite())
     }
     fn get_ivec3(&mut self) -> Option<IVec3> {
-        let x = i32::from_le_bytes(self.take(4)?.try_into().unwrap());
-        let y = i32::from_le_bytes(self.take(4)?.try_into().unwrap());
-        let z = i32::from_le_bytes(self.take(4)?.try_into().unwrap());
-        Some(IVec3 { x, y, z })
+        let mut n = || self.take().map(i32::from_le_bytes);
+        Some(IVec3 { x: n()?, y: n()?, z: n()? })
     }
-    /// Read the leading packet type. Mirrors `PktReader::type()` (returns 0 on a
-    /// truncated read; from_u16(0) is None so the switch hits the default arm).
     fn pkt_type(&mut self) -> Option<PktType> {
-        let t = self.get_u16().unwrap_or(0);
-        PktType::from_u16(t)
+        PktType::from_u16(self.get_u16()?)
     }
 }
 
@@ -178,17 +160,35 @@ struct RemotePlayer {
     action_progress: f32,
 }
 
-/// Server-authoritative co-op session. See module docs for the borrow model.
+/// What the host keeps about a client who joined.
+#[derive(Default)]
+struct Guest {
+    to_send: Vec<ChunkCoord>, // the last one goes first
+    sent: u32,                // bytes of chunks, wrapping
+    got: u32,
+}
+
+/// See the top of this file.
 pub struct NetSession {
     role: NetRole,
     sender: Option<Sender>,
     peers: Vec<u16>,
-    joined_peers: HashSet<u16>,
     remote: HashMap<u16, RemotePlayer>,
     local_edits: LocalEditQueue,
     snap_timer: f64,
-    joined: bool,
     local_appearance: bf_player_appearance,
+
+    // As a host.
+    guests: HashMap<u16, Guest>,
+    places: Vec<u8>, // as the guests know them
+    places_timer: f64,
+
+    // As a client.
+    joined: bool,
+    chunks_coming: u32,
+    chunks_here: u32,
+    got: u32, // bytes, see PktType::Got
+    got_told: u32,
 }
 
 impl NetSession {
@@ -197,12 +197,18 @@ impl NetSession {
             role,
             sender: None,
             peers: Vec::new(),
-            joined_peers: HashSet::new(),
             remote: HashMap::new(),
             local_edits: Rc::new(RefCell::new(Vec::new())),
             snap_timer: 0.0,
-            joined: false,
             local_appearance: bf_player_appearance::default(),
+            guests: HashMap::new(),
+            places: Vec::new(),
+            places_timer: 0.0,
+            joined: false,
+            chunks_coming: 0,
+            chunks_here: 0,
+            got: 0,
+            got_told: 0,
         }
     }
 
@@ -211,7 +217,6 @@ impl NetSession {
     }
 
     /// Install the World edit callback that funnels local edits into our queue.
-    /// Mirrors the C++ `world_.set_edit_callback(...)` in the NetSession ctor.
     /// Must be called once after construction (the FFI layer does this).
     pub fn install_edit_callback(&self, world: &mut World) {
         let q = self.local_edits.clone();
@@ -228,6 +233,14 @@ impl NetSession {
         self.joined
     }
 
+    /// How much of the host's world a client has, 0 to 1.
+    pub fn arrived(&self) -> f32 {
+        if self.chunks_here >= self.chunks_coming {
+            return 1.0;
+        }
+        self.chunks_here as f32 / self.chunks_coming as f32
+    }
+
     pub fn peer_count(&self) -> u32 {
         self.peers.len() as u32
     }
@@ -237,14 +250,14 @@ impl NetSession {
     pub fn on_peer_join(&mut self, peer: u16) {
         self.peers.push(peer);
         if self.role == NetRole::Client {
-            self.send_to(peer, NetChannel::ReliableOrdered, &Self::hello());
+            self.send_to(peer, NetChannel::ReliableOrdered, &PktWriter::new(PktType::Hello).buf);
         }
     }
 
     #[allow(dead_code)]
     pub fn on_peer_leave(&mut self, peer: u16, world: &mut World) {
         self.peers.retain(|&p| p != peer);
-        self.joined_peers.remove(&peer);
+        self.guests.remove(&peer);
         self.remote.remove(&peer);
         self.rebuild_avatars(world);
     }
@@ -257,160 +270,165 @@ impl NetSession {
             self.peers.push(peer);
         }
         let mut r = PktReader::new(data);
-        let kind = r.pkt_type();
-        if !self.in_the_same_world() && kind != Some(PktType::Welcome) {
-            return;
-        }
-        match kind {
-            Some(PktType::Hello) => {
-                // Host welcomes the client with the seed (+ mode) so it can gen
-                // the identical world locally.
-                if self.role == NetRole::Host {
-                    self.joined_peers.insert(peer);
-                    let w = Self::welcome(world);
-                    self.send_to(peer, NetChannel::ReliableOrdered, &w);
-                }
+        let Some(kind) = r.pkt_type() else { return };
+        // What was built here before this arrived was built first, so it goes out first.
+        self.drain_local_edits(world);
+        // A message that is cut short does nothing: the readers below all return None.
+        let _ = match (self.role, kind) {
+            (NetRole::Host, PktType::Hello) => self.on_hello(peer, world),
+            (NetRole::Client, PktType::Welcome) => self.on_welcome(r, world),
+            (NetRole::Host, _) if !self.guests.contains_key(&peer) => None,
+            (NetRole::Client, _) if !self.joined => None,
+            (_, PktType::BlockEdit) => self.on_block_edit(r, world),
+            (_, PktType::PlayerState) => self.on_player_state(peer, r, world),
+            (NetRole::Host, PktType::Got) => self.on_got(peer, r),
+            (NetRole::Client, PktType::Chunk) => {
+                world.take_chunk(r.p);
+                self.chunks_here += 1;
+                self.got = self.got.wrapping_add(r.p.len() as u32);
+                Some(())
             }
-            Some(PktType::Welcome) => {
-                if self.role != NetRole::Client {
-                    return;
-                }
-                let seed = match r.get_u64() {
-                    Some(s) => s,
-                    None => return, // ignore truncated packets
-                };
-                let mode = match r.get_u8() {
-                    Some(m) => m,
-                    None => return,
-                };
-                self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
-                // Built a moment ago, but at home.
-                self.local_edits.borrow_mut().clear();
+            (NetRole::Client, PktType::Places) => {
+                world.take_places(r.p);
+                Some(())
             }
-            Some(PktType::BlockEdit) => {
-                if self.role == NetRole::Host && !self.joined_peers.contains(&peer) {
-                    return;
-                }
-                let w = match r.get_ivec3() {
-                    Some(v) => v,
-                    None => return, // truncated: don't corrupt the world
-                };
-                let b = match r.get_u16() {
-                    Some(v) => v,
-                    None => return,
-                };
-                world.apply_remote_edit(w, b); // authoritative apply, no re-fire
-                if self.role == NetRole::Host {
-                    self.broadcast_edit(w, b); // relay to everyone
-                }
-            }
-            Some(PktType::PlayerPos) => {
-                // Zero-init + checked reads: a short packet must never leave
-                // NaN/garbage here (these floats become GPU vertex positions).
-                let x = match r.get_f32() {
-                    Some(v) => v,
-                    None => return,
-                };
-                let y = match r.get_f32() {
-                    Some(v) => v,
-                    None => return,
-                };
-                let z = match r.get_f32() {
-                    Some(v) => v,
-                    None => return,
-                };
-                let yaw = match r.get_f32() {
-                    Some(v) => v,
-                    None => return,
-                };
-                self.remote.insert(peer, RemotePlayer {
-                    x, y, z, yaw, appearance: bf_player_appearance::default(),
-                    moving: false, action: 0, action_progress: 0.0,
-                });
-                self.rebuild_avatars(world);
-            }
-            Some(PktType::PlayerState) => {
-                if self.role == NetRole::Host && !self.joined_peers.contains(&peer) {
-                    return;
-                }
-                let claimed_origin = match r.get_u16() { Some(v) => v, None => return };
-                let x = match r.get_f32() { Some(v) => v, None => return };
-                let y = match r.get_f32() { Some(v) => v, None => return };
-                let z = match r.get_f32() { Some(v) => v, None => return };
-                let yaw = match r.get_f32() { Some(v) => v, None => return };
-                let mut appearance = match Self::read_appearance(&mut r) { Some(v) => v, None => return };
-                // Appended animation fields are optional so v29 peers remain
-                // compatible: older packets simply render an idle avatar.
-                let moving = r.get_u8().unwrap_or(0) != 0;
-                let action = r.get_u8().unwrap_or(0) as u32;
-                let action_progress = r.get_f32().unwrap_or(0.0).clamp(0.0, 1.0);
-                // v30 armor metadata is appended after the v29 packet, so old
-                // peers remain readable and simply render no equipment.
-                appearance._reserved[0] = r.get_u8().unwrap_or(0);
-                appearance._reserved[1] = r.get_u8().unwrap_or(0);
-                // Clients cannot spoof another peer id. The host assigns the
-                // transport id, then relays that canonical state to all others.
-                let origin = if self.role == NetRole::Host { peer } else { claimed_origin };
-                self.remote.insert(origin, RemotePlayer {
-                    x, y, z, yaw, appearance, moving, action, action_progress,
-                });
-                if self.role == NetRole::Host {
-                    let relay = Self::player_state(
-                        origin, x, y, z, yaw, appearance, moving, action, action_progress,
-                    );
-                    let peers = self.peers.clone();
-                    for target in peers {
-                        if target != peer && self.joined_peers.contains(&target) {
-                            self.send_to(target, NetChannel::Unreliable, &relay);
-                        }
-                    }
-                }
-                self.rebuild_avatars(world);
-            }
-            _ => {}
-        }
+            _ => None,
+        };
     }
 
-    /// Per-frame tick. Flushes pending local edits then, at 20 Hz, sends a
-    /// player-position snapshot to every peer. `dt` is in seconds.
+    fn on_hello(&mut self, peer: u16, world: &World) -> Option<()> {
+        let guest = Guest { to_send: world.changed_chunks(), ..Guest::default() };
+        let mut w = PktWriter::new(PktType::Welcome);
+        w.put_u64(world.world_seed());
+        w.put_u8(world.mode() as u8);
+        w.put_u32(guest.to_send.len() as u32);
+        self.guests.insert(peer, guest);
+        self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
+        self.send_to(peer, NetChannel::ReliableOrdered, &Self::places(world));
+        Some(())
+    }
+
+    fn on_welcome(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
+        let (seed, mode, coming) = (r.get_u64()?, r.get_u8()?, r.get_u32()?);
+        self.joined = world.join_world(seed, Self::game_mode_from_u8(mode));
+        self.chunks_coming = coming;
+        // Built a moment ago, but at home.
+        self.local_edits.borrow_mut().clear();
+        Some(())
+    }
+
+    fn on_block_edit(&mut self, mut r: PktReader, world: &mut World) -> Option<()> {
+        let (w, b) = (r.get_ivec3()?, r.get_u16()?);
+        if world.apply_remote_edit(w, b) && self.role == NetRole::Host {
+            self.broadcast_edit(w, b); // to everyone, also to who made it: this is the order
+        }
+        Some(())
+    }
+
+    fn on_got(&mut self, peer: u16, mut r: PktReader) -> Option<()> {
+        self.guests.get_mut(&peer)?.got = r.get_u32()?;
+        Some(())
+    }
+
+    fn on_player_state(&mut self, peer: u16, mut r: PktReader, world: &mut World) -> Option<()> {
+        let claimed_origin = r.get_u16()?;
+        let (x, y, z, yaw) = (r.get_f32()?, r.get_f32()?, r.get_f32()?, r.get_f32()?);
+        if [x, y, z].iter().any(|v| v.abs() > 100_000.0) {
+            return None; // nowhere in this world
+        }
+        let mut appearance = Self::read_appearance(&mut r)?;
+        let moving = r.get_u8()? != 0;
+        let action = u32::from(r.get_u8()?);
+        let action_progress = r.get_f32()?.clamp(0.0, 1.0);
+        appearance._reserved = [r.get_u8()?, r.get_u8()?]; // armor
+        // Clients can't speak for each other: the host goes by who sent it, and passes it
+        // on to all others.
+        let origin = if self.role == NetRole::Host { peer } else { claimed_origin };
+        let player = RemotePlayer { x, y, z, yaw, appearance, moving, action, action_progress };
+        self.remote.insert(origin, player);
+        if self.role == NetRole::Host {
+            let relay = Self::player_state(origin, player);
+            let others: Vec<u16> = self.guests.keys().copied().filter(|&p| p != peer).collect();
+            for p in others {
+                self.send_to(p, NetChannel::Unreliable, &relay);
+            }
+        }
+        self.rebuild_avatars(world);
+        Some(())
+    }
+
+    /// Per-frame tick, `dt` in seconds: local edits, chunks a guest still misses, and at
+    /// 20 Hz where this player is.
     pub fn update(&mut self, dt: f64, world: &mut World) {
-        // Replicate any local edits captured since the last call. The C++ fires
-        // these synchronously from set_block_internal; here they queue and we
-        // drain them each tick (still in edit order).
         self.drain_local_edits(world);
         if !self.in_the_same_world() {
             return;
         }
+        self.send_chunks(world);
+        self.send_places(dt, world);
+        if self.got != self.got_told {
+            self.got_told = self.got;
+            let mut w = PktWriter::new(PktType::Got);
+            w.put_u32(self.got);
+            self.send_to_all(NetChannel::ReliableOrdered, &w.buf);
+        }
 
         self.snap_timer += dt;
         if self.snap_timer < 0.05 {
-            return; // 20 Hz position updates
+            return;
         }
         self.snap_timer = 0.0;
         let (x, y, z, yaw) = world.get_player();
         let (moving, action, action_progress) = world.player_animation_state();
-        let w = Self::player_state(
-            0, x, y, z, yaw, self.local_appearance, moving, action, action_progress,
-        );
-        let peers = self.peers.clone();
-        for p in peers {
-            self.send_to(p, NetChannel::Unreliable, &w);
+        let me = RemotePlayer {
+            x, y, z, yaw, appearance: self.local_appearance, moving, action, action_progress,
+        };
+        self.send_to_all(NetChannel::Unreliable, &Self::player_state(0, me));
+    }
+
+    /// The next chunks for every guest who misses some.
+    fn send_chunks(&mut self, world: &World) {
+        let Some(send) = self.sender.as_mut() else { return };
+        for (&peer, guest) in self.guests.iter_mut() {
+            while guest.sent.wrapping_sub(guest.got) < CHUNKS_AHEAD {
+                let Some(cc) = guest.to_send.pop() else { break };
+                let Some(chunk) = world.pack_chunk(cc) else { continue };
+                guest.sent = guest.sent.wrapping_add(chunk.len() as u32);
+                let mut w = PktWriter::new(PktType::Chunk);
+                w.buf.extend_from_slice(&chunk);
+                send(peer, NetChannel::ReliableOrdered, &w.buf);
+            }
         }
     }
 
-    /// Flush the local-edit queue, replicating each edit. Public so the FFI
-    /// layer (and tests) can force a drain right after a local edit, matching
-    /// the C++ synchronous fire-on-edit behaviour.
-    pub fn drain_local_edits(&mut self, _world: &mut World) {
-        let edits: Vec<(IVec3, BlockId)> = {
-            let mut q = self.local_edits.borrow_mut();
-            std::mem::take(&mut *q)
-        };
-        if !self.in_the_same_world() {
+    /// Tell the guests when a village has grown or a place was found.
+    fn send_places(&mut self, dt: f64, world: &World) {
+        self.places_timer += dt;
+        if self.guests.is_empty() || self.places_timer < 1.0 {
             return;
         }
-        for (w, b) in edits {
-            self.on_local_edit(w, b);
+        self.places_timer = 0.0;
+        let places = Self::places(world);
+        if places != self.places {
+            self.send_to_all(NetChannel::ReliableOrdered, &places);
+            self.places = places;
+        }
+    }
+
+    fn places(world: &World) -> Vec<u8> {
+        let mut w = PktWriter::new(PktType::Places);
+        w.buf.extend_from_slice(&world.pack_places());
+        w.buf
+    }
+
+    /// Flush the local-edit queue, replicating each edit. Public so the FFI
+    /// layer (and tests) can force a drain right after a local edit.
+    pub fn drain_local_edits(&mut self, _world: &mut World) {
+        let edits = std::mem::take(&mut *self.local_edits.borrow_mut());
+        if self.in_the_same_world() {
+            for (w, b) in edits {
+                self.broadcast_edit(w, b); // a client has one peer, the host
+            }
         }
     }
 
@@ -422,45 +440,11 @@ impl NetSession {
         self.role == NetRole::Host || self.joined
     }
 
-    fn on_local_edit(&mut self, w: IVec3, b: BlockId) {
-        if self.role == NetRole::Host {
-            self.broadcast_edit(w, b);
-        } else {
-            // client -> host
-            let peers = self.peers.clone();
-            for p in peers {
-                self.send_block_edit(p, w, b);
-            }
-        }
-    }
-
     fn broadcast_edit(&mut self, w: IVec3, b: BlockId) {
-        let peers = self.peers.clone();
-        for p in peers {
-            self.send_block_edit(p, w, b);
-        }
-    }
-
-    fn send_block_edit(&mut self, peer: u16, w: IVec3, b: BlockId) {
-        let mut pw = PktWriter::new();
-        pw.put_type(PktType::BlockEdit);
+        let mut pw = PktWriter::new(PktType::BlockEdit);
         pw.put_ivec3(w);
         pw.put_u16(b);
-        self.send_to(peer, NetChannel::ReliableOrdered, &pw.buf);
-    }
-
-    fn hello() -> Vec<u8> {
-        let mut w = PktWriter::new();
-        w.put_type(PktType::Hello);
-        w.buf
-    }
-
-    fn welcome(world: &World) -> Vec<u8> {
-        let mut w = PktWriter::new();
-        w.put_type(PktType::Welcome);
-        w.put_u64(world.world_seed());
-        w.put_u8(world.mode() as u8);
-        w.buf
+        self.send_to_all(NetChannel::ReliableOrdered, &pw.buf);
     }
 
     fn put_appearance(w: &mut PktWriter, a: bf_player_appearance) {
@@ -479,34 +463,35 @@ impl NetSession {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn player_state(
-        origin: u16,
-        x: f32,
-        y: f32,
-        z: f32,
-        yaw: f32,
-        appearance: bf_player_appearance,
-        moving: bool,
-        action: u32,
-        action_progress: f32,
-    ) -> Vec<u8> {
-        let mut w = PktWriter::new();
-        w.put_type(PktType::PlayerState);
+    fn player_state(origin: u16, p: RemotePlayer) -> Vec<u8> {
+        let mut w = PktWriter::new(PktType::PlayerState);
         w.put_u16(origin);
-        w.put_f32(x); w.put_f32(y); w.put_f32(z); w.put_f32(yaw);
-        Self::put_appearance(&mut w, appearance);
-        w.put_u8(u8::from(moving));
-        w.put_u8(action.min(u8::MAX as u32) as u8);
-        w.put_f32(action_progress.clamp(0.0, 1.0));
-        w.put_u8(appearance._reserved[0]);
-        w.put_u8(appearance._reserved[1]);
+        for v in [p.x, p.y, p.z, p.yaw] {
+            w.put_f32(v);
+        }
+        Self::put_appearance(&mut w, p.appearance);
+        w.put_u8(u8::from(p.moving));
+        w.put_u8(p.action.min(u8::MAX as u32) as u8);
+        w.put_f32(p.action_progress.clamp(0.0, 1.0));
+        w.put_u8(p.appearance._reserved[0]);
+        w.put_u8(p.appearance._reserved[1]);
         w.buf
     }
 
     fn send_to(&mut self, peer: u16, ch: NetChannel, d: &[u8]) {
         if let Some(s) = self.sender.as_mut() {
             s(peer, ch, d);
+        }
+    }
+
+    /// To every guest, or as a client to the host.
+    fn send_to_all(&mut self, ch: NetChannel, d: &[u8]) {
+        let all: Vec<u16> = match self.role {
+            NetRole::Host => self.guests.keys().copied().collect(),
+            NetRole::Client => self.peers.clone(),
+        };
+        for p in all {
+            self.send_to(p, ch, d);
         }
     }
 
@@ -558,25 +543,26 @@ mod tests {
     use super::*;
 
     fn edit_packet(w: IVec3, b: BlockId) -> Vec<u8> {
-        let mut p = PktWriter::new();
-        p.put_type(PktType::BlockEdit);
+        let mut p = PktWriter::new(PktType::BlockEdit);
         p.put_ivec3(w);
         p.put_u16(b);
         p.buf
     }
 
     fn welcome_packet(seed: u64) -> Vec<u8> {
-        let mut p = PktWriter::new();
-        p.put_type(PktType::Welcome);
+        let mut p = PktWriter::new(PktType::Welcome);
         p.put_u64(seed);
         p.put_u8(bf_game_mode::BF_MODE_CREATIVE as u8);
+        p.put_u32(0);
         p.buf
     }
 
     fn hello_packet() -> Vec<u8> {
-        let mut p = PktWriter::new();
-        p.put_type(PktType::Hello);
-        p.buf
+        PktWriter::new(PktType::Hello).buf
+    }
+
+    fn player(appearance: bf_player_appearance, action_progress: f32) -> RemotePlayer {
+        RemotePlayer { x: 1.0, y: 2.0, z: 3.0, yaw: 4.0, appearance, moving: true, action: 11, action_progress }
     }
 
     #[test]
@@ -621,9 +607,7 @@ mod tests {
             mouth: 4, eye_style: 3, eye_color: 2, head_shape: 1,
             body_shape: 9, _reserved: [0; 2],
         };
-        let packet = NetSession::player_state(
-            42, 1.0, 2.0, 3.0, 4.0, appearance, true, 11, 0.625,
-        );
+        let packet = NetSession::player_state(42, player(appearance, 0.625));
         let mut reader = PktReader::new(&packet);
         assert_eq!(reader.pkt_type(), Some(PktType::PlayerState));
         assert_eq!(reader.get_u16(), Some(42));
@@ -655,9 +639,7 @@ mod tests {
             mouth: 7, eye_style: 8, eye_color: 9, head_shape: 1,
             body_shape: 2, _reserved: [0x7, 0x2A],
         };
-        let spoofed = NetSession::player_state(
-            999, 10.0, 11.0, 12.0, 1.5, appearance, true, 11, 0.5,
-        );
+        let spoofed = NetSession::player_state(999, player(appearance, 0.5));
         session.on_payload(7, NetChannel::Unreliable, &spoofed, &mut world);
 
         assert_eq!(session.remote.get(&7).unwrap().appearance, appearance);
@@ -670,18 +652,6 @@ mod tests {
         let mut reader = PktReader::new(&outbound[0].1);
         assert_eq!(reader.pkt_type(), Some(PktType::PlayerState));
         assert_eq!(reader.get_u16(), Some(7));
-    }
-
-    #[test]
-    fn legacy_player_position_uses_safe_default_appearance() {
-        let mut world = World::new(None);
-        world.init_world(123);
-        let mut session = NetSession::new(NetRole::Host);
-        let mut p = PktWriter::new();
-        p.put_type(PktType::PlayerPos);
-        for v in [1.0, 2.0, 3.0, 4.0] { p.put_f32(v); }
-        session.on_payload(7, NetChannel::Unreliable, &p.buf, &mut world);
-        assert_eq!(session.remote.get(&7).unwrap().appearance, bf_player_appearance::default());
     }
 
     /// Until the host has let us in, all it hears is that we would like to come. That also

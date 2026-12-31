@@ -115,10 +115,10 @@ fn coop_join_replicate_converge() {
     };
 
     let mut eps: Vec<ReliableEndpoint> = vec![
-        ReliableEndpoint::new(make_sink(1), 0),
-        ReliableEndpoint::new(make_sink(0), 1),
-        ReliableEndpoint::new(make_sink(3), 0),
-        ReliableEndpoint::new(make_sink(2), 1),
+        ReliableEndpoint::new(make_sink(1)),
+        ReliableEndpoint::new(make_sink(0)),
+        ReliableEndpoint::new(make_sink(3)),
+        ReliableEndpoint::new(make_sink(2)),
     ];
 
     // Receivers push delivered payloads into a shared inbox tagged with which

@@ -173,6 +173,53 @@ impl PaletteChunk {
         out
     }
 
+    /// The blocks alone, small enough to send by the thousand: x, y, z, then runs of
+    /// (u16 block, u8 length - 1), layer by layer from the bottom, as land mostly is.
+    pub fn pack(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for v in [self.coord.x, self.coord.y, self.coord.z] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut run: Option<(BlockId, u8)> = None;
+        for n in 0..CHUNK_VOL {
+            let b = self.get(n % CHUNK_DIM, n / (CHUNK_DIM * CHUNK_DIM), n / CHUNK_DIM % CHUNK_DIM);
+            run = match run {
+                Some((same, more)) if same == b && more < u8::MAX => Some((b, more + 1)),
+                other => {
+                    other.into_iter().for_each(|r| Self::put_run(&mut out, r));
+                    Some((b, 0))
+                }
+            };
+        }
+        run.into_iter().for_each(|r| Self::put_run(&mut out, r));
+        out
+    }
+
+    fn put_run(out: &mut Vec<u8>, (b, more): (BlockId, u8)) {
+        out.extend_from_slice(&b.to_le_bytes());
+        out.push(more);
+    }
+
+    /// None unless it is exactly one chunk.
+    pub fn unpack(input: &[u8]) -> Option<PaletteChunk> {
+        let mut r = Reader::new(input);
+        let coord = ChunkCoord { x: r.i32()?, y: r.i32()?, z: r.i32()? };
+        let mut ch: Option<PaletteChunk> = None;
+        let mut n = 0;
+        while n < CHUNK_VOL {
+            let (b, len) = (r.u16()?, r.u8()? as usize + 1);
+            if n + len > CHUNK_VOL {
+                return None;
+            }
+            let ch = ch.get_or_insert_with(|| PaletteChunk::new(coord, b));
+            for n in n..n + len {
+                ch.set(n % CHUNK_DIM, n / (CHUNK_DIM * CHUNK_DIM), n / CHUNK_DIM % CHUNK_DIM, b);
+            }
+            n += len;
+        }
+        ch.filter(|_| r.pos == input.len())
+    }
+
     pub fn deserialize(input: &[u8]) -> Option<PaletteChunk> {
         let mut r = Reader::new(input);
         if r.take(4)? != b"BFCK" {

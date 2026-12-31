@@ -1,5 +1,5 @@
-//! Playing together keeps both players' worlds (#358). The ignored tests describe what
-//! is still missing and belong to #359. Two sessions are joined through the real
+//! Playing together: both players' worlds are kept (#358), and they see the same one (#359).
+//! Two sessions are joined through the real
 //! ReliableEndpoint state machine over in-memory queues, except where a test says socket.
 
 use bfcore::abi::*;
@@ -10,6 +10,7 @@ use bfcore::world::{self, World};
 use bfcore::worldgen::{self, TerrainGen};
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::os::raw::c_void;
 use std::rc::Rc;
 
@@ -78,7 +79,7 @@ fn session(role: NetRole, w: &mut World) -> (NetSession, Outbox) {
 
 fn endpoint(out: &Wire) -> (ReliableEndpoint, Inbox) {
     let o = out.clone();
-    let mut e = ReliableEndpoint::new(Box::new(move |d| o.borrow_mut().push(d.to_vec())), 1);
+    let mut e = ReliableEndpoint::new(Box::new(move |d| o.borrow_mut().push(d.to_vec())));
     let inbox: Inbox = Rc::new(RefCell::new(Vec::new()));
     let i = inbox.clone();
     e.set_receiver(Box::new(move |ch, d| i.borrow_mut().push((ch, d.to_vec()))));
@@ -100,6 +101,12 @@ struct Pair<'c> {
     to_guest: Wire,
     to_host: Wire,
     now: f64,
+    /// The link: how much gets lost, how many frames it takes, what is on its way.
+    loss: f64,
+    delay: usize,
+    air: VecDeque<(Vec<Vec<u8>>, Vec<Vec<u8>>)>,
+    dice: u64,
+    most_bytes: usize, // to the guest in one frame
 }
 
 impl<'c> Pair<'c> {
@@ -108,7 +115,12 @@ impl<'c> Pair<'c> {
         assert!(p.gs.joined(), "control: guest joined");
         p
     }
-    fn ask_to_join(mut host: World<'c>, mut guest: World<'c>) -> Pair<'c> {
+    fn ask_to_join(host: World<'c>, guest: World<'c>) -> Pair<'c> {
+        let mut p = Pair::new(host, guest);
+        p.pump(30);
+        p
+    }
+    fn new(mut host: World<'c>, mut guest: World<'c>) -> Pair<'c> {
         let (hs, ho) = session(NetRole::Host, &mut host);
         let (mut gs, go) = session(NetRole::Client, &mut guest);
         let to_guest: Wire = Default::default();
@@ -116,9 +128,7 @@ impl<'c> Pair<'c> {
         let (he, hi) = endpoint(&to_guest);
         let (ge, gi) = endpoint(&to_host);
         gs.on_peer_join(1);
-        let mut p = Pair { host, guest, hs, gs, ho, go, he, ge, hi, gi, to_guest, to_host, now: 0.0 };
-        p.pump(30);
-        p
+        Pair { host, guest, hs, gs, ho, go, he, ge, hi, gi, to_guest, to_host, now: 0.0, loss: 0.0, delay: 0, air: VecDeque::new(), dice: 88172645463325252, most_bytes: 0 }
     }
     fn pump(&mut self, n: usize) {
         for _ in 0..n {
@@ -133,8 +143,21 @@ impl<'c> Pair<'c> {
             }
             self.he.update(self.now);
             self.ge.update(self.now);
-            let a = std::mem::take(&mut *self.to_host.borrow_mut());
-            let b = std::mem::take(&mut *self.to_guest.borrow_mut());
+            let mut sent = [&self.to_host, &self.to_guest].map(|w| std::mem::take(&mut *w.borrow_mut()));
+            self.most_bytes = self.most_bytes.max(sent[1].iter().map(Vec::len).sum());
+            let (dice, loss) = (&mut self.dice, self.loss);
+            sent.iter_mut().for_each(|w| w.retain(|_| {
+                *dice ^= *dice << 13;
+                *dice ^= *dice >> 7;
+                *dice ^= *dice << 17;
+                (*dice % 1000) as f64 >= loss * 1000.0
+            }));
+            let [a, b] = sent;
+            self.air.push_back((a, b));
+            if self.air.len() <= self.delay {
+                continue;
+            }
+            let (a, b) = self.air.pop_front().unwrap();
             a.iter().for_each(|d| self.he.on_datagram(d));
             b.iter().for_each(|d| self.ge.on_datagram(d));
             for (ch, d) in std::mem::take(&mut *self.hi.borrow_mut()) {
@@ -154,7 +177,6 @@ fn home(w: &World) -> (i32, i32, i32) {
 
 /// The parent has a house. The child joins. Does the child see the house?
 #[test]
-#[ignore = "#359"]
 fn guest_sees_what_the_host_built_before_they_joined() {
     let c = registry();
     let mut host = new_world(&c);
@@ -171,6 +193,93 @@ fn guest_sees_what_the_host_built_before_they_joined() {
         world::BRICK,
         "the guest does not see anything built before they joined"
     );
+}
+
+/// The host's world is big: 1,500 changed chunks all over the planet, over a link that is
+/// slow and loses one packet in ten, while both go on building.
+#[test]
+fn the_whole_world_arrives_over_a_bad_link() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, y, z) = home(&host);
+    let far: Vec<_> = (0..1500i32).map(|i| (i * 7919 % 32768, 20 + i % 40, i * 104729 % 32768)).collect();
+    far.iter().for_each(|&(x, y, z)| host.debug_edit(x, y, z, world::BRICK));
+    let mut p = Pair::new(host, new_world(&c));
+    (p.loss, p.delay) = (0.1, 3);
+    p.pump(30);
+    // Both build while it arrives: next to each other, and in one of the far chunks.
+    for i in 0..40 {
+        p.host.debug_edit(x + i % 8, y + 8, z + i / 8, world::BRICK);
+        p.guest.debug_edit(x + i % 8, y + 9, z + i / 8, world::GLOW);
+        p.guest.debug_edit(far[0].0, far[0].1 + 1, far[0].2, world::GLOW);
+        p.pump(5);
+    }
+    let mut frames = 200;
+    while p.gs.arrived() < 1.0 && frames < 6000 {
+        p.pump(10);
+        frames += 10;
+    }
+    p.pump(100);
+    println!("{frames} frames, at most {} bytes in one", p.most_bytes);
+    let missing = far.iter().filter(|&&(x, y, z)| p.guest.debug_block_at(x, y, z) != world::BRICK).count();
+    assert_eq!(missing, 0, "of 1500 blocks the host placed all over the world, the guest misses {missing}");
+    // A chunk comes whole, not as one block in the air.
+    for &(x, y, z) in &far[..50] {
+        let corner = [x, y, z].map(|v| v.div_euclid(16) * 16);
+        let [h, g] = [&p.host, &p.guest].map(|w| solid_count(w, corner[0], corner[1], corner[2]));
+        assert_eq!(h, g, "the chunk at {corner:?}");
+    }
+    for i in 0..40 {
+        for dy in [8, 9] {
+            let at = (x + i % 8, y + dy, z + i / 8);
+            assert_eq!(p.host.debug_block_at(at.0, at.1, at.2), p.guest.debug_block_at(at.0, at.1, at.2), "at {at:?}");
+        }
+    }
+    assert_eq!(p.host.debug_block_at(far[0].0, far[0].1 + 1, far[0].2), world::GLOW);
+    assert_eq!(p.guest.debug_block_at(far[0].0, far[0].1 + 1, far[0].2), world::GLOW);
+    assert!(p.most_bytes < 200_000, "{} bytes in one frame would flood the wifi", p.most_bytes);
+}
+
+/// A village the host helped grow has workshops in chunks nobody changed by hand.
+#[test]
+fn a_village_that_grew_looks_the_same_to_the_guest() {
+    let c = registry();
+    let mut host = new_world(&c);
+    host.init_world(SEED);
+    let (x, _, z) = home(&host);
+    // The nearest village, not a city: those are complete from the start.
+    let (ax, az) = (0..).step_by(256).find_map(|r| {
+        let (kind, ax, az, _) = worldgen::worldgen_structure_near(x + r, z, SEED);
+        (worldgen::worldgen_settlement_near(ax, az, 1, SEED).is_some() && !worldgen::worldgen_is_city(kind)).then_some((ax, az))
+    }).unwrap();
+    let shape = |w: &mut World| -> Vec<u16> {
+        let mut blocks = Vec::new();
+        for cx in -1..=1 {
+            for cy in 0..4 {
+                for cz in -1..=1 {
+                    w.debug_generate_chunk_at(ax + cx * 16, cy * 16 + 8, az + cz * 16);
+                }
+            }
+        }
+        for dx in -12..12 {
+            for y in 0..64 {
+                blocks.extend((-12..12).map(|dz| w.debug_block_at(ax + dx, y, az + dz)));
+            }
+        }
+        blocks
+    };
+    let mut before = new_world(&c);
+    before.init_world(SEED);
+    host.debug_set_village_tier(ax, az, 2);
+    let mut p = Pair::join(host, new_world(&c));
+    let grown = shape(&mut p.host);
+    assert!(grown != shape(&mut before), "control: it grew");
+    assert!(shape(&mut p.guest) == grown, "the guest sees the village as it was");
+    // And again while they play, when the land is already there.
+    p.host.debug_set_village_tier(ax, az, 3);
+    p.pump(120);
+    assert_eq!(p.guest.debug_village_tier(ax, az), 3, "it grew again");
 }
 
 /// The child joins from inside their own world (J only works in a world), plays, quits.
@@ -301,10 +410,11 @@ fn nothing_is_written_to_a_guests_folder_while_they_visit() {
                 host.on_datagram(&buf[..n]);
             }
             for (_, payload) in std::mem::take(&mut *inbox.borrow_mut()) {
-                if payload == 1u16.to_le_bytes() {
+                if payload.starts_with(&1u16.to_le_bytes()) {
                     let mut welcome = 2u16.to_le_bytes().to_vec();
                     welcome.extend_from_slice(&SEED.to_le_bytes());
                     welcome.push(1);
+                    welcome.extend_from_slice(&0u32.to_le_bytes()); // no chunks
                     host.send(NetChannel::ReliableOrdered, &welcome);
                 }
             }
@@ -532,7 +642,6 @@ fn departed_guest_does_not_cost_the_host_frame_time() {
             let _ = sock.send_to(d, to);
             *s.borrow_mut() += 1;
         }),
-        1,
     );
     for i in 0..8192u32 {
         e.send(NetChannel::ReliableOrdered, &[(i & 255) as u8; 16]);
@@ -602,6 +711,7 @@ fn a_stranger_cannot_restart_the_guests_world() {
     let mut welcome = 2u16.to_le_bytes().to_vec();
     welcome.extend_from_slice(&999u64.to_le_bytes());
     welcome.push(1);
+    welcome.extend_from_slice(&0u32.to_le_bytes());
     p.gs.on_payload(2, NetChannel::ReliableOrdered, &welcome, &mut p.guest);
     assert_eq!(p.guest.world_seed(), SEED, "a packet from peer 2 (not the host) replaced the world");
 }
@@ -648,22 +758,23 @@ fn odd_payloads_never_panic() {
         frames(&mut host, 5);
     }
     let mut rng = 88172645463325252u64;
-    let mut e = ReliableEndpoint::new(Box::new(|_| {}), 1);
+    let mut e = ReliableEndpoint::new(Box::new(|_| {}));
     e.set_receiver(Box::new(|_, _| {}));
     for _ in 0..200_000 {
         rng ^= rng << 13;
         rng ^= rng >> 7;
         rng ^= rng << 17;
-        let mut d = vec![0u8; 24 + (rng >> 40) as usize % 24];
+        let mut d = vec![0u8; 42 + (rng >> 40) as usize % 24];
         d[..4].copy_from_slice(b"BFNW");
-        d[4] = 1;
+        d[4] = 2;
         d[6] = (rng % 5) as u8;
         d[7] = (rng >> 8) as u8 & 3;
         let seq = if rng & 1 == 0 { u32::MAX - (rng >> 50) as u32 % 4 } else { (rng >> 16) as u32 };
         d[8..12].copy_from_slice(&seq.to_le_bytes());
         d[12..16].copy_from_slice(&((rng >> 20) as u32).to_le_bytes());
-        d[16..20].copy_from_slice(&(rng as u32).to_le_bytes());
-        d[22] = (rng >> 30) as u8 % 40;
+        d[16..24].copy_from_slice(&rng.to_le_bytes());
+        d[32] = 1; // from the same end every time, or it would not listen
+        d[40] = (rng >> 30) as u8 % 40;
         e.on_datagram(&d);
     }
     e.update(1.0);

@@ -60,6 +60,7 @@ mod save_files;
 mod shadows;
 mod streaming;
 mod time;
+mod together;
 mod villages;
 
 pub(crate) use self::coords::WRAP_CHUNKS;
