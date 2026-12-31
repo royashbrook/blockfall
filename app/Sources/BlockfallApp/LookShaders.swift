@@ -522,7 +522,7 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         float3 tilt = lkNoise3(in.wp * 1.7) - 0.5, leaf = float3(0.0);
         // Bunches of leaves. Further off they are bigger, and gone before they would be smaller
         // than a pixel and sparkle.
-        float near = 1.0 - smoothstep(18.0, 48.0, dist), mid = 1.0 - smoothstep(60.0, 110.0, dist);
+        float near = 1.0 - smoothstep(14.0, 40.0, dist), mid = 1.0 - smoothstep(48.0, 92.0, dist);
         float gap = 0.0;
         float close = 1.0 - smoothstep(5.0, 13.0, dist);
         if (close > 0.0) {

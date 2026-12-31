@@ -334,7 +334,7 @@ private func move(_ stage: Stage, _ looks: [(id: String, name: String, look: Loo
                 before = t
                 if i >= 3 { lights[i - 3].pixels = [] }
                 if i >= 2 { compare(lights[i - 2].pixels, lights[i - 1].pixels, lights[i].pixels) }
-                if name == "day" ? i % (steps / 8) == 0 : (i >= steps / 2 && i < steps / 2 + 3), let c = cgImageFromTexture(t) {
+                if name == "day" ? i % (steps / 24) == 0 : (i >= steps / 2 && i < steps / 2 + 3), let c = cgImageFromTexture(t) {
                     pictures.append(c)
                 }
             }

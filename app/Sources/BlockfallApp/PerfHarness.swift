@@ -361,8 +361,6 @@ final class HarnessShadowCache {
     var cbuf: [UInt8] = []
 }
 private var gHarnessShadowCache = HarnessShadowCache()
-/// Call when one process opens a second world: the cache only follows the changes of one.
-func harnessForgetShadowVolume() { gHarnessShadowCache = HarnessShadowCache() }
 
 // Upload a world-voxel AABB [wlo,whi] into the toroidal fine+coarse textures, splitting at the
 // wrap seam on x/z (y does not wrap). Shared by the harness; mirrors Renderer.uploadToroidalRegion.

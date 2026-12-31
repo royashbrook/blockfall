@@ -561,7 +561,7 @@ final class UITests: NSObject {
                 for choice in Look.choices {
                     all(NSButton.self, in: menu).first { $0.title.hasSuffix(choice.name) }?.performClick(nil)
                     check(app.renderer.map { Look.id(of: $0.look) } == choice.id, "\(choice.name) must change the look at once")
-                    check(Look.id(of: Look.saved()) == choice.id, "\(choice.name) must be remembered")
+                    check(UserDefaults.standard.string(forKey: Look.key) == choice.id, "\(choice.name) must be remembered")
                 }
                 for choice in Look.choices { readable(choice.name, in: menu, name) }
                 for box in ["Show HUD", "VSync", "Music"] { readable(box, in: menu, name) }
