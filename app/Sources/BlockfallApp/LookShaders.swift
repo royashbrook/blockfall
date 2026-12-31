@@ -91,8 +91,10 @@ static float3 lkFar(LkLight L, float3 ray) {
     toward *= toward * toward * toward * toward;
     return mix(L.horizon, L.glow, toward * mix(0.35, 0.85, L.dusk));
 }
-static float lkHaze(constant LkTable& K, float dist, float y) {
-    float a = 1.0 - exp(-pow(dist / K.air.x, K.air.y));
+// y and eye: how high the place and the eye are. From high up you look through thinner air.
+static float lkHaze(constant LkTable& K, float dist, float y, float eye) {
+    float air = exp(-max((y + eye) * 0.5 - 24.0, 0.0) / 45.0);
+    float a = 1.0 - exp(-pow(dist * air / K.air.x, K.air.y));
     a *= 1.0 + K.air.z * exp(-max(y - 6.0, 0.0) * 0.12);
     return max(min(a, 1.0), smoothstep(225.0, 370.0, dist));
 }
@@ -133,14 +135,14 @@ static float2 lkPlace(texture3d<float> box, constant float4& at, float3 p, float
 }
 
 // The Grey: the finished colour drained onto the look's paper.
-static float3 lkGrey(LkNoises N, constant LkTable& K, float3 c, float sat, float3 wp, float3 n, float dist) {
+static float3 lkGrey(LkNoises N, constant LkTable& K, float3 c, float sat, float3 wp, float3 n, float dist, float night) {
     float s = sat * sqrt(sat);
     if (s > 0.995) return c;
     float l = sqrt(clamp(lkLuma(c), 0.0, 1.0));       // about as bright as it looks
     l = mix(0.24 + 0.66 * l, 0.30 + 0.58 * l, K.paper.w);
     float3 g = l * l * K.paper.rgb;
-    float near = K.paper.w * (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - smoothstep(0.50, 0.66, l));
-    if (near > 0.0) {                                  // pencil strokes in the shade
+    float near = K.paper.w * (1.0 - night) * (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - smoothstep(0.50, 0.66, l));
+    if (near > 0.0) {                                  // pencil strokes in the shade, by night all of it would be shade
         float2 uv = abs(n.y) > 0.7 ? wp.xz : float2(wp.x + wp.z, wp.y);
         float a = (uv.x + uv.y) * 2.6 + lkNoise(N, uv * 0.7) * 1.4;
         float stroke = 1.0 - smoothstep(0.10, 0.15 + dist * 0.010, abs(fract(a) - 0.5));
@@ -253,7 +255,7 @@ static float4 lkLand(LkNoises N, VOut in, constant WaterUniforms& wu, constant W
         col *= lkLit(K, L, n, lift, vis, in.lk.x, lamp, in.ao);
         if (wind.rainStrength > 0.01) col *= 1.0 - wind.rainStrength * (n.y > 0.5 ? 0.18 : 0.06);
     }
-    col = lkGrey(N, K, col, in.sat, in.worldPos, n, dist);
+    col = lkGrey(N, K, col, in.sat, in.worldPos, n, dist, L.night);
 
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
@@ -469,7 +471,7 @@ static float3 lkSky(LkNoises N, constant LkTable& K, float3 ray, float3 sd, floa
         uint h = c.x * 3141u ^ c.y * 16183u;
         float2 at = fract(g) - 0.5 - (lkHash3(h + 5u).xy - 0.5) * 0.5;
         sky += (1.0 - smoothstep(0.05, 0.17, length(at))) * step(0.955, lkHash(h)) * smoothstep(0.06, 0.22, ray.y)
-             * L.night * (0.35 + 0.65 * lkHash(h + 9u));
+             * (1.0 - smoothstep(0.9956, 0.9962, m)) * L.night * (0.35 + 0.65 * lkHash(h + 9u));
     }
 
     if (cloudsOn > 0.0 && cover > 0.02 && ray.y > 0.0) {
@@ -634,7 +636,7 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
         }
     }
     col += float3(in.col) * float3(0.34, 0.30, 0.32) * 0.10 * max(L.night, 1.0 - here.x);
-    col = lkGrey(N, K, col, float(in.info.y), in.wp, n, dist);
+    col = lkGrey(N, K, col, float(in.info.y), in.wp, n, dist, L.night);
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.wp.y)), 1.0);
 }
@@ -680,7 +682,7 @@ fragment float4 efmain(EOut in [[stage_in]],
     // A thin bright edge from the sky so that people and animals stand out.
     float rim = 1.0 - clamp(dot(n, -ray), 0.0, 1.0);
     body += (L.sky + L.sun * 0.25 * vis) * rim * rim * rim * clamp(n.y * 0.5 + 0.6, 0.0, 1.0) * 0.30 * here.x;
-    body = lkGrey(N, K, body, clamp(in.sat, 0.0, 1.0), in.worldPos, n, dist);
+    body = lkGrey(N, K, body, clamp(in.sat, 0.0, 1.0), in.worldPos, n, dist, L.night);
     return float4(mix(body, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y)), 1.0);
 }
 """
