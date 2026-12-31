@@ -213,6 +213,7 @@ enum PadChecks {
         root.showGame(saveDir: worlds.appendingPathComponent("Together"), fresh: true, seed: 24)
         guard let game = root.currentGame, let renderer = game.renderer else { check(false, "no game"); return }
         game.handleSceneDidBecomeActive()
+        let ownHome = home(renderer)
         func wait(_ until: () -> Bool) async -> Bool {
             for _ in 0..<300 where !until() {
                 var input = bf_frame_input()
@@ -244,9 +245,30 @@ enum PadChecks {
         check(await wait { renderer.together?.status.state == BF_NET_JOINED && renderer.othersConnected }, "back from the background they must be together again")
         _ = bf_net_stop(friend)
         check(await wait { !renderer.othersConnected }, "the friend must be gone")
-        check(await wait { says("stopped the game", in: game.hud) }, "a message must say that they left")
+        // Nothing is saved from here on: it says so by itself, and goes on saying it.
+        check(await wait { says("nothing you build here is saved", in: game.togetherOverlay) && !game.togetherOverlay.isHidden },
+              "it must say what it means that the friend has gone")
         picture(of: window, "friend-left")
+        press("Back")
+        game.setPaused(false)
+        for _ in 0..<2 {
+            check(await wait { says("Nothing you build here is saved", in: game.hud) }, "it must go on saying so")
+            await pause(3.5)
+        }
+        picture(of: window, "alone-in-a-friends-world")
+        // Home in one step, and it is their own world.
+        game.setPaused(true)
+        check(button("Save & Choose World", in: game.pauseOverlay) == nil, "the button may not say that it saves this world")
+        press("Go Home")
+        await pause(0.5)
+        check(root.currentGame != nil && root.currentGame !== game, "it must open their own world at once")
+        check(root.currentGame?.renderer?.together?.visiting == false, "and that is theirs again")
+        check(home(root.currentGame?.renderer) == ownHome && ownHome != "no home", "it must be the world they left, home was \(ownHome)")
         root.showWorldMenu()
+    }
+
+    private static func home(_ r: Renderer?) -> String {
+        r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
     }
 
     // ---- layouts -----------------------------------------------------------

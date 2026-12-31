@@ -5,6 +5,7 @@ import UIKit
 
 final class GameViewController: UIViewController {
     var onExitToWorlds: (() -> Void)?
+    var onGoHome: (() -> Void)?
 
     private let saveDir: URL
     private let freshWorld: Bool
@@ -86,7 +87,10 @@ final class GameViewController: UIViewController {
             self?.hud.setTouchControlSize(size)
             self?.pauseOverlay.showStatus("Touch controls: \(size.title)")
         }
-        pauseOverlay.onWorlds = { [weak self] in self?.exitToWorlds() }
+        pauseOverlay.onWorlds = { [weak self] in
+            guard let self else { return }
+            if self.pauseOverlay.visiting { self.goHome() } else { self.exitToWorlds() }
+        }
         pauseOverlay.onGraphics = { [weak self] in self?.showGraphicsSettings() }
         view.addSubview(pauseOverlay)
         togetherOverlay.translatesAutoresizingMaskIntoConstraints = false
@@ -150,8 +154,15 @@ final class GameViewController: UIViewController {
             }
             // Off into the friend's world, without a menu in the way.
             renderer.together?.onJoined = { [weak self] in
-                guard let self, !self.pauseOverlay.isHidden else { return }
-                self.setPaused(false)
+                guard let self else { return }
+                self.pauseOverlay.visiting = true
+                if !self.pauseOverlay.isHidden { self.setPaused(false) }
+            }
+            renderer.together?.onGoHome = { [weak self] in self?.goHome() }
+            // Whatever they are doing: nothing they build from here on is saved.
+            renderer.together?.onFriendGone = { [weak self] in
+                self?.setPaused(true)
+                self?.showTogether()
             }
             renderer.onReady = { [weak self] in
                 UIView.animate(withDuration: 0.25) {
@@ -282,14 +293,24 @@ final class GameViewController: UIViewController {
         leave()
     }
 
+    /// From a friend's world into their own, as it was when they left it.
+    private func goHome() {
+        closeGame()
+        onGoHome?()
+    }
+
     private func leave() {
+        closeGame()
+        onExitToWorlds?()
+    }
+
+    private func closeGame() {
         gameView?.isPaused = true
         gameView?.delegate = nil
         renderer?.shutdown()
         renderer = nil
         audio?.stop()
         deactivateAudioSession()
-        onExitToWorlds?()
     }
 
     func showGraphicsSettings() {

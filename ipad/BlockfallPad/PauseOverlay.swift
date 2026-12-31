@@ -167,6 +167,11 @@ final class PauseOverlay: CardOverlay {
 
     private let status = UILabel()
     private let touchSize = UISegmentedControl(items: TouchControlSize.allCases.map(\.title))
+    private lazy var worlds = makeButton("Save & Choose World", color: UIColor(red: 0.42, green: 0.45, blue: 0.54, alpha: 1))
+    /// A friend's world is not saved here, and home is one step away.
+    var visiting = false {
+        didSet { worlds.configuration?.title = visiting ? "Go Home" : "Save & Choose World" }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -214,7 +219,6 @@ final class PauseOverlay: CardOverlay {
         together.addTarget(self, action: #selector(togetherTapped), for: .touchUpInside)
         let graphics = makeButton("Visual Settings", color: UIColor(red: 0.20, green: 0.56, blue: 0.64, alpha: 1))
         graphics.addTarget(self, action: #selector(graphicsTapped), for: .touchUpInside)
-        let worlds = makeButton("Save & Choose World", color: UIColor(red: 0.42, green: 0.45, blue: 0.54, alpha: 1))
         worlds.addTarget(self, action: #selector(worldsTapped), for: .touchUpInside)
 
         [title, instructions, touchSizeRow, resume, together, mode, graphics, worlds, status]

@@ -100,6 +100,8 @@ Use a fresh iPad World and check each item:
    each other move, and share the contents of a barrel. Send the iPad to the
    background for a minute, then let the Mac sleep for a minute: each time they
    must be together again without a tap. Quit on one: the other must say so.
+   As a guest, wait until the host quits: it must say that nothing is saved now, and
+   **Go Home** must open your own world as you left it.
    Try it with the iPad letting the Mac join too.
 9. **Stability:** play for 20 minutes while flying quickly through several
    biomes. Watch for thermal warnings, memory termination, long hitches,

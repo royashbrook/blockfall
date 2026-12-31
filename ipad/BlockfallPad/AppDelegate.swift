@@ -74,6 +74,7 @@ final class BlockfallRootViewController: UIViewController {
     func showGame(saveDir: URL, fresh: Bool, seed: UInt64) {
         let game = GameViewController(saveDir: saveDir, freshWorld: fresh, worldSeed: seed)
         game.onExitToWorlds = { [weak self] in self?.showWorldMenu() }
+        game.onGoHome = { [weak self] in self?.showGame(saveDir: saveDir, fresh: false, seed: 0) }
         currentGame = game
         replaceChild(with: game)
         if view.window?.windowScene?.activationState == .foregroundActive {

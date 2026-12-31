@@ -47,7 +47,7 @@ final class HUDView: UIView {
     private let questLabel = HUDView.makeLabel(size: 15, alignment: .center, padded: true)
     private let targetLabel = HUDView.makeLabel(size: 14, alignment: .center, padded: true)
     private let villageLabel = HUDView.makeLabel(size: 14, alignment: .left, padded: true)
-    /// What the engine has to tell, for a few seconds, or else togetherNote.
+    /// What the engine has to tell, for a few seconds, and togetherNote as long as it is so.
     private let messageLabel = HUDView.makeLabel(size: 15, alignment: .left, padded: true)
     /// #359 how playing together stands, while there is something to wait for.
     var togetherNote = ""
@@ -157,7 +157,7 @@ final class HUDView: UIView {
                 + "\(biome.isEmpty ? "Unknown biome" : biome) · \(phase)   "
                 + "\(Int(self.playerX.rounded())), \(Int(self.playerY.rounded())), "
                 + "\(Int(self.playerZ.rounded())) \(compass)"
-            let news = message.isEmpty ? self.togetherNote : message
+            let news = [message, self.togetherNote].filter { !$0.isEmpty }.joined(separator: "\n")
             Self.say(news, in: self.messageLabel)
             let quest = self.smallTexts ? questObjective : "\(questTitle)\n\(questObjective)"
             // In the smallest windows there is room for one of them.
