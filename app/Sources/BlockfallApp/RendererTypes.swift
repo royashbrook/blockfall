@@ -365,9 +365,9 @@ struct AmbientLifeUniforms {
 
 /// The passes a look draws its own way (#362). Everything else is shared by all looks.
 struct ScenePipelines {
-    let terrain, sky, water, underwater, prop, hand, bright, composite: MTLRenderPipelineState
+    let terrain, sky, water, underwater, prop, nearLeaves, hand, bright, composite: MTLRenderPipelineState
 
-    init(_ device: MTLDevice, _ lib: MTLLibrary, colorFormat: MTLPixelFormat) {
+    init(_ device: MTLDevice, _ lib: MTLLibrary, colorFormat: MTLPixelFormat, look: Bool = false) {
         func make(_ vertex: String, _ fragment: String, _ format: MTLPixelFormat = .rgba16Float,
                   depth: Bool = true, blend: Bool = false) -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
@@ -391,6 +391,7 @@ struct ScenePipelines {
         water = make("vmain", "waterFmain", blend: true)
         underwater = make("underwaterVmain", "underwaterFmain", blend: true)
         prop = make("propInstVmain", "propFmain")
+        nearLeaves = look ? make("propInstVmain", "propRaggedFmain") : prop
         hand = make("viewModelVmain", "viewModelFmain")
         bright = make("fullscreenVert", "bloomBrightFrag", depth: false)
         composite = make("fullscreenVert", "compositeFrag", colorFormat, depth: false)

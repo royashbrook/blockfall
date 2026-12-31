@@ -500,12 +500,8 @@ static float3 lkPropColor(constant LkTable& K, int row, uint part, float3 base, 
     return mix(float3(lkLuma(c)), c, 0.90);
 }
 
-fragment float4 propFmain(PropVOut in [[stage_in]],
-                          constant WaterUniforms& wu [[buffer(2)]],
-                          constant LkTable& K [[buffer(7)]],
-                          texture3d<uint, access::read> occ [[texture(0)]],
-                          constant float4& boxAt [[buffer(8)]],
-                          texture3d<float> box [[texture(7)]]) {
+static float4 lkProp(PropVOut in, constant WaterUniforms& wu, constant LkTable& K, texture3d<uint, access::read> occ,
+                     constant float4& boxAt, texture3d<float> box, bool ragged) {
     LkLight L = lkLight(K, wu.sunDirTime.xyz);
     float3 rel = in.wp - UW_CAM_POS(wu);
     float dist = length(rel);
@@ -527,7 +523,7 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         float close = 1.0 - smoothstep(5.0, 13.0, dist);
         if (close > 0.0) {
             // Within reach the leaves are small, round and apart from each other.
-            float3 at = in.wp * 13.0 + tilt * 1.6;
+            float3 at = in.wp * 13.0 + tilt * 4.6;
             gap = close * smoothstep(0.34, 0.66, length(fract(at) - 0.5));
             uint3 c = uint3(int3(floor(at)) + 200000);
             leaf = (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5) * close * 0.42;
@@ -543,7 +539,10 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
         }
         float small = 0.5 + leaf.x * 0.8;
         float rim = abs(dot(n, ray));
-        if (kind == 1 && near > 0.0 && rim < 0.45 * near && small > 0.30 + rim * 1.5) discard_fragment();
+        if (ragged && kind == 1) {
+            float cut = 1.0 - smoothstep(12.0, 26.0, dist);
+            if (rim < 0.45 * cut && small > 0.30 + rim * 1.5) discard_fragment();
+        }
         float3 out = float3(0.0);
         float sun = 0.70, open = 0.80;
         if (grid && dist < 120.0) {
@@ -604,6 +603,18 @@ fragment float4 propFmain(PropVOut in [[stage_in]],
     col = lkGrey(K, col, float(in.info.y), in.wp, n, dist);
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.wp.y)), 1.0);
+}
+fragment float4 propFmain(PropVOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
+                          constant LkTable& K [[buffer(7)]], texture3d<uint, access::read> occ [[texture(0)]],
+                          constant float4& boxAt [[buffer(8)]], texture3d<float> box [[texture(7)]]) {
+    return lkProp(in, wu, K, occ, boxAt, box, false);
+}
+// Leaves close by, with an edge made of leaves. Only for them: a shader that can leave out a
+// pixel makes the graphics chip paint every leaf that hides behind another one.
+fragment float4 propRaggedFmain(PropVOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
+                                constant LkTable& K [[buffer(7)]], texture3d<uint, access::read> occ [[texture(0)]],
+                                constant float4& boxAt [[buffer(8)]], texture3d<float> box [[texture(7)]]) {
+    return lkProp(in, wu, K, occ, boxAt, box, true);
 }
 """
 

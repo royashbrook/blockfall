@@ -89,7 +89,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let inFlightSemaphore = DispatchSemaphore(value: Renderer.propInstanceBufferRingSize)
     private var propInstanceBuffers = [MTLBuffer?](
         repeating: nil, count: Renderer.propInstanceBufferRingSize)
-    private var propDrawBuckets = Array(repeating: [bf_prop_instance](), count: Renderer.propRowCount)
+    private var propDrawBuckets = Array(repeating: [bf_prop_instance](), count: Renderer.propRowCount + 2)   // last: leaves close by, oak and birch
 
     // ---- Graphics effect toggles (pause-menu Options) ------------------------
     // Each effect can be switched on/off live. Persisted in UserDefaults; loaded
@@ -565,7 +565,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         classicPasses = ScenePipelines(device, lib, colorFormat: colorFormat)
         do {
             let painted = try device.makeLibrary(source: src, options: Look.options(for: Look.all[0]))
-            lookPasses = ScenePipelines(device, painted, colorFormat: colorFormat)
+            lookPasses = ScenePipelines(device, painted, colorFormat: colorFormat, look: true)
         } catch { fatalError("look shader compile failed: \(error)") }
 
         let dd = MTLDepthStencilDescriptor()
@@ -1506,7 +1506,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                     let inst = insts[i]
                     let row = Renderer.propRow(for: inst.type)
                     if row >= 0 {
-                        propDrawBuckets[row].append(inst)
+                        var slot = row
+                        if look != nil, inst.type == 5 || inst.type == 27 {
+                            var d = SIMD3(inst.position.x - camPosW.x, inst.position.y - camPosW.y, inst.position.z - camPosW.z)
+                            d -= 32768 * (d / 32768).rounded(.toNearestOrAwayFromZero)
+                            if simd_length_squared(d) < 28 * 28 { slot = Renderer.propRowCount + (inst.type == 5 ? 0 : 1) }
+                        }
+                        propDrawBuckets[slot].append(inst)
                         batchedPropN += 1
                     }
                 }
@@ -1528,9 +1534,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setCullMode(.none)   // small opaque cuboids; skip winding concerns
                     enc.setVertexBuffer(propModelTable, offset: 0, index: 2)
                     var offsetBytes = 0
-                    for row in 0..<Renderer.propRowCount {
-                        let bucket = propDrawBuckets[row]
+                    for slot in propDrawBuckets.indices {
+                        let bucket = propDrawBuckets[slot]
                         if bucket.isEmpty { continue }
+                        let close = slot - Renderer.propRowCount
+                        let row = close < 0 ? slot : Renderer.propRow(for: close == 0 ? 5 : 27)
+                        if close >= 0 { enc.setRenderPipelineState(scene.nearLeaves) }
                         _ = bucket.withUnsafeBytes { raw in
                             memcpy(ib.contents().advanced(by: offsetBytes), raw.baseAddress!, raw.count)
                         }
