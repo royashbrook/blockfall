@@ -89,6 +89,7 @@ struct Look {
             enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: Look.slot)
         }
         LampLight.bindNone(enc)
+        Noises.on(enc.device).bind(enc)
     }
 
     /// Shaders for a look, or for Classic, which compiles the same text it always did.
@@ -206,6 +207,54 @@ extension Look {
         lightSteps: 1, cutShadows: 1, strokes: 1, washes: 1,
         cloudShape: SIMD4(1.1, 0.05, 1.0, 1),
         sunSize: 5.6, sunGlow: 0.6, sparkle: 0.8, colour: 1.10, shadowReach: 14)
+}
+
+/// Two small pictures of soft noise, for leaves, clouds, water and grass (#362). The numbers are
+/// those of lkHash and lkHash3 in LookShaders.swift, which works them out where no picture is at hand.
+final class Noises {
+    private let even, deep: MTLTexture
+    private static var made: Noises?
+
+    static func on(_ device: MTLDevice) -> Noises {
+        if let made, made.even.device === device { return made }
+        let new = Noises(device)
+        made = new
+        return new
+    }
+
+    private init(_ device: MTLDevice) {
+        func mixed(_ a: UInt32) -> UInt32 {
+            var v = a
+            v ^= v >> 17; v = v &* 0xbf324c81; v ^= v >> 11; v = v &* 0x9f34a21d; v ^= v >> 16
+            return v
+        }
+        let from: UInt32 = 40000
+        var flat = [UInt16](), solid = [UInt16]()
+        for y in 0..<UInt32(256) { for x in 0..<UInt32(256) {
+            flat.append(UInt16(mixed((x + from) &* 1597 &+ (y + from) &* 51749) >> 16))
+        } }
+        for z in 0..<UInt32(32) { for y in 0..<UInt32(32) { for x in 0..<UInt32(32) {
+            let v = mixed((x + from) &* 1597 &+ (y + from) &* 51749 &+ (z + from) &* 244944)
+            solid += [v & 1023, (v >> 10) & 1023, (v >> 20) & 1023, 1023].map { UInt16($0 * 65535 / 1023) }
+        } } }
+        func make(_ kind: MTLTextureType, _ format: MTLPixelFormat, _ side: Int, _ depth: Int, _ pixels: [UInt16], _ size: Int) -> MTLTexture {
+            let d = MTLTextureDescriptor()
+            d.textureType = kind; d.pixelFormat = format
+            d.width = side; d.height = side; d.depth = depth
+            d.usage = .shaderRead; d.storageMode = .shared
+            guard let t = device.makeTexture(descriptor: d) else { fatalError("no room for the noise pictures") }
+            t.replace(region: MTLRegionMake3D(0, 0, 0, side, side, depth), mipmapLevel: 0, slice: 0,
+                      withBytes: pixels, bytesPerRow: side * size, bytesPerImage: side * side * size)
+            return t
+        }
+        even = make(.type2D, .r16Unorm, 256, 1, flat, 2)
+        deep = make(.type3D, .rgba16Unorm, 32, 32, solid, 8)
+    }
+
+    func bind(_ enc: MTLRenderCommandEncoder) {
+        enc.setFragmentTexture(even, index: 8)
+        enc.setFragmentTexture(deep, index: 9)
+    }
 }
 
 /// Light from the sky and from lamps in a box around the player. The land has its light baked

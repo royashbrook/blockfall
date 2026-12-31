@@ -223,8 +223,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let kPrecipBox: Float = 48.0           // edge length of the spawn cube around the camera
     // Water translucency pass — re-draws chunks with alpha blend, water-only
     private var waterDepthState: MTLDepthStencilState!
-    // For the headless pictures (LookStudy.swift): change what the engine handed over, and
-    // get at the finished frame. Nothing in the game sets them.
+    // For the headless pictures (LookStudy.swift) and the iPad's timing: change what the engine
+    // handed over, and get at the finished frame. Nothing sets them during play.
     var adjustFrame: ((inout bf_render_frame) -> Void)?
     var frameDrawn: ((MTLCommandBuffer, MTLTexture) -> Void)?
     var showsHand = true

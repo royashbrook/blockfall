@@ -8,7 +8,7 @@
 //   BF_LOOK_VIEW=village,forest,grey    only these views
 //   BF_LOOK_LIST=fresh-morning,classic  only these looks
 //   BF_LOOK_BENCH=<rounds>              also time each look against Classic, once the load is below 20
-//   BF_LOOK_SCREEN=mac|ipad             the size and view distance of an M1 MacBook Air or M1 iPad
+//   BF_LOOK_SCREEN=mac|ipad             the size and view distance of an M1 MacBook Air or an 11 inch M1 iPad Pro
 //   BF_LOOK_MOVE=1                      also turn, walk, wait and let a day pass, and compare
 //                                       each frame with the ones beside it
 // Only the hand is left out, and there is no HUD.
@@ -64,7 +64,7 @@ private final class Stage {
     /// The scene itself is never wider than 1280, on any screen.
     static let screen = ProcessInfo.processInfo.environment["BF_LOOK_SCREEN"]
     static let size = screen == "mac" ? CGSize(width: 2880, height: 1800)
-        : screen == "ipad" ? CGSize(width: 2360, height: 1640) : CGSize(width: 2560, height: 1600)
+        : screen == "ipad" ? CGSize(width: 2388, height: 1668) : CGSize(width: 2560, height: 1600)
 
     init(_ device: MTLDevice, _ view: LookView) {
         self.device = device
