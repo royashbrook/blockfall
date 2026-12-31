@@ -275,9 +275,45 @@ final class GameViewController: UIViewController {
     func showGraphicsSettings() {
         guard let renderer, presentedViewController == nil else { return }
         hud.resetTouchControls()
-        present(GraphicsSettingsViewController(renderer: renderer) { [weak self] visible in
+        present(GraphicsSettingsViewController(renderer: renderer, onMinimapChanged: { [weak self] visible in
             self?.hud.setMinimapVisible(visible)
-        }, animated: true)
+        }, onTimeLooks: { [weak self] in self?.timeLooks() }), animated: true)
+    }
+
+    /// Lets the looks take turns, frame by frame, over what is on the screen now, and shows how
+    /// long the graphics chip needs for the slowest look. One number to read out (#362).
+    func timeLooks(rounds: Int = 150) {
+        guard let renderer else { return }
+        let mine = renderer.look, looks = Look.choices
+        var ms = [[Double]](repeating: [], count: looks.count), frame = 0
+        pauseOverlay.isHidden = true
+        renderer.look = looks[0].look
+        renderer.frameDrawn = { [weak self, weak renderer] cmd, _ in
+            let i = frame % looks.count, counts = frame >= 20 * looks.count
+            let last = frame == (20 + rounds) * looks.count - 1
+            frame += 1
+            renderer?.look = last ? mine : looks[frame % looks.count].look
+            if last { renderer?.frameDrawn = nil }
+            cmd.addCompletedHandler { cmd in
+                let took = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
+                DispatchQueue.main.async {
+                    if counts { ms[i].append(took) }
+                    if last { self?.showLookTimes(looks.map(\.name), ms) }
+                }
+            }
+        }
+    }
+
+    private func showLookTimes(_ names: [String], _ ms: [[Double]]) {
+        pauseOverlay.isHidden = !gameView.worldIsPaused
+        func at(_ v: [Double], _ p: Double) -> Double { v.isEmpty ? 0 : v.sorted()[Int(Double(v.count - 1) * p)] }
+        let slowest = ms.map { at($0, 0.95) }.max() ?? 0
+        let each = zip(names, ms).map { String(format: "%@ %.1f", $0, at($1, 0.5)) }.joined(separator: "\n")
+        let alert = UIAlertController(
+            title: String(format: "%.1f", slowest),
+            message: "Milliseconds for a frame in the slowest look. Below 14 is smooth.\n\n\(each)", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
     }
 
     func showWorldMap() {

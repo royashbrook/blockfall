@@ -25,6 +25,7 @@ enum PadChecks {
             }
             maps()
             await layouts(in: window)
+            await looks(in: window)
             await damagedWorld(in: window)
             await leavingWithoutASave(in: window)
             await inTheBackground(in: window)
@@ -86,6 +87,43 @@ enum PadChecks {
         // A place is a red dot, beside whatever sign is drawn on it.
         let dot = colour(home, side: home > 60 ? 10 : 2)
         check(dot.r > 200 && dot.g < 120, "\(what): a home to the \(name) must be drawn to the \(name), found \(dot)")
+    }
+
+    // ---- looks -------------------------------------------------------------
+
+    /// Settings that a look does not listen to are not offered, and the looks can be timed.
+    private static func looks(in window: UIWindow) async {
+        begin("looks")
+        window.frame = window.screen.bounds
+        guard await open("play", .large, in: window) != nil, let root = window.rootViewController as? BlockfallRootViewController,
+              let game = root.currentGame, let renderer = game.renderer else { check(false, "no game"); return }
+        let before = renderer.look
+        defer { renderer.look = before }
+        for choice in Look.choices {
+            renderer.look = choice.look
+            game.showGraphicsSettings()
+            await pause(1)
+            for title in ["Soft shadows", "Material shine", "Bloom strength"] {
+                let label = game.presentedViewController?.view.flatMap { labels(in: $0).first { $0.text?.hasPrefix(title) == true } }
+                let shown = label.map { !($0.superview?.isHidden ?? true) }
+                check(shown == (choice.look == nil || title == "Bloom strength"), "\(title) in \(choice.name): shown \(String(describing: shown))")
+            }
+            game.presentedViewController?.dismiss(animated: false)
+            await pause(0.2)
+        }
+        renderer.look = Look.choices[1].look
+        game.gameView.isPaused = false
+        game.timeLooks(rounds: 2)
+        for _ in 0..<200 where game.presentedViewController == nil { await pause(0.1) }
+        let alert = game.presentedViewController as? UIAlertController
+        check(Double(alert?.title ?? "") != nil, "it must show one number, it showed \(alert?.title ?? "nothing")")
+        check(renderer.look?.id == Look.choices[1].id, "timing must leave the look as it was")
+        alert?.dismiss(animated: false)
+        await pause(0.2)
+    }
+
+    private static func labels(in view: UIView) -> [UILabel] {
+        (view as? UILabel).map { [$0] } ?? view.subviews.flatMap(labels)
     }
 
     // ---- worlds ------------------------------------------------------------
