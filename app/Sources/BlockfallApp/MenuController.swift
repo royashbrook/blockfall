@@ -645,14 +645,24 @@ final class MenuController: NSObject {
         (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
     }
 
-    /// Out of the folder of another world and into the worlds folder, under a name that is
-    /// free. It keeps its difficulty, which goes by folder name.
-    private static func moveToTop(_ world: URL) throws {
-        let new = freeFolder(named: worldName(world))
+    /// The worlds inside the folder of another one, and where in the worlds folder each can go,
+    /// under a name that is free. The deepest come first, so none is still inside another when
+    /// that one moves.
+    private static func waysOut(of world: URL) -> [(from: URL, to: URL)] {
+        let deepestFirst = worldFolders(in: world, all: true).sorted { $0.pathComponents.count > $1.pathComponents.count }
+        return deepestFirst.reduce(into: []) { ways, inner in
+            ways.append((inner, freeFolder(named: worldName(inner), besides: ways.map(\.to))))
+        }
+    }
+
+    /// It keeps its difficulty, which goes by folder name. An earlier world may have had the new one.
+    private static func move(_ world: URL, to new: URL) throws {
         try FileManager.default.moveItem(at: world, to: new)
-        let settings = UserDefaults.standard
+        let settings = UserDefaults.standard, key = Renderer.difficultyKey(saveDir: new.path)
         if let level = settings.object(forKey: Renderer.difficultyKey(saveDir: world.path)) {
-            settings.set(level, forKey: Renderer.difficultyKey(saveDir: new.path))
+            settings.set(level, forKey: key)
+        } else {
+            settings.removeObject(forKey: key)
         }
     }
 
@@ -670,7 +680,8 @@ final class MenuController: NSObject {
 
     /// A place in the worlds folder where nothing is yet. The name is what the player typed,
     /// less what a folder name can't hold: a slash would nest it, a dot in front would hide it.
-    private static func freeFolder(named typed: String) -> URL {
+    /// `besides` are places that will be taken soon.
+    private static func freeFolder(named typed: String, besides taken: [URL] = []) -> URL {
         let unsafe = CharacterSet(charactersIn: "/:").union(CharacterSet.controlCharacters.subtracting(harmless))
         var safe = typed.components(separatedBy: unsafe)
             .joined(separator: "-")
@@ -680,7 +691,8 @@ final class MenuController: NSObject {
         let base = safe.isEmpty ? "My World" : safe
         // Never an existing folder, so a name used twice gives two worlds.
         var name = base, n = 2
-        while FileManager.default.fileExists(atPath: worldsRoot.appendingPathComponent(name).path) {
+        while FileManager.default.fileExists(atPath: worldsRoot.appendingPathComponent(name).path)
+                || taken.contains(where: { $0.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame }) {
             name = "\(base) \(n)"; n += 1
         }
         return worldsRoot.appendingPathComponent(name)
@@ -977,17 +989,15 @@ extension MenuController: WorldRowDelegate {
     /// its folder are other worlds: they move out first, and if one can't, nothing goes.
     func worldRowDidTapDelete(name: String, saveDir: String) {
         let world = URL(fileURLWithPath: saveDir), isLink = MenuController.isLink(world)
-        let inside = { isLink ? [] : MenuController.worldFolders(in: world, all: true) }
+        let waysOut = { isLink ? [] : MenuController.waysOut(of: world) }
         let alert = NSAlert()
         alert.messageText = "Move \"\(name)\" to the Trash?"
         alert.informativeText = "It will be gone from this list. A grown-up can get it back from the Trash."
         if isLink {
             alert.informativeText = "This world is kept in another folder. Only the shortcut to it goes to the Trash. The world stays where it is."
         }
-        let others = inside().map { "\"\(MenuController.worldName($0))\"" }
-        if !others.isEmpty {
-            alert.informativeText += "\n\n\(others.joined(separator: ", ")) will stay in your list."
-        }
+        let others = waysOut().map { "\"\(MenuController.worldName($0.from))\" stays in your list as \"\(MenuController.worldName($0.to))\"." }
+        if !others.isEmpty { alert.informativeText += "\n\n" + others.joined(separator: "\n") }
         let move = alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Keep It")
         alert.alertStyle = .warning
@@ -997,15 +1007,17 @@ extension MenuController: WorldRowDelegate {
         alert.buttons[1].keyEquivalent = "\r"
         present(alert) { [weak self] pressed in
             guard let self, pressed.rawValue == move.tag else { return }
+            var moved = ""
             do {
-                // The deepest first, so none is still inside another when that one moves.
-                for other in inside().sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) {
-                    try MenuController.moveToTop(other)
+                for way in waysOut() {
+                    try MenuController.move(way.from, to: way.to)
+                    moved += "\n\"\(MenuController.worldName(way.from))\" is now called \"\(MenuController.worldName(way.to))\"."
                 }
                 try self.moveToTrash(world)
             } catch {
                 NSLog("Blockfall: could not trash %@: %@", saveDir, "\(error)")
-                self.tell("\"\(name)\" could not go to the Trash, so it is still here. Ask a grown-up to help.")
+                self.tell("\"\(name)\" could not go to the Trash, so it is still here. Ask a grown-up to help."
+                          + (moved.isEmpty ? "" : "\n" + moved))
             }
             self.refresh()
         }

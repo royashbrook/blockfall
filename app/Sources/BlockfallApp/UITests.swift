@@ -165,6 +165,18 @@ final class UITests: NSObject {
         let fm = FileManager.default, root = MenuController.worldsRoot
         makeWorlds(["Cats", "Cats/Dogs", "Zoo", "Cats-Dogs", "Cats/Dogs/Fish", "Cats/.hidden"])
         UserDefaults.standard.set(0, forKey: "difficulty.Dogs")
+        // Fish has no difficulty of its own. An earlier world with its new name had.
+        UserDefaults.standard.removeObject(forKey: "difficulty.Fish")
+        UserDefaults.standard.set(2, forKey: "difficulty.Cats-Dogs-Fish")
+        // What a repaired world keeps beside its files, and another copy of the game playing Dogs.
+        for name in ["Cats", "Cats/Dogs"] {
+            for copy in ["map.dat.damaged-1", "world.meta.damaged-2"] {
+                try? Data("BF".utf8).write(to: root.appendingPathComponent(name).appendingPathComponent(copy))
+            }
+        }
+        let played = Darwin.open(root.appendingPathComponent("Cats/Dogs").path, O_RDONLY)
+        defer { close(played) }
+        check(flock(played, LOCK_EX | LOCK_NB) == 0, "control: Dogs is locked")
         let menu = MenuController()
         var question = "", said: [String] = [], binned: [String] = []
         menu.present = { [self] alert, done in
@@ -203,6 +215,7 @@ final class UITests: NSObject {
 
         delete("Cats")
         check(question.contains("Cats/Dogs"), "the question must say what happens to Cats/Dogs, it says: \(question)")
+        check(!question.contains("damaged"), "a kept copy of a file is not a world: \(question)")
         check(binned == ["Cats"], "only Cats may go to the Trash, not \(binned.sorted())")
         let now = listed()
         check(now.values.sorted() == ["Cats-Dogs", "Cats/.hidden", "Cats/Dogs", "Cats/Dogs/Fish", "Zoo"],
@@ -211,7 +224,25 @@ final class UITests: NSObject {
         if let dogs = now.first(where: { $0.value == "Cats/Dogs" })?.key {
             check(!dogs.contains("/"), "Cats/Dogs must be at the top now, not at \(dogs)")
             check(UserDefaults.standard.object(forKey: "difficulty." + dogs) as? Int == 0, "it must keep its difficulty")
+            check(fm.fileExists(atPath: root.appendingPathComponent(dogs + "/map.dat.damaged-1").path), "and all its files")
         }
+        for (name, was) in now where was.hasPrefix("Cats/") {
+            check(question.contains("\"\(was)\" stays in your list as \"\(name)\"."), "\(was) is \(name) now, the question said: \(question)")
+        }
+        check(now["Cats-Dogs-Fish"] == "Cats/Dogs/Fish", "control: Fish got the name of the earlier world")
+        check(UserDefaults.standard.object(forKey: "difficulty.Cats-Dogs-Fish") == nil, "Fish must not get the difficulty of an earlier world")
+
+        // The first one moves out, the second one can't.
+        makeWorlds(["Cats", "Cats/Dogs", "Cats/Dogs/Fish"])
+        menu.refresh()
+        said = []; binned = []
+        try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.appendingPathComponent("Cats").path)
+        delete("Cats")
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Cats").path)
+        check(binned.isEmpty, "Dogs could not move out, but these went to the Trash: \(binned)")
+        check(listed() == ["Cats": "Cats", "Cats/Dogs": "Cats/Dogs", "Cats-Dogs-Fish": "Cats/Dogs/Fish"], "control: only Fish moved, \(listed())")
+        check(said.first?.contains("\"Cats/Dogs/Fish\" is now called \"Cats-Dogs-Fish\".") == true, "it must say what moved already, it said \(said)")
+        check(said.first?.contains("\"Cats/Dogs\" is now") == false, "and not that Dogs did, it said \(said)")
     }
 
     /// A world folder that is a link to somewhere else.
