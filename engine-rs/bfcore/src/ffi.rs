@@ -327,6 +327,7 @@ pub unsafe extern "C" fn bf_world_new(e: bf_engine, seed: u64) -> bf_result {
         1337
     };
     e.cfg.world_seed = s;
+    teardown_net(e); // whoever is here was in the other world
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
     e.world.init_world(s);
@@ -437,6 +438,7 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
     let dir = cstr_or(e.cfg.save_dir, "");
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
+    teardown_net(e); // whoever is here was in the other world
     // Until this works there is no world, so nothing can be saved over the files.
     e.world_ready = false;
     e.left = None; // what is there now is what gets loaded
@@ -587,6 +589,10 @@ fn pump_net(e: &mut Engine) {
         if e.net_other_version {
             session.on_other_version(&mut e.world);
         }
+    }
+    for peer in transport.take_dropped() {
+        session.on_peer_leave(peer as u16, &mut e.world);
+        session.on_link_lost(&mut e.world);
     }
     if transport.take_link_lost() {
         session.on_link_lost(&mut e.world);

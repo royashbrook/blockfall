@@ -45,6 +45,9 @@ const WINDOW: u32 = 128;
 const MAX_PART: usize = 1200 - NET_HEADER_SIZE;
 /// The longest message there is. A peer that sends more is not one of us.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Packets that may wait for one player, up to 19 MB. Ten seconds of silence, after which
+/// someone counts as gone, is far less.
+const MOST_WAITING: usize = 16 * 1024;
 /// Others in one game. It is for a family.
 const MOST_PEERS: usize = 8;
 /// Datagrams read in one go, so a flood of them can't stop the game.
@@ -386,6 +389,7 @@ pub struct UdpTransport {
     port: u16,                // ours as a host
     host: Option<SocketAddr>, // as a guest
     link_lost: bool,
+    dropped: Vec<u32>,
     receiver: Option<ReceiveCallback>,
     outbox: Shared<(SocketAddr, Vec<u8>)>,
     inbox: Shared<(u32, NetChannel, Vec<u8>)>,
@@ -404,6 +408,7 @@ impl UdpTransport {
             port: 0,
             host: None,
             link_lost: false,
+            dropped: Vec::new(),
             receiver: None,
             outbox: Default::default(),
             inbox: Default::default(),
@@ -455,6 +460,11 @@ impl UdpTransport {
     /// closed on the way there.
     pub fn close(&mut self) {
         self.socket = None;
+    }
+
+    /// Who was dropped since the last call, because they never confirm what we send.
+    pub fn take_dropped(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Has the host told us that it does not know us any more?
@@ -516,6 +526,8 @@ impl UdpTransport {
         // Whoever joined is watched by the session. This is for others who knock and go.
         let host = self.is_host;
         self.peers.retain(|p| !host || now - p.heard_at < 15.0);
+        self.dropped.extend(self.peers.iter().filter(|p| p.endpoint.waiting.len() > MOST_WAITING).map(|p| p.id));
+        self.peers.retain(|p| p.endpoint.waiting.len() <= MOST_WAITING);
         for p in self.peers.iter_mut() {
             p.endpoint.update(now);
         }

@@ -334,3 +334,29 @@ fn another_version_is_noticed_on_both_sides() {
     }
     assert_eq!((host.peer_count(), *heard.borrow()), (0, 0), "nobody has joined");
 }
+
+// ===========================================================================
+// Test 6: someone goes on talking and never confirms a thing. What waits for them must
+// not fill the memory.
+// ===========================================================================
+#[test]
+fn whoever_never_confirms_is_dropped() {
+    use bfcore::net::UdpTransport;
+    use std::net::UdpSocket;
+    let port = UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+    let mut host = UdpTransport::new();
+    assert!(host.start_host(port));
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Nothing is ever fed to this end, so it confirms nothing.
+    let mut deaf = ReliableEndpoint::new(Box::new(move |d| drop(socket.send_to(d, ("127.0.0.1", port)))));
+    let mut frames = 0;
+    while host.take_dropped().is_empty() {
+        frames += 1;
+        assert!(frames < 100, "after {frames} frames with 1000 messages each it still waits for them");
+        deaf.send(NetChannel::Unreliable, b"here I am");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        host.poll();
+        (0..1000).for_each(|_| host.send(NetChannel::ReliableOrdered, &[7; 100], 1));
+    }
+    assert_eq!(host.peer_count(), 0);
+}

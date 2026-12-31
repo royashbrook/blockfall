@@ -500,6 +500,80 @@ fn a_chest_keeps_its_count_when_the_link_breaks() {
     assert_eq!(games[0].ask("take 600 70 600 0"), "false", "the host still has them too");
 }
 
+/// A bad wifi between a port of its own and the host: every datagram takes `delay`, one in
+/// `lose_one_in` never arrives, and no more than `bytes_per_second` go through each way.
+/// It stops with the test.
+fn bad_wifi(host: u16, delay: Duration, lose_one_in: u64, bytes_per_second: f64) -> u16 {
+    let front = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let back = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    front.set_nonblocking(true).unwrap();
+    back.set_nonblocking(true).unwrap();
+    let port = front.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut guest = None;
+        let mut dice = 88172645463325252u64;
+        // For each way what is in the air, and when the last of it is through.
+        let mut air = [std::collections::VecDeque::<(Instant, Vec<u8>)>::new(), Default::default()];
+        let mut free = [Instant::now(); 2];
+        let mut buf = [0u8; 2048];
+        loop {
+            for way in 0..2 {
+                while let Ok((n, from)) = [&front, &back][way].recv_from(&mut buf) {
+                    if way == 0 {
+                        guest = Some(from);
+                    }
+                    dice ^= dice << 13;
+                    dice ^= dice >> 7;
+                    dice ^= dice << 17;
+                    // A router that is this far behind throws away what comes next.
+                    let behind = free[way].saturating_duration_since(Instant::now());
+                    if dice % lose_one_in == 0 || behind > Duration::from_millis(300) {
+                        continue;
+                    }
+                    free[way] = free[way].max(Instant::now()) + Duration::from_secs_f64(n as f64 / bytes_per_second);
+                    air[way].push_back((free[way] + delay, buf[..n].to_vec()));
+                }
+                while air[way].front().is_some_and(|(at, _)| *at <= Instant::now()) {
+                    let (_, d) = air[way].pop_front().unwrap();
+                    let _ = match (way, guest) {
+                        (0, _) => back.send_to(&d, ("127.0.0.1", host)),
+                        (_, Some(guest)) => front.send_to(&d, guest),
+                        _ => Ok(0),
+                    };
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    port
+}
+
+/// 1,000 changed chunks over 2 Mbit/s with 50 ms each way and one packet in twenty lost,
+/// while both build. It takes its time, but they are together all along.
+#[test]
+fn a_slow_and_lossy_wifi_only_takes_longer() {
+    let (x, y, z) = build("slow-host", 1000);
+    let mut games = [Game::start("slow-host"), Game::start("slow-guest")];
+    let host = port();
+    assert_eq!(games[0].ask(&format!("host {host}")), "BF_OK");
+    let wifi = bad_wifi(host, Duration::from_millis(50), 20, 250_000.0);
+    assert_eq!(games[1].ask(&format!("join {wifi}")), "BF_OK");
+    let there = games[1].wait_for("seed", &SEED.to_string(), 10.0);
+    let bricks: Vec<_> = (0..40).map(|i| brick(500 + i * 3, 90, 900 + i % 2)).collect();
+    let mut slowest = 0.0f64;
+    for (i, b) in bricks.iter().enumerate() {
+        games[i % 2].ask(&b.0);
+        slowest = slowest.max(games[1 - i % 2].wait_for(&b.1, "8", 10.0));
+        assert_eq!((games[0].ask("others"), games[1].ask("others")), ("1".into(), "1".into()));
+    }
+    let start = Instant::now();
+    let all = games[1].wait_for(&format!("block {x} {y} {z}"), "8", 60.0);
+    println!(
+        "bad wifi: in the world after {there:.1} s, a block took at most {slowest:.1} s, and {all:.1} s after \
+         {} blocks the whole world was there ({:?})", bricks.len(), start.elapsed()
+    );
+}
+
 fn ms(micros: &str) -> f64 {
     micros.parse::<f64>().unwrap() / 1000.0
 }

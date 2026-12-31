@@ -70,6 +70,8 @@ enum PktType {
 /// Whoever is silent for this many seconds is gone. Everyone says 20 times a second where
 /// they are.
 const GONE_AFTER: f64 = 10.0;
+/// Figures on the screen, whatever a host claims.
+const MOST_PLAYERS: usize = 16;
 /// How often a client who lost the host asks to be let in again.
 const ASK_AGAIN: f64 = 2.0;
 /// Answers the host keeps for each client, in case one got lost with the link.
@@ -670,6 +672,9 @@ impl NetSession {
         // Clients can't speak for each other: the host goes by who sent it, and passes it
         // on to all others.
         let origin = if self.role == NetRole::Host { peer } else { claimed_origin };
+        if self.remote.len() >= MOST_PLAYERS && !self.remote.contains_key(&origin) {
+            return None;
+        }
         let player = RemotePlayer { x, y, z, yaw, appearance, moving, action, action_progress, silent: 0.0 };
         if self.remote.insert(origin, player).is_none() {
             // To a client the host is player 0, and was there first.
