@@ -2,7 +2,7 @@
 // Blockfall — GameView (M1 input)
 // An MTKView subclass that captures keyboard + mouse and exposes a per-frame
 // input snapshot the Renderer reads. Controls: WASD move,
-// mouse look, space up / shift down (M1 free-fly), left-hold mine, right-click
+// R walk or run, mouse look, space up / shift down (M1 free-fly), left-hold mine, right-click
 // place, 1-6 select hotbar. Click to capture the pointer; Esc releases it.
 // ============================================================================
 import MetalKit
@@ -12,6 +12,10 @@ final class GameView: MTKView {
     private var pressed = Set<UInt16>()
     private var shiftDown = false
     private var ctrlDown = false
+    // Walk or run, switched with 'R' (#371). Not a held key, so clearInput leaves it alone: it
+    // stays through every panel, a pause and another app, and a new game starts walking.
+    private var running = false
+    var onRunning: ((Bool) -> Void)?
     private var captured = false
 
     // Mouse-look inversion: left/right inverted, up/down normal by default.
@@ -96,7 +100,7 @@ final class GameView: MTKView {
         inp.move_strafe  = (pressed.contains(K.d) ? 1 : 0) - (pressed.contains(K.a) ? 1 : 0)
         inp.jump  = pressed.contains(K.space) ? 1 : 0
         inp.sneak = shiftDown ? 1 : 0
-        inp.sprint = ctrlDown ? 1 : 0          // hold Ctrl to run (#14)
+        inp.sprint = running || ctrlDown ? 1 : 0   // 'R', or as long as Ctrl is held (#14)
         // Default to inverted on both axes (toggle with 'I').
         inp.look_yaw_delta   = lookDX * 0.0035 * (invertX ? -1 : 1)
         inp.look_pitch_delta = lookDY * 0.0035 * (invertY ?  1 : -1)
@@ -201,6 +205,7 @@ final class GameView: MTKView {
             NSLog("Blockfall: invert X (left/right) = \(invertX)"); return }
         if e.keyCode == 31 { invertY.toggle()                    // 'O' — invert up/down
             NSLog("Blockfall: invert Y (up/down) = \(invertY)"); return }
+        if e.keyCode == 15 { running.toggle(); onRunning?(running); return }   // 'R' — walk or run
         // 'M' — world map (#182). Only from clean play (no panel open), so
         // closing the map can safely re-capture the pointer.
         if e.keyCode == 46 {

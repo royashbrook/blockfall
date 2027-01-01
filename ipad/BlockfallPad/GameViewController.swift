@@ -320,9 +320,9 @@ final class GameViewController: UIViewController {
     func showGraphicsSettings() {
         guard let renderer, presentedViewController == nil else { return }
         hud.resetTouchControls()
-        present(GraphicsSettingsViewController(renderer: renderer) { [weak self] visible in
+        present(GraphicsSettingsViewController(renderer: renderer, onMinimapChanged: { [weak self] visible in
             self?.hud.setMinimapVisible(visible)
-        }, animated: true)
+        }), animated: true)
     }
 
     func showWorldMap() {
@@ -407,11 +407,14 @@ final class GameViewController: UIViewController {
         GCController.startWirelessControllerDiscovery()
     }
 
-    private func configure(_ controller: GCController) {
+    func configure(_ controller: GCController) {
         guard let pad = controller.extendedGamepad else { return }
         controller.playerIndex = .index1
         pad.leftThumbstick.valueChangedHandler = { [weak gameView] _, x, y in
             gameView?.setControllerMovement(strafe: x, forward: y)
+        }
+        pad.leftThumbstickButton?.pressedChangedHandler = { [weak gameView] _, _, pressed in
+            if pressed { gameView?.switchSpeed() }
         }
         pad.rightThumbstick.valueChangedHandler = { [weak gameView] _, x, y in
             gameView?.setControllerLook(x: x, y: y)

@@ -1788,6 +1788,43 @@ fn creative_sprint_is_five_x_survival_sprint() {
     );
 }
 
+// #371: a stick pushed halfway goes half as fast, up to the speed that is switched on, on the
+// ground, in the air and straight up.
+#[test]
+fn walking_and_running_speeds() {
+    let mut w = World::new(Some(TerrainGen::new()));
+    w.debug_set_sync_streaming(true);
+    w.set_allocator(allocator());
+    w.init_world(11);
+    let mut speed = |mode, push: f32, run: bool, up: bool| -> f32 {
+        w.set_mode(mode);
+        // High up, so nothing is in the way. Survival falls, which does not count here.
+        w.debug_set_camera(1000.5, 200.0, 1000.5, std::f32::consts::FRAC_PI_2, 0.0);
+        let mut input: bf_frame_input = unsafe { std::mem::zeroed() };
+        input.move_forward = push;
+        input.sprint = run as bf_bool;
+        input.fly_ascend = up as bf_bool;
+        for _ in 0..10 {
+            w.update(&input, 0.02);
+        }
+        let (x, y, _, _) = w.get_player();
+        (if up { y - 200.0 } else { x - 1000.5 }) / 0.2
+    };
+    use bf_game_mode::{BF_MODE_CREATIVE as CREATIVE, BF_MODE_SURVIVAL as SURVIVAL};
+    for (mode, walk, run) in [(SURVIVAL, 5.0, 8.5), (CREATIVE, 8.0, 42.5)] {
+        for (on, full) in [(false, walk), (true, run)] {
+            for push in [0.0, 0.25, 0.5, 1.0] {
+                let got = speed(mode, push, on, false);
+                assert!((got - full * push).abs() < 0.05, "pushed {push}, run {on}: {got} blocks a second, not {}", full * push);
+            }
+        }
+    }
+    for (on, full) in [(false, 8.0), (true, 42.5)] {
+        let got = speed(CREATIVE, 0.0, on, true);
+        assert!((got - full).abs() < 0.05, "flying up, run {on}: {got} blocks a second, not {full}");
+    }
+}
+
 // ============================================================================
 // Fix 2 (#108 follow-up): ruin "danger sites" are CLEARABLE. A ruin spawns a small
 // fixed band of defenders once; once the player kills them they do not immediately
@@ -5004,4 +5041,40 @@ fn a_guests_creatures_change_nothing_in_the_friends_world() {
         w.debug_set_village_tier(ax, az, 3);
         assert_eq!(w.debug_village_raw_tier(ax, az) == 3, !guest);
     }
+}
+
+// ============================================================================
+// Light around a place, for people, plants and the hand (#362).
+// ============================================================================
+#[test]
+fn light_box_shows_a_lamp_and_changes_nothing() {
+    let mut w = World::new(None);
+    w.debug_set_sync_streaming(true);
+    w.set_allocator(allocator());
+    w.generate_test_world();
+    w.debug_edit(8, 9, 8, world::GLOW);
+    let zero: bf_frame_input = unsafe { std::mem::zeroed() };
+    let mut draws: Vec<bf_draw_item> = Vec::new();
+    let mut shadow: Vec<bf_draw_item> = Vec::new();
+    let mut props: Vec<bf_prop_instance> = Vec::new();
+    let mut f = empty_frame();
+    w.update(&zero, 0.016);
+    w.build_frame(&mut f, &mut draws, &mut shadow, &mut props, 0.0);
+
+    let origin = IVec3 { x: -20, y: 0, z: -20 };
+    let mut out = vec![0u8; world::LIGHT_BOX_BYTES];
+    w.fill_light_box(origin, &mut out);
+    let at = |x: i32, y: i32, z: i32| {
+        let i = (((z - origin.z) * world::LIGHT_BOX_Y + (y - origin.y)) * world::LIGHT_BOX_XZ + (x - origin.x)) as usize * 2;
+        (out[i], out[i + 1])
+    };
+    assert_eq!(at(9, 9, 8).0, 255, "open air has the whole sky");
+    assert!(at(9, 9, 8).1 > at(12, 9, 8).1, "lamp light falls off");
+    assert!(at(12, 9, 8).1 > 0, "lamp light reaches a few blocks");
+    assert!(at(8, 7, 8).1 > 0, "the ground below the lamp borrows light from the air above");
+    assert_eq!(w.debug_block_at(8, 9, 8), world::GLOW, "a read leaves the world alone");
+
+    let mut again = vec![0u8; world::LIGHT_BOX_BYTES];
+    w.fill_light_box(origin, &mut again);
+    assert_eq!(out, again, "two reads give the same light");
 }

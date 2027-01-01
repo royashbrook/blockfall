@@ -246,6 +246,8 @@ final class PauseOverlay: CardOverlay {
 final class GraphicsSettingsViewController: UIViewController {
     private weak var renderer: Renderer?
     private let onMinimapChanged: (Bool) -> Void
+    /// Switches that only Classic listens to. The other looks hide them.
+    private var classicOnly: [UIView] = []
     private var headerTop = NSLayoutConstraint()
 
     init(renderer: Renderer, onMinimapChanged: @escaping (Bool) -> Void) {
@@ -305,6 +307,13 @@ final class GraphicsSettingsViewController: UIViewController {
         scroll.addSubview(content)
 
         guard let renderer else { return }
+        let now = Look.id(of: renderer.look)
+        addChoice(to: content, title: "Look", detail: "How the world is painted", options: Look.choices.map(\.name),
+                                chosen: Look.choices.firstIndex { $0.id == now } ?? 0) { [weak self] in
+            UserDefaults.standard.set(Look.choices[$0].id, forKey: Look.key)
+            renderer.look = Look.choices[$0].look
+            self?.hideWhatDoesNothing()
+        }
         addToggle(to: content, title: "Waving foliage", detail: "Animated leaves and grass", key: "gfxFoliage", initial: renderer.gfxFoliage) {
             renderer.gfxFoliage = $0
         }
@@ -320,9 +329,9 @@ final class GraphicsSettingsViewController: UIViewController {
         addToggle(to: content, title: "World shadows", detail: "Terrain and building shadows", key: "gfxShadows", initial: renderer.gfxShadows) {
             renderer.gfxShadows = $0
         }
-        addToggle(to: content, title: "Soft shadows", detail: "Softer edges (heavier)", key: "gfxSoftShadows", initial: renderer.gfxSoftShadows) {
+        classicOnly.append(addToggle(to: content, title: "Soft shadows", detail: "Softer edges (heavier)", key: "gfxSoftShadows", initial: renderer.gfxSoftShadows) {
             renderer.gfxSoftShadows = $0
-        }
+        })
         addToggle(to: content, title: "Character shadows", detail: "Shadows below people and creatures", key: "gfxCharShadows", initial: renderer.gfxCharShadows) {
             renderer.gfxCharShadows = $0
         }
@@ -361,10 +370,11 @@ final class GraphicsSettingsViewController: UIViewController {
             renderer.gfxCelOutlineStr = value
             UserDefaults.standard.set(Double(value), forKey: "gfxCelOutlineStr")
         }
-        addSlider(to: content, title: "Material shine", value: renderer.gfxPBRStr, range: 0...1, step: 0.05, suffix: "") { value in
+        classicOnly.append(addSlider(to: content, title: "Material shine", value: renderer.gfxPBRStr, range: 0...1, step: 0.05, suffix: "") { value in
             renderer.gfxPBRStr = value
             UserDefaults.standard.set(Double(value), forKey: "gfxPBRStr")
-        }
+        })
+        hideWhatDoesNothing()
 
         let safe = view.safeAreaLayoutGuide
         let width = scroll.widthAnchor.constraint(equalToConstant: 720)
@@ -392,6 +402,11 @@ final class GraphicsSettingsViewController: UIViewController {
         headerTop.constant = max(12, view.windowButtons.height + 4)
     }
 
+    private func hideWhatDoesNothing() {
+        classicOnly.forEach { $0.isHidden = renderer?.look != nil }
+    }
+
+    @discardableResult
     private func addToggle(
         to stack: UIStackView,
         title: String,
@@ -399,7 +414,7 @@ final class GraphicsSettingsViewController: UIViewController {
         key: String,
         initial: Bool,
         apply: @escaping (Bool) -> Void
-    ) {
+    ) -> UIView {
         let label = settingsLabel(title: title, detail: detail)
         let control = RoomySwitch()
         control.isOn = initial
@@ -410,8 +425,35 @@ final class GraphicsSettingsViewController: UIViewController {
         }, for: .valueChanged)
         let row = settingsRow([label, control])
         stack.addArrangedSubview(row)
+        return row
     }
 
+    @discardableResult
+    private func addChoice(
+        to stack: UIStackView,
+        title: String,
+        detail: String,
+        options: [String],
+        chosen: Int,
+        apply: @escaping (Int) -> Void
+    ) -> UIView {
+        let control = UISegmentedControl(items: options)
+        control.selectedSegmentIndex = chosen
+        control.apportionsSegmentWidthsByContent = true
+        control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
+        control.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
+        control.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        control.addAction(UIAction { [weak control] _ in
+            guard let control else { return }
+            apply(control.selectedSegmentIndex)
+        }, for: .valueChanged)
+        let label = settingsLabel(title: title, detail: detail)
+        stack.addArrangedSubview(settingsRow([label, control], widthForOneLine: 600))
+        label.isUserInteractionEnabled = true
+        return label
+    }
+
+    @discardableResult
     private func addSlider(
         to stack: UIStackView,
         title: String,
@@ -420,7 +462,7 @@ final class GraphicsSettingsViewController: UIViewController {
         step: Float,
         suffix: String,
         apply: @escaping (Float) -> Void
-    ) {
+    ) -> UIView {
         let valueLabel = UILabel()
         valueLabel.textColor = UIColor.systemYellow
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
@@ -449,6 +491,7 @@ final class GraphicsSettingsViewController: UIViewController {
         let label = settingsLabel(title: title, detail: "")
         let row = settingsRow([label, slider, valueLabel], widthForOneLine: 600)
         stack.addArrangedSubview(row)
+        return row
     }
 
     private func settingsLabel(title: String, detail: String) -> UILabel {

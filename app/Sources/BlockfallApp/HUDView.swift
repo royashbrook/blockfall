@@ -243,6 +243,33 @@ final class HUDView: NSView {
         (msg as NSString).draw(at: NSPoint(x: b.midX - sz.width / 2, y: by), withAttributes: attrs)
     }
 
+    // 'R' (#371): which speed is on now, for a moment, as a picture and a word.
+    private var speedNote: (running: Bool, until: TimeInterval)?
+    func showSpeed(running: Bool) {
+        speedNote = (running, Date().timeIntervalSinceReferenceDate + 1.5)
+        needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in self?.needsDisplay = true }
+    }
+
+    private func drawSpeedNote(in b: NSRect) {
+        guard let note = speedNote, Date().timeIntervalSinceReferenceDate < note.until else { return }
+        // Yellow when it is on, as on the iPad.
+        let ink: NSColor = note.running ? .black : .white
+        let back = note.running ? NSColor(srgbRed: 0.98, green: 0.72, blue: 0.24, alpha: 0.95) : NSColor.black.withAlphaComponent(0.7)
+        let word = (note.running ? "RUN" : "WALK") as NSString
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: fs(20)), .foregroundColor: ink]
+        let size = word.size(withAttributes: attrs)
+        let picture = NSImage(systemSymbolName: note.running ? "figure.run" : "figure.walk", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: fs(22), weight: .bold).applying(.init(paletteColors: [ink])))
+        let pic = picture?.size ?? .zero, gap = fs(8), pad = fs(14), height = fs(40)
+        let box = NSRect(x: b.midX - (pic.width + gap + size.width) / 2 - pad, y: b.maxY - 110 - height,
+                         width: pic.width + gap + size.width + pad * 2, height: height)
+        back.setFill()
+        NSBezierPath(roundedRect: box, xRadius: height / 2, yRadius: height / 2).fill()
+        picture?.draw(in: NSRect(x: box.minX + pad, y: box.midY - pic.height / 2, width: pic.width, height: pic.height))
+        word.draw(at: NSPoint(x: box.maxX - pad - size.width, y: box.midY - size.height / 2), withAttributes: attrs)
+    }
+
     override var isFlipped: Bool { false }
     override var isOpaque: Bool { false }
 
@@ -664,6 +691,7 @@ final class HUDView: NSView {
         drawScreenshotFlash(in: b)
         // On top of whatever is drawn below.
         defer { drawTogetherNote(in: b) }
+        drawSpeedNote(in: b)
 
         // #109 the chest panel replaces the in-world HUD while a chest is open. It is
         // its own screen (chest slots + player inventory + click-to-move).

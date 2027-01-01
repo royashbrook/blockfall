@@ -9,6 +9,7 @@ extension EntityRenderer {
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+    \(Renderer.lookCommon)
 
     struct CVert     { packed_float3 pos; packed_float3 normal; };
     // #180 horizon curvature fields:
@@ -18,7 +19,11 @@ extension EntityRenderer {
     //             without shipping the full viewProj: VP*(w + (0,dy,0,0)) = mvp*p + dy*vpYCol.
     struct EUniforms { float4x4 mvp; float4 color; float4x4 model; float4 camPosH; float4 vpYCol; float4 originXZ; };
     struct EOut      { float4 position [[position]]; float3 color; float shade; float sat;
-                       float3 worldPos; float3 worldNrm; };
+                       float3 worldPos; float3 worldNrm;
+    #if BF_LOOK > 0
+                       float3 rel;       // from the camera
+    #endif
+    };
 
     // #116 shared character-shadow uniforms (mirror EntityShadowUniforms in Swift).
     struct EShadowU  { float4 sunDirTime; float4 voxOrigin; float4 voxDims; float4 params; };
@@ -110,6 +115,9 @@ extension EntityRenderer {
         o.shade    = shade;
         o.sat      = u.color.w;   // -1.0 = emissive
         o.worldPos = wp.xyz + u.camPosH.xyz;
+    #if BF_LOOK > 0
+        o.rel = wp.xyz;
+    #endif
         // World-space face normal (model has no non-uniform shear that would need the inverse
         // transpose for our purposes (rotation + uniform-ish squash), good enough for a back-face
         // sun gate). Used only to early-out faces that point away from the sun.
@@ -117,6 +125,7 @@ extension EntityRenderer {
         return o;
     }
 
+    #if BF_LOOK == 0
     fragment float4 efmain(EOut in [[stage_in]],
                            constant EShadowU& es [[buffer(2)]],
                            texture3d<uint, access::read> occ      [[texture(0)]],
@@ -154,6 +163,9 @@ extension EntityRenderer {
         }
         return float4(c, 1.0);
     }
+    #else
+    \(Renderer.lookEntity)
+    #endif
 
     // =====================================================================================
     // #116 GROUND CONTACT-SHADOW PASS (CAST, Part 2)

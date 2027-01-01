@@ -599,11 +599,7 @@ impl<'c> World<'c> {
     // tests: per-second sprint speed for the current game mode (creative sprint is a
     // fast fly/run ~5x the survival sprint).
     pub fn debug_sprint_speed(&self) -> f32 {
-        if self.mode == bf_game_mode::BF_MODE_CREATIVE {
-            42.5
-        } else {
-            8.5
-        }
+        self.player_speed(true)
     }
     pub fn debug_day_time(&self) -> f32 {
         Self::day_time(self.world_clock)

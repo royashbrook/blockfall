@@ -321,6 +321,7 @@ private final class HowToPlayOverlay: NSView {
         let controls: [(String, String)] = [
             ("🖱  Click in game",   "Lock the mouse so you can look around"),
             ("W A S D",             "Walk forward, left, backward, right"),
+            ("R",                   "Switch walk ↔ run (or hold Ctrl to run)"),
             ("Space",               "Jump!"),
             ("Shift",               "Sneak / go down slowly"),
             ("Hold Left Click",     "Mine a block (break it!)"),
@@ -602,8 +603,11 @@ final class MenuController: NSObject {
     static var worldsRoot: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory,
                                                    in: .userDomainMask).first!
-        return appSupport.appendingPathComponent("Blockfall/worlds", isDirectory: true)
+        return appSupport.appendingPathComponent(dataFolder + "/worlds", isDirectory: true)
     }
+    /// A test copy of the app names a folder of its own in its Info.plist (ci/looks-app.sh).
+    static let dataFolder = Bundle.main.object(forInfoDictionaryKey: "BFDataFolder") as? String ?? "Blockfall"
+    var hasNoWorlds: Bool { MenuController.loadWorlds().isEmpty }
 
     private static func loadWorlds() -> [WorldInfo] {
         let root = worldsRoot
