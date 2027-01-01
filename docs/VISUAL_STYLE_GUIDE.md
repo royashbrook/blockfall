@@ -160,6 +160,11 @@ every mode a player can reach, in menus, tests and demos too:
 - **No large part of the picture may flash more than three times in a second.** A flash is a jump in
   brightness and back again. This counts for lightning, damage, magic, new looks, moving between
   water and air, and for effects that only flash when a player does something quickly.
+- **No regular stripes with strong contrast over a large area.** They can trigger seizures too, even when
+  nothing moves. This goes for the Grey, for shading and for every surface of a pack: brush strokes,
+  planks and stitches are uneven, soft, or far apart, and they fade out before they get so small in
+  the distance that they turn into a grid.
+  `Blockfall --stripetest` looks for them in the picture and in every picture of a pack.
 - Everything that can change the whole picture goes through one place, `PictureGate` in
   `Renderer.swift`: the look, water over the eyes, the Grey, rain, clouds, the sun and the sky. Steps
   come at most every 0.4 seconds, all of them together, and a day never passes in less than two
@@ -169,6 +174,18 @@ every mode a player can reach, in menus, tests and demos too:
   colour, and nothing on the screen can start them.
 - `Blockfall --flashtest` measures this and is part of `ci/check.sh`. A new effect that lights up a
   large part of the picture gets its own line there (`film` in `LookStudy.swift`).
+
+### Packs
+
+How the world looks comes from a folder (#369): `packs/` holds the four that come with the game, and a
+player's own have the same files and are read by the same code.
+
+- A new block gets its name in `PackPictures.blocks` and a picture in each pack. Until then it is drawn
+  plain, never as a hole. `tools/draw-packs.swift` draws the pictures of the three new packs.
+- A new setting is one line in a table of fields (`PackLight.swift`, `Packs.swift`). Reading, the limits,
+  the words for a mistake and READ ME.txt all come from that line.
+- Nothing in a pack is trusted: see `PackFolder.swift`. What is broken falls back to the pack it started from.
+- Nothing of a pack is sent to others, and no pack changes how the game plays.
 
 ## UI and interaction readability
 

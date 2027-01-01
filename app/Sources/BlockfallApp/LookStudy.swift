@@ -18,7 +18,7 @@ import CBlockcore
 import MetalKit
 import simd
 
-private struct LookView {
+struct LookView {
     var name: String
     var title: String
     var seed: UInt64
@@ -30,7 +30,7 @@ private struct LookView {
     var inCave = false          // the pose is only a start, stand near the closest lamp underground
 }
 
-private let lookViews: [LookView] = [
+let lookViews: [LookView] = [
     LookView(name: "village", title: "A village by day", seed: 16,
              pose: [-1096.8, 13.5, 1115.8, 5.498], pitch: -0.08, time: 0.36),
     LookView(name: "forest", title: "A forest at sunset", seed: 24,
@@ -57,10 +57,17 @@ private let lookViews: [LookView] = [
              pose: [980, 160, -330, 2.0], pitch: -0.45, time: 0.36),
     LookView(name: "moon", title: "Extra: the moon", seed: 24,
              pose: [980, 38, -330, 0], pitch: 0.68, time: 0.75, weather: 0.1),
-]
+] + scouted
+
+/// More places in the village, to find a good one: BF_LOOK_POSE="x,y,z,yaw,pitch;…" gives scout-1, scout-2 and so on.
+private let scouted: [LookView] = (ProcessInfo.processInfo.environment["BF_LOOK_POSE"] ?? "").split(separator: ";").enumerated().compactMap { i, text in
+    let n = text.split(separator: ",").compactMap { Float($0) }
+    guard n.count == 5 else { return nil }
+    return LookView(name: "scout-\(i + 1)", title: "Scouting", seed: 16, pose: [n[0], n[1], n[2], n[3]], pitch: n[4], time: 0.36)
+}
 
 /// One world and the real renderer, playing to nobody.
-private final class Stage {
+final class Stage {
     let game: GameView
     let renderer: Renderer
     var view: LookView
@@ -269,7 +276,7 @@ func runLookStudy(folder: String) -> Bool {
 /// How long the graphics chip works on a frame. In every round each contestant draws the same
 /// frame once, one after the other and in a new order, and is compared with the first contestant
 /// of that same round. Whatever else the Mac is doing then hits all of them alike.
-private func time(_ stage: Stage, _ who: [(name: String, use: () -> Void)], _ rounds: Int) -> Bool {
+func time(_ stage: Stage, _ who: [(name: String, use: () -> Void)], _ rounds: Int) -> Bool {
     let asked = CACurrentMediaTime()
     while loadAverage() >= 20 && CACurrentMediaTime() - asked < 1200 { sleep(5) }
     let before = loadAverage()
@@ -300,7 +307,7 @@ private func time(_ stage: Stage, _ who: [(name: String, use: () -> Void)], _ ro
 }
 
 /// Brightness of a picture in small tiles and in single pixels, for comparing frames.
-private struct Light {
+struct Light {
     let w: Int, h: Int
     var pixels: [Float]
     init(_ t: MTLTexture) {
@@ -581,22 +588,6 @@ func runLookWireTest() -> Bool {
         for (n, other) in sky { check(far(k, other) > 0.02, String(format: "%@ and %@ have a different sky, %.3f apart", choice.name, n, far(k, other))) }
         land.append((choice.name, l)); sky.append((choice.name, k))
     }
-    // The Grey has no stripes, they are hard on the eyes: how much the ground changes from one point to the next.
-    stage.view.awake = false; stage.view.pitch = -0.6
-    func stripes(_ time: Float) -> Float {
-        stage.view.time = time; stage.frame()
-        guard let p = stage.bytes() else { return 1 }
-        let row = Int(Stage.size.width) * 4, rows = p.count / row
-        var sum: Float = 0, n: Float = 0
-        for y in stride(from: rows * 6 / 10, to: rows * 9 / 10, by: 12) { for i in stride(from: y * row + row / 4, to: y * row + row * 3 / 4, by: 48) { sum += abs(Float(p[i + 1]) - Float(p[i + 1 + 32])); n += 1 } }
-        return sum / max(n, 1)
-    }
-    stage.actors = { f in
-        f.prop_instance_count = 0; f.entity_count = 0; f.camera.local_sat = 0
-        let draws = UnsafeMutablePointer(mutating: f.draws)
-        for i in 0..<Int(f.draw_count) { draws?[i].dim_saturation = 0; draws?[i].dim_sat_px = 0; draws?[i].dim_sat_pz = 0; draws?[i].dim_sat_pxz = 0 }
-    }
-    for look in Look.all { stage.renderer.look = look; let s = stripes(0.75); check(s < 1.2, String(format: "%@: no stripes in the Grey at night, %.2f from one point to the next", look.name, s)) }
     // While playing nothing waits: the choice shows as soon as the shaders are there.
     stage.close()
     setenv("BF_LOOK", "fresh-morning", 1)

@@ -1,0 +1,96 @@
+# Picture Book: light, sky, water and trees
+# Change what stands behind a colon and save. The game shows it right away.
+
+[day]
+sunlight: #FFF2CC                       # the colour of what the sun shines on
+sunlight strength: 112%                 # how strong the sun is
+shade: #949EF0                          # the colour of light in the shade, it comes from the sky
+shade strength: 66%                     # how bright it is in the shade
+light from below: #A899B8               # light that the ground throws back up
+light from below strength: 55%          # how much of it
+sky above: #3D9ECC                      # the sky straight above you
+sky middle: #85CFD9                     # the sky half way up
+sky below: #F7F0D1                      # the sky where it meets the land, and the haze far away
+sky around the sun: #FFF2C2             # the glow around the sun or the moon
+clouds: #FFFAEB                         # the bright side of the clouds
+cloud shade: #9EB5E3                    # the dark side of the clouds
+
+[sunset]
+sunlight: #FFB385                       # the colour of what the sun shines on
+sunlight strength: 175%                 # how strong the sun is
+shade: #997AE0                          # the colour of light in the shade, it comes from the sky
+shade strength: 66%                     # how bright it is in the shade
+light from below: #CC80A8               # light that the ground throws back up
+light from below strength: 50%          # how much of it
+sky above: #594A9E                      # the sky straight above you
+sky middle: #DB7AA3                     # the sky half way up
+sky below: #FFC794                      # the sky where it meets the land, and the haze far away
+sky around the sun: #FFB370             # the glow around the sun or the moon
+clouds: #FFD1B8                         # the bright side of the clouds
+cloud shade: #A866A8                    # the dark side of the clouds
+
+[night]
+sunlight: #000000                       # the colour of what the sun shines on
+sunlight strength: 100%                 # how strong the sun is
+shade: #5C6BDB                          # the colour of light in the shade, it comes from the sky
+shade strength: 39%                     # how bright it is in the shade
+light from below: #4D4D94               # light that the ground throws back up
+light from below strength: 24%          # how much of it
+sky above: #171A47                      # the sky straight above you
+sky middle: #2B336B                     # the sky half way up
+sky below: #52528F                      # the sky where it meets the land, and the haze far away
+sky around the sun: #66669E             # the glow around the sun or the moon
+clouds: #61669E                         # the bright side of the clouds
+cloud shade: #30366B                    # the dark side of the clouds
+
+[plants]
+grass: #408F78                          # the green of the grass
+other grass: #59A378                    # a second green that drifts into the first
+dry grass: #8FBA7A                      # patches where it is dry
+light through leaves: #EBDB80           # the colour of the sun behind a leaf
+light through leaves strength: 28%      # how much of it
+leaves stay green: 65%                  # how green leaves stay when the light is coloured
+
+[trees]
+trees are made of: paper                # leaves, balls of wool, or paper cut with scissors
+big bunches: 100%                       # 0%: a small ball for every block, 100%: they grow together into big round shapes
+oak leaves: #2F8C85                     # most trees
+birch leaves: #5DB59A                   # trees with a white trunk
+pine needles: #1F6670                   # trees with a point on top
+other trees: #7A4A78                    # some trees have this colour instead
+how many other trees: 26%               # 0% is none
+rare trees: #F09AAE                     # and a few have this one
+how many rare trees: 10%                # 0% is none
+
+[water]
+deep water: #2178A8                     # water where it is deep
+shallow water: #5CBDC2                  # water at the shore
+sparkle: 80%                            # how much the sun glitters on it
+
+[air]
+how far you see: 260 blocks             # in blocks, before the haze begins to hide things
+haze begins: 1.45                       # small: early and slowly, big: far away and suddenly
+mist on the ground: 0%                  # mist that lies low
+sun size: 5.6 degrees                   # how big the sun is
+glow around the sun: 60%                # how far it shines into the sky
+
+[clouds]
+width: 110%                             # how far they are pulled out to the side
+soft edges: 5%                          # 0% is cut with scissors
+billow: 100%                            # how much they puff up
+flat paint: 100%                        # painted in flat patches
+
+[paint]
+colour strength: 110%                   # 100% is as mixed, more is stronger
+tint in the dark: #6B5799               # a colour that is mixed into everything dark
+tint in the dark strength: 5%           # how much of it
+light in steps: 100%                    # light in flat steps, as in a picture book
+cut shadows: 100%                       # shadow edges cut by hand
+brush strokes: 100%                     # strokes of a brush on the land
+washes in the sky: 100%                 # the sky laid on in uneven washes
+shadow length: 14 blocks                # how far a shadow reaches
+
+[the grey]
+paper: #FFFBF2                          # what the Grey is drawn on
+paper strength: 116%                    # how bright the paper is
+page without colour: yes                # yes: pale, like a page nobody has coloured in, no: a faded photograph

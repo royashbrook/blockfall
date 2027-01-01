@@ -644,8 +644,15 @@ final class UITests: NSObject {
                 }
                 for choice in Look.choices { readable(choice.name, in: menu, name) }
                 for box in ["Show HUD", "VSync", "Music"] { readable(box, in: menu, name) }
+                // Whoever made the text too big must be able to make it smaller again.
+                for slider in all(NSSlider.self, in: menu) {
+                    guard let page = slider.enclosingScrollView?.contentView else { continue }
+                    let r = slider.convert(slider.bounds, to: page)
+                    check(r.minX >= 0 && r.maxX <= page.bounds.width + 1, "a slider runs off the menu, it ends at \(Int(r.maxX)) of \(Int(page.bounds.width)) (\(name))")
+                }
             }
         }
+        ownPack(app, root)
         // Somebody clicks through the looks quickly: the menu stays aside until they stop.
         var shown: CGFloat = 0
         for _ in 0..<8 {
@@ -656,6 +663,37 @@ final class UITests: NSObject {
         check(shown < 0.2, "the menu must not flash between quick clicks, it came back to \(shown)")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 2.5))
         check(app.pauseOverlay?.alphaValue == 1, "the menu must come back after the last click")
+    }
+
+    /// "Make My Own" in the menu (#369): the copy has a button and is on, and a mistake in it is told there.
+    private func ownPack(_ app: AppDelegate, _ root: NSView) {
+        guard ProcessInfo.processInfo.environment["BF_OWN_PACKS"] != nil else { check(false, "the menu test needs BF_OWN_PACKS, so that it never touches anybody's packs"); return }
+        shot(root, NSSize(width: 1280, height: 800), "pause-own-pack")
+        app.makePack(from: Packs.of(app.renderer?.look), named: "Alex's World")
+        func until(_ done: () -> Bool) -> Bool {
+            let end = Date(timeIntervalSinceNow: 240)       // reading pictures takes its time in a debug build
+            while !done(), Date() < end {
+                autoreleasepool { if let game = app.gameView { app.renderer?.draw(in: game) } }        // nobody asks a hidden window to draw
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            }
+            return done()
+        }
+        func button() -> NSButton? { app.pauseOverlay.flatMap { all(NSButton.self, in: $0).first { $0.title.hasSuffix("Alex's World") } } }
+        check(until { button() != nil }, "a pack of one's own must have a button")
+        check(Packs.of(app.renderer?.look).info.name == "Alex's World", "the copy must be on")
+        guard let menu = app.pauseOverlay, let mine = Packs.all.last, mine.isOwn else { check(false, "no pack"); return }
+        for title in ["Alex's World", "Make My Own…", "Show My Packs"] { readable(title, in: menu, "with a pack of one's own") }
+        try? Data("bounce: boing\n".utf8).write(to: mine.folder.url.appendingPathComponent("movement.txt"))
+        func note() -> NSTextField? { all(NSTextField.self, in: menu).first { !$0.isHidden && $0.stringValue.contains("movement.txt, line 1") } }
+        check(until { note() != nil }, "the menu must say what is wrong and in which line, it knows \((Packs.problems[mine.id] ?? []).map(\.text))")
+        menu.layoutSubtreeIfNeeded()
+        if let n = note() { let r = n.convert(n.bounds, to: menu); check(r.width > 40 && r.minX >= 0 && r.maxX <= menu.bounds.width, "the note runs off the menu: \(r) in \(menu.bounds)") }
+        shot(root, NSSize(width: 1280, height: 800), "pause-own-pack-mistake")
+        try? FileManager.default.removeItem(at: mine.folder.url)
+        Packs.lookAgain()
+        app.renderer?.look = Look.saved()
+        app.rebuildPauseOverlayDeferred()
+        check(until { button() == nil }, "a pack that was thrown away must leave the menu")
     }
 
     private func readable(_ title: String, in menu: NSView, _ place: String) {
