@@ -49,6 +49,7 @@ cp "$BIN" "$APP_OUT/Contents/MacOS/Blockfall"
 ditto "$SPARKLE" "$APP_OUT/Contents/Frameworks/Sparkle.framework"
 # Bundle content (data-driven; spec §4.10) and assets.
 cp -R "$ROOT/content" "$APP_OUT/Contents/Resources/content"
+cp -R "$ROOT/packs" "$APP_OUT/Contents/Resources/packs"
 [ -d "$ROOT/assets" ] && cp -R "$ROOT/assets" "$APP_OUT/Contents/Resources/assets" || true
 cp "$ROOT/LICENSE" "$APP_OUT/Contents/Resources/LICENSE.txt"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP_OUT/Contents/Resources/THIRD_PARTY_NOTICES.md"

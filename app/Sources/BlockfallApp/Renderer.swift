@@ -84,14 +84,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     var loaded: (classic: Bool, looks: Bool) { (classicPasses != nil, lookPasses != nil) }
     /// How the world is painted (#362). The picture follows at once, but never flashes.
     var look = Look.saved()
-    private var painted: Look? { gate.look }
+    /// The gate keeps which one it is, and how it looks now stands in the pack: somebody may just have changed it.
+    private var painted: Look?
+    /// Once before and once after the gate. Everything else in a picture uses what was found here, the plants ask thousands of times.
+    private func findPainted() { painted = gate.look.map { Packs.with($0.id)?.look ?? $0 } }
     private var gate = PictureGate()
     /// Off only where nobody can see the picture: for timings and headless pictures.
     var changesCalmly = true
     /// Only for `--planttest`: every corner of every plant, also of those behind your back.
     var plantsAsBefore = false
     private lazy var lampLight = LampLight(device)
-    private lazy var plantCorners = PlantCorners(device)
     private var depthState: MTLDepthStencilState!
     private var skyDepthState: MTLDepthStencilState!
     // World-space voxel sun shadows: no shadow-map render pass (see uploadShadowVolume).
@@ -107,7 +109,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let ambientBirdSystem = AmbientBirdSystem()
 
     // ---- Sub-voxel props (#51/#52: GPU-instanced) ---------------------------
-    private var propModelTable: MTLBuffer!       // static: 4 types × 4 cuboids (PropCuboidGPU)
     private var viewModelDepthState: MTLDepthStencilState!   // always-on-top
     private var viewModelArmBuf: MTLBuffer!
     private var viewModelArmCount = 0
@@ -280,7 +281,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// A stopped clock: nothing moves, however long a frame takes. Only for headless checks.
     var stoppedAt: Double?
     // Sub-systems
-    private var entityRenderer: EntityRenderer!
+    private(set) var entityRenderer: EntityRenderer!
     private var particles: ParticleSystem!
     // Engine state
     private(set) var engine: OpaquePointer?
@@ -614,28 +615,94 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: Pipeline build
 
+    private var packChecked = 0.0, checkingPack = false, halfSaved: (id: String, looks: Int) = ("", 0)
+
+    /// Once a second: did somebody save a file of the pack that is on, or take its folder away? Reading it
+    /// happens on another thread, and the picture changes between two frames.
+    private func watchPack() {
+        let now = CACurrentMediaTime()          // not the game's clock, which can stand still
+        guard !checkingPack, abs(now - packChecked) >= 1, let device = gameView?.device else { return }
+        packChecked = now
+        if let gone = Packs.gone {
+            // Somebody chose another one meanwhile, or the folder is back.
+            if Look.id(of: look) != gone.base { Packs.gone = nil } else if PackFolder(url: Packs.ownHome.appendingPathComponent(String(gone.id.dropFirst(Packs.ownMark.count)))).isThere {
+                Packs.gone = nil; Packs.lookAgain()
+                if let back = Packs.with(gone.id) { look = back.look; onPackChanged?() }
+            }
+        }
+        let pack = Packs.of(look)
+        guard pack.isOwn, Packs.pictures[pack.id] != nil else { return }
+        guard pack.folder.isThere else { lost(pack); return }
+        checkingPack = true
+        let looks = halfSaved.id == pack.id ? halfSaved.looks : 0
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in      // somebody is waiting to see it
+            var fresh: (Pack, (pictures: PackPictures, problems: [PackProblem]))?
+            if Packs.mark(pack.folder) != pack.mark {
+                let again = Pack(id: pack.id, folder: pack.folder.url, builtIn: Packs.four)
+                fresh = (again, Packs.read(device, again))
+            }
+            DispatchQueue.main.async {
+                self?.checkingPack = false
+                guard let self, let fresh, pack.folder.isThere else { return }
+                // Half a picture is most often one that is being saved. What was there stays, and only if it is still
+                // half a picture after a few looks it counts as broken.
+                let half = fresh.1.problems.contains { $0.unfinished }
+                self.halfSaved = (pack.id, half ? looks + 1 : 0)
+                if half, looks < 3 { return }
+                Packs.put(fresh.0, fresh.1)
+                if Look.id(of: self.look) == pack.id { self.look = fresh.0.look; self.onPackChanged?() }
+            }
+        }
+    }
+    /// The folder of the pack that is on is gone: back to the one it started from.
+    private func lost(_ pack: Pack) {
+        let base = Packs.four[pack.info.from]
+        Packs.gone = (pack.id, pack.info.name, base.id)
+        look = base.look
+        onPackChanged?()
+        Packs.refresh()
+    }
+    /// The pack that is on was read again, so what the settings say about it may be out of date.
+    var onPackChanged: (() -> Void)?
+
     /// Whether Classic or the other looks can be drawn right away. If not, another thread makes the
     /// shaders while the game goes on, and the answer is yes a moment later.
-    private func ready(painted: Bool, waiting: Bool) -> Bool {
-        if (painted ? lookPasses : classicPasses) != nil { return true }
+    private func ready(_ look: Look?, waiting: Bool) -> Bool {
+        let wanted = Packs.of(look)
+        if wanted.isOwn, Packs.pictures[wanted.id] == nil, !wanted.folder.isThere, Look.id(of: self.look) == wanted.id {
+            lost(wanted)
+            return ready(self.look, waiting: waiting)
+        }
+        let painted = look != nil, id = Look.id(of: look), pack = wanted, hasShaders = (painted ? lookPasses : classicPasses) != nil
+        if hasShaders, Packs.pictures[id] != nil { return true }
         guard let view = gameView, waiting || !preparing else { return false }
         let device = self.device, screen = view.colorPixelFormat
-        func make() -> (ScenePipelines, MTLRenderPipelineState) {
+        func make() -> (ScenePipelines, EntityRenderer.Shaders)? {
+            if hasShaders { return nil }
             do {
-                let lib = try device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: painted ? Look.all[0] : nil))
+                let lib = try device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: painted ? Look.plain : nil))
                 return (ScenePipelines(device, lib, colorFormat: screen, look: painted),
                         EntityRenderer.shaders(device, painted: painted, colorFormat: .rgba16Float).1)
             } catch { fatalError("shader compile failed: \(error)") }
         }
-        func keep(_ made: (ScenePipelines, MTLRenderPipelineState)) {
+        /// The list only knows the name of somebody's own pack, so all of it is read now.
+        func load() -> (Pack, (pictures: PackPictures, problems: [PackProblem])) {
+            let whole = pack.isOwn ? Pack(id: pack.id, folder: pack.folder.url, builtIn: Packs.four) : pack
+            return (whole, Packs.read(device, whole))
+        }
+        func keep(_ made: (ScenePipelines, EntityRenderer.Shaders)?, _ read: (Pack, (pictures: PackPictures, problems: [PackProblem]))) {
+            Packs.put(read.0, read.1)
+            // And now it is known how it looks, and what is wrong with it.
+            defer { if Look.id(of: self.look) == id { self.look = read.0.look; onPackChanged?() } }
+            guard let made else { return }
             if painted { lookPasses = made.0; entityRenderer.lookPipeline = made.1 }
             else { classicPasses = made.0; entityRenderer.classicPipeline = made.1 }
         }
-        if waiting { waits += 1; keep(make()); return true }
+        if waiting { waits += 1; keep(make(), load()); return true }
         preparing = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let made = make()
-            DispatchQueue.main.async { if self != nil { keep(made) }; self?.preparing = false }
+            let made = make(), pictures = load()
+            DispatchQueue.main.async { if self != nil { keep(made, pictures) }; self?.preparing = false }
         }
         return false
     }
@@ -717,7 +784,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         // engine occupancy grid (the engine stamps their casting voxels), so they cast
         // world-space shadows without any extra render pass here.
 
-        propModelTable = Renderer.makePropModelTable(device: device)
 
         // ---- First-person viewmodel (#70): view-space arm, always on top ---------
         let vmdd = MTLDepthStencilDescriptor()
@@ -1038,7 +1104,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // #85 streaming radius (chunks), persisted + adjustable via the pause-menu slider.
         #if os(iOS)
         let defaultRenderDistance = 16
-        let memoryBudget: UInt64 = 3 * 1024 * 1024 * 1024
+        let memoryBudget = UInt64(3 * 1024 * 1024 * 1024 - Packs.mostBytes)
         #else
         let defaultRenderDistance = 24
         let memoryBudget: UInt64 = 10 * 1024 * 1024 * 1024
@@ -1311,11 +1377,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         var frame = bf_render_frame()
         _ = bf_frame_acquire_render(e, &frame)
         adjustFrame?(&frame)
+        watchPack()
+        findPainted()
         // Whoever pauses may be about to choose a look, so the others get ready then.
-        let nothingYet = (painted == nil ? classicPasses : lookPasses) == nil
-        let canPaint = ready(painted: look != nil, waiting: !changesCalmly || nothingYet)
-        if canPaint, worldPaused { _ = ready(painted: look == nil, waiting: false) }
+        let nothingYet = (painted == nil ? classicPasses : lookPasses) == nil || Packs.pictures[Look.id(of: painted)] == nil
+        let canPaint = ready(look, waiting: !changesCalmly || nothingYet)
+        if canPaint, worldPaused, let next = Packs.nextToRead() { _ = ready(next.look, waiting: false) }
         gate.pass(&frame, look: canPaint ? look : painted, now: now, dt: dt, atOnce: !changesCalmly)
+        findPainted()
+        Packs.shown = [Look.id(of: painted), Look.id(of: look)]
         var entityRoles = bf_entity_role_action_view()
         _ = bf_entity_role_actions(e, &entityRoles)
         var entityAppearances = bf_entity_appearance_view()
@@ -1615,7 +1685,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         var slot = row
                         let way = cone.way(to: inst.position)
                         guard cone.mayShow(way) || plantsAsBefore else { continue }
-                        if painted != nil, inst.type == 5 || inst.type == 27, simd_length_squared(way) < 28 * 28 {
+                        if painted != nil, inst.type == 5 || inst.type == 27, PlantKit.roundNear, simd_length_squared(way) < 28 * 28 {
                             slot = Renderer.propRowCount + (inst.type == 5 ? 0 : 1)
                         }
                         propDrawBuckets[slot].append(inst)
@@ -1638,7 +1708,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setRenderPipelineState(scene.prop)
                     enc.setDepthStencilState(depthState)
                     enc.setCullMode(.none)   // small opaque cuboids; skip winding concerns
-                    enc.setVertexBuffer(propModelTable, offset: 0, index: 2)
+                    let kit = PlantKit.of(painted, device)
+                    enc.setVertexBuffer(kit.table, offset: 0, index: 2)
                     var offsetBytes = 0
                     for slot in propDrawBuckets.indices {
                         let bucket = propDrawBuckets[slot]
@@ -1651,12 +1722,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                         }
                         enc.setVertexBuffer(ib, offset: offsetBytes, index: 0)
                         var rowPu = pu2
-                        rowPu.params.w = Float(Renderer.propRowVertsPerShape[row])
+                        rowPu.params.w = Float(kit.each[slot])
                         if painted != nil { enc.setCullMode(Renderer.propCullMode(row)) }
                         enc.setVertexBytes(&rowPu, length: MemoryLayout<PropUniforms>.stride, index: 1)
                         if plantsAsBefore {
-                            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Renderer.propRowVertexCounts[row], instanceCount: bucket.count)
-                        } else { plantCorners.draw(enc, row: row, count: bucket.count) }
+                            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: kit.counts[slot], instanceCount: bucket.count)
+                        } else { kit.corners.draw(enc, row: slot, count: bucket.count) }
                         offsetBytes += bucket.count * stride
                     }
                 }
@@ -2333,7 +2404,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for i in 0..<n {
             let e = ents[i]
             guard e.kind == 100 else { continue }
-            let head = SIMD3<Float>(e.position.x, e.position.y + e.scale * 0.9, e.position.z)
+            let head = SIMD3<Float>(e.position.x, e.position.y + e.scale * 1.35, e.position.z)      // above the face, not on it
             let color = BlockfallColor(red: CGFloat(max(0, min(1, e.color.x))),
                                        green: CGFloat(max(0, min(1, e.color.y))),
                                        blue: CGFloat(max(0, min(1, e.color.z))), alpha: 1)
@@ -2588,7 +2659,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // MARK: Sub-voxel props (#51/#52 GPU-instanced)
     // Prop model = a few coloured cuboids (centre, half-extent, colour) in 0..1
     // block space. Bold flat toy colours.
-    private static func propModel(_ type: UInt32) -> [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] {
+    static func propModel(_ type: UInt32) -> [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] {
         let green = SIMD3<Float>(0.27, 0.62, 0.20)
         switch type {
         case 36, 37:   // flowers (red / yellow)
@@ -2737,7 +2808,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private static let propMaxCuboids = 5
+    static let propMaxCuboids = 5
     static let propTypeRows: [UInt32] = [36, 37, 39, 40, 38, 41, 42, 43, 44, 45, 46, 47,
                                          5, 27, 21, 22, 48, 49]
     static let propRowCount = propTypeRows.count

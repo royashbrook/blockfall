@@ -61,6 +61,15 @@ otool -l "$BIN" | grep '@executable_path/../Frameworks' >/dev/null || FAIL=1
 "$BIN" --dialogueprobe || FAIL=1
 # #360 the music: its memory, and that it still sounds the same. Rendered, never heard.
 "$BIN" --audiotest || FAIL=1
+# #369 packs come from anybody: mistakes, broken and hostile files.
+OWNPACKS="$(mktemp -d)"
+BF_OWN_PACKS="$OWNPACKS" "$BIN" --packtest || FAIL=1
+# "Make My Own" from beginning to end: copy, paint, break, read what the game says, repair.
+gpu_check "a pack of one's own" \
+  "PACK regression: making, painting or repairing a pack does not work" env BF_OWN_PACKS="$OWNPACKS" "$BIN" --packplay
+gpu_check "crowns, bowls and outlines" \
+  "SHAPE regression: crowns reach out of their blocks, a thing has holes, or the outline draws on people" env BF_OWN_PACKS="$OWNPACKS" "$BIN" --shapetest
+rm -rf "$OWNPACKS"
 # #360 menus, panels and keys. A copy of the app with another id and home folder, so the
 # checks can't reach anyone's worlds or settings.
 UITEST="$(mktemp -d)"
@@ -68,7 +77,7 @@ cp -R "$ROOT/build/Blockfall.app" "$UITEST/"
 plutil -replace CFBundleIdentifier -string com.blockfall.uitest "$UITEST/Blockfall.app/Contents/Info.plist"
 mkdir "$UITEST/home"
 gpu_check "menus, panels and keys inside a world" "MENU regression: see the FAIL lines above" \
-  env CFFIXED_USER_HOME="$UITEST/home" "$UITEST/Blockfall.app/Contents/MacOS/Blockfall" --uitest
+  env CFFIXED_USER_HOME="$UITEST/home" BF_OWN_PACKS="$UITEST/packs" "$UITEST/Blockfall.app/Contents/MacOS/Blockfall" --uitest
 defaults delete com.blockfall.uitest >/dev/null 2>&1 || true
 rm -rf "$UITEST"
 # Offscreen render test: proves chunk meshes actually draw (needs a Metal
@@ -79,6 +88,9 @@ fi
 # #362: nothing in the game may flash, see "Nothing flashes" in docs/VISUAL_STYLE_GUIDE.md.
 gpu_check "nothing flashes" \
   "FLASH regression: a large part of the picture flashes, which can hurt people with epilepsy" "$BIN" --flashtest
+# #369: and nowhere regular stripes with strong contrast over a large area.
+gpu_check "no harsh stripes" \
+  "STRIPE regression: regular stripes cover a large area, which can hurt people with epilepsy" "$BIN" --stripetest
 # #362: in the new looks, leaves close by left the next things drawn showing their far side.
 gpu_check "nobody is drawn inside out" \
   "INSIDE-OUT regression: people look different when leaves are drawn before them" "$BIN" --insideouttest

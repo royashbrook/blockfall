@@ -120,6 +120,28 @@ enum PadChecks {
             game.presentedViewController?.dismiss(animated: false)
             await pause(0.2)
         }
+        // A pack of one's own (#369): copied into the folder that the Files app shows, on at once, and a mistake in it is told.
+        do {
+            let mine = try Packs.copy(Packs.of(renderer.look), named: "Alex's World")
+            check(mine.folder.url.path.contains("/Documents/Packs/") && mine.problems.isEmpty, "the copy must be whole and where Files shows it, it is at \(mine.folder.url.path)")
+            game.gameView.isPaused = false          // `open` holds the last frame, and only a game that runs notices a change
+            defer { game.gameView.isPaused = true }
+            renderer.look = mine.look
+            await pause(1)
+            try Data("bounce: boing\n".utf8).write(to: mine.folder.url.appendingPathComponent("movement.txt"))
+            for _ in 0..<2400 where (Packs.problems[mine.id] ?? []).isEmpty { await pause(0.1) }
+            check(!(Packs.problems[mine.id] ?? []).isEmpty, "the game must notice a mistake by itself")
+            game.showGraphicsSettings()
+            await pause(1)
+            let words = game.presentedViewController?.view.map { labels(in: $0).filter { !$0.isHidden }.compactMap(\.text) } ?? []
+            check(words.contains { $0.hasPrefix("Alex's World") }, "the settings must show the pack that is on")
+            check(words.contains { $0.contains("movement.txt, line 1") }, "the settings must say what is wrong in it, they say \(words)")
+            game.presentedViewController?.dismiss(animated: false)
+            renderer.look = before
+            try FileManager.default.removeItem(at: mine.folder.url)
+            Packs.lookAgain()
+            await pause(0.5)
+        } catch { check(false, "a pack of one's own: \(error)") }
         let settings = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("gfx") || $0.key == Look.key } as NSDictionary
         let timer = LookTimer(rounds: 2, wholeWorld: false)
         window.rootViewController = timer

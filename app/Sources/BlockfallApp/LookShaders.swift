@@ -22,6 +22,8 @@ struct LkTable {
     float4 brush;       // steps of light, hand-cut shadows, strokes, washes in the sky
     float4 cloud;       // pulled wide, soft, billowing, flat paint
     float4 disc;        // cos of the sun's size, glow, sparkle on water, reach of shadows
+    float4 trees;       // 0 leaves, 1 wool, 2 paper; how far leaves gather into big shapes; shares of the next two
+    float4 otherTrees, rareTrees;
     float4 block[64];   // w: 0 not picked, keeps its Classic colour
 };
 
@@ -196,7 +198,28 @@ static float lkSunVis(LkNoises N, constant LkTable& K, texture3d<uint, access::r
     return mix(1.0, marchSunOcclusion(occ, coarse, wu.voxOrigin.xyz, wu.voxDims.xyz, p, L.dir, len), far);
 }
 
-static float4 lkLand(LkNoises N, VOut in, constant WaterUniforms& wu, constant WindUniforms& wind, constant LkTable& K,
+// A colour as it is in a picture, as light.
+static float3 lkInk(float3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
+
+// The picture a pack has for this side of this block, or no (#369). One picture is one side of one block.
+struct LkPictures { constant ushort4* layers; texture2d_array<float> stack; };
+static bool lkPicture(LkPictures P, float3 wp, uint face, uint mat, bool far, thread float3& col) {
+    if (mat > 63u) return false;                           // a block that came later, plain until somebody draws it
+    ushort4 sides = P.layers[mat];
+    uint l = face == 2u ? sides.x : (face == 3u ? sides.z : sides.y);
+    if (l == 0u) return false;
+    uint first = (l & 4095u) - 1u, many = (l >> 12) + 1u;
+    float2 uv = face < 2u ? float2(face == 0u ? -wp.z : wp.z, -wp.y) : (face > 3u ? float2(face == 4u ? wp.x : -wp.x, -wp.y) : wp.xz);
+    float2 dx = dfdx(uv), dy = dfdy(uv);
+    // Several pictures of the same thing are mixed, every block keeps its own.
+    int3 block = int3(floor(wp - LK_NORMAL[min(face, 5u)] * 0.5));
+    if (many > 1u && !far) first += min(uint(voxelHash(block) * float(many)), many - 1u);
+    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+    col = lkInk(far ? P.stack.sample(s, uv, first, level(7.0)).rgb : P.stack.sample(s, uv, first, gradient2d(dx, dy)).rgb);
+    return true;
+}
+
+static float4 lkLand(LkNoises N, LkPictures P, VOut in, constant WaterUniforms& wu, constant WindUniforms& wind, constant LkTable& K,
                      constant float4& boxAt, texture3d<uint, access::read> occ,
                      texture3d<uint, access::read> occCoarse, texture3d<float> box) {
     uint mat = in.material;
@@ -209,9 +232,16 @@ static float4 lkLand(LkNoises N, VOut in, constant WaterUniforms& wu, constant W
     LkLight L = lkLight(K, wu.sunDirTime.xyz);
 
     // ---- colour: the hand-drawn surfaces stay, on a new palette ----
-    float3 detail = farLod ? float3(1.0) : blockDetail(in.worldPos, in.faceNorm, mat, dist);
-    float3 col = in.color * detail;
-    if (mat == 1u) {
+    float3 detail = float3(1.0), col;
+    bool drawn = lkPicture(P, in.worldPos, in.faceNorm, mat, farLod, col);
+    if (drawn) {
+        // Meadows drift between the greens of light.txt, or they would all be one carpet.
+        if (mat == 1u && n.y > 0.5) col *= clamp(lkGrass(N, K, in.worldPos.xz) / max(K.grass[0].rgb, 0.02), 0.6, 1.6);
+    } else {
+        if (!farLod) detail = blockDetail(in.worldPos, in.faceNorm, mat, dist);
+        col = in.color * detail;
+    }
+    if (mat == 1u && !drawn) {
         float3 grass = lkGrass(N, K, in.worldPos.xz);
         if (n.y > 0.5 || farLod) {
             col = grass * detail;
@@ -227,13 +257,13 @@ static float4 lkLand(LkNoises N, VOut in, constant WaterUniforms& wu, constant W
             col = mix(bank, grass * mix(0.82, 1.0, smoothstep(hang, 1.0, up)), smoothstep(hang, hang + soft, up));
         }
     }
-    if (K.brush.z > 0.0) {                                // brush strokes, long and faint, along the surface
+    if (K.brush.z > 0.0 && !drawn) {                      // brush strokes, long and faint, along the surface
         float2 q = abs(n.y) > 0.5 ? in.worldPos.xz : float2(in.worldPos.x + in.worldPos.z, in.worldPos.y);
         float near = K.brush.z * (1.0 - smoothstep(16.0, 60.0, dist));
         if (near > 0.0) col *= 1.0 + near * 0.16 * (lkNoise(N, float2(q.x * 0.9 + q.y * 0.5, q.y * 5.0 - q.x * 2.2)) - 0.5);
     }
     if (glows) {
-        col = lkClassic(in.color * detail) * 1.9;
+        col = (drawn ? col : lkClassic(in.color * detail)) * 1.9;
     } else {
         float facing = dot(n, L.dir);
         float open = smoothstep(0.20, 0.70, in.lk.x);
@@ -259,17 +289,19 @@ fragment float4 landFmain(VOut in [[stage_in]], constant WaterUniforms& wu [[buf
                           constant WindUniforms& wind [[buffer(3)]], constant LkTable& K [[buffer(7)]],
                           constant float4& boxAt [[buffer(8)]], texture3d<uint, access::read> occ [[texture(0)]],
                           texture3d<uint, access::read> occCoarse [[texture(1)]], texture3d<float> box [[texture(7)]], texture2d<float> evenNoise [[texture(8)]],
-                          texture3d<float> deepNoise [[texture(9)]]) {
-    return lkLand({ evenNoise, deepNoise }, in, wu, wind, K, boxAt, occ, occCoarse, box);
+                          texture3d<float> deepNoise [[texture(9)]],
+                          constant ushort4* layers [[buffer(9)]], texture2d_array<float> stack [[texture(10)]]) {
+    return lkLand({ evenNoise, deepNoise }, { layers, stack }, in, wu, wind, K, boxAt, occ, occCoarse, box);
 }
 // The same for the checks, which draw land and water with one pipeline.
 fragment float4 fmain(VOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
                       constant WindUniforms& wind [[buffer(3)]], constant LkTable& K [[buffer(7)]],
                       constant float4& boxAt [[buffer(8)]], texture3d<uint, access::read> occ [[texture(0)]],
                       texture3d<uint, access::read> occCoarse [[texture(1)]], texture3d<float> box [[texture(7)]], texture2d<float> evenNoise [[texture(8)]],
-                          texture3d<float> deepNoise [[texture(9)]]) {
+                          texture3d<float> deepNoise [[texture(9)]],
+                          constant ushort4* layers [[buffer(9)]], texture2d_array<float> stack [[texture(10)]]) {
     if (in.material == 9u || in.material == 25u || in.material == 26u) discard_fragment();
-    return lkLand({ evenNoise, deepNoise }, in, wu, wind, K, boxAt, occ, occCoarse, box);
+    return lkLand({ evenNoise, deepNoise }, { layers, stack }, in, wu, wind, K, boxAt, occ, occCoarse, box);
 }
 
 // ---- water: see-through at the edge, deeper colour further in, foam where it meets land ----
@@ -290,6 +322,13 @@ fragment float4 waterFmain(VOut in [[stage_in]],
     if (in.material == 25u || in.material == 26u) {
         float3 tint = in.material == 26u ? float3(0.17, 0.64, 0.71) : float3(0.71, 0.89, 0.98);
         float a = in.material == 26u ? 0.50 : 0.26;
+        // Every hand has its own pane: a clean shine, a sewn hem, or a strip of paper around it.
+        float2 uv = fract(in.faceNorm < 2u ? in.worldPos.zy : in.faceNorm > 3u ? in.worldPos.xy : in.worldPos.xz), b = min(uv, 1.0 - uv);
+        float rim = min(b.x, b.y), pixel = dist * 0.0013, mark = 1.0 - smoothstep(20.0, 45.0, dist);
+        float shine = smoothstep(0.05, 0.05 + pixel + 0.01, 0.11 - abs(abs(uv.x + uv.y - 0.86) - 0.13) - (uv.x + uv.y > 0.86 ? 0.045 : 0.0));
+        if (K.trees.x > 1.5) shine = max(shine * 0.5, 1.0 - smoothstep(0.055, 0.065 + pixel, rim + 0.02 * (lkNoise(N, uv * 21.0) - 0.5)));
+        else if (K.trees.x > 0.5) shine = (1.0 - smoothstep(0.016, 0.026 + pixel, abs(rim - 0.085))) * step(0.42, fract((b.x < b.y ? uv.y : uv.x) * 6.0));
+        tint = mix(tint, float3(1.0, 0.99, 0.95), shine * mark); a = mix(a, 0.80, shine * mark * 0.8);
         return float4(tint * (0.25 + 0.75 * in.lk.x) * (0.25 + 0.75 * L.day + 0.6 * L.dusk), a);
     }
     if (in.material != 9u) discard_fragment();
@@ -358,6 +397,25 @@ fragment float4 waterFmain(VOut in [[stage_in]],
         float shine = clamp((g32 * g32 * g32 * 1.4 + g32 * 0.35) * K.disc.z * vis * (1.0 - L.night), 0.0, 1.0);
         col = mix(col, min(L.glow * 1.5, 1.6), shine * 0.8);
         alpha = clamp(alpha + shine * 0.5, 0.0, 1.0);
+        // The hand shows on the water too: rows of stitches, strokes of a brush, or thin bows of light.
+        float seen = (1.0 - smoothstep(26.0, 64.0, dist)) * (1.0 - foam);
+        if (seen > 0.0 && K.trees.w >= 0.0) {
+            float pixel = dist * 0.0016, mark;
+            float patch = lkNoise(N, xz * 0.22 + float2(t * 0.02, 7.0));
+            if (K.trees.x > 1.5) {
+                float stroke = lkNoise(N, float2(xz.x * 0.30 + t * 0.10, xz.y * 5.0 + 0.7 * sin(xz.x * 0.35)));
+                mark = 0.50 * smoothstep(0.66, 0.70 + pixel, stroke) * smoothstep(0.38, 0.50, patch) - 0.28 * (1.0 - smoothstep(0.26, 0.31 + pixel, stroke));
+            } else if (K.trees.x > 0.5) {
+                float v = xz.y * 0.85 + 0.30 * sin(xz.x * 0.8 + t * 0.5), row = floor(v);
+                mark = (1.0 - smoothstep(0.022, 0.040 + pixel, abs(v - row - 0.5))) * smoothstep(0.40, 0.46, fract(xz.x * 1.5 + row * 0.37 + t * 0.05)) * smoothstep(0.44, 0.52, patch) * 0.55;
+            } else {
+                float w = lkNoise(N, xz * 1.15 + float2(t * 0.16, -t * 0.11));
+                mark = (1.0 - smoothstep(0.010, 0.022 + pixel, abs(w - 0.60))) * smoothstep(0.42, 0.60, patch) * 0.65;
+            }
+            mark *= seen;
+            col = mix(col, mark > 0.0 ? float3(0.97, 0.97, 0.93) * (L.sky * 1.1 + L.sun * 0.7 * vis) : K.deepWater.rgb * (L.sky + L.sun * 0.5 * vis), abs(mark));
+            alpha = mix(alpha, 0.90, abs(mark) * 0.8);
+        }
         col = mix(col, float3(0.91, 0.96, 1.0) * (L.sky * 1.2 + L.sun * 0.75 * vis), foam * 0.90);
         alpha = mix(alpha, 0.92, foam);
     }
@@ -506,6 +564,17 @@ fragment float4 skyFmain(SkyVOut in [[stage_in]],
 // ground they grow from.
 static float3 lkPropColor(constant LkTable& K, int row, uint part, float3 base, float3 at) {
     float drift = 1.0 + 0.07 * sin(at.x * 0.13 + at.z * 0.05) + 0.07 * sin(at.z * 0.11 - at.y * 0.06);
+    if (base.x < 0.0) {                     // see PlantKit: grass, a leaf, a bloom or the cap of a mushroom
+        if (base.x > -1.5) return lkGrass(K, at.xz) * base.y;
+        if (base.x > -2.5) return lkMaterial(K, 5u) * base.y;
+    }
+    if (row == 12 || row == 13) {
+        // Trees of other colours stand in places of their own, about as wide as a crown.
+        float2 q = floor((at.xz + 3.0 * sin(at.zx * 0.17)) / 12.0);
+        float h = lkHash(uint(int(q.x) + 9000) * 1597u + uint(int(q.y) + 9000) * 51749u);
+        if (h < K.trees.z) return K.otherTrees.rgb * drift;
+        if (h > 1.0 - K.trees.w) return K.rareTrees.rgb * drift;
+    }
     if (row == 12) return lkMaterial(K, 5u) * drift;
     if (row == 13) return lkMaterial(K, 27u) * drift;
     if (row == 16) return lkMaterial(K, 48u) * drift;
@@ -519,8 +588,23 @@ static float3 lkPropColor(constant LkTable& K, int row, uint part, float3 base, 
     return mix(float3(lkLuma(c)), c, 0.90);
 }
 
+// Leaf balls of two by two by two blocks move together and become one big ball; on paper four by two by four, a flat sheet. `lp` is the corner in its block;
+// `nm` comes back as the way from the middle of the big ball to the corner, and `at` as that middle.
+static void lkBunch(constant LkTable& K, float3 block, thread float3& lp, thread float3& nm, thread float3& at) {
+    float pull = K.trees.y, story = floor(block.y * 0.5);
+    float2 shift = float2(fract(story * 0.5) * 2.0, fract(floor(story * 0.5) * 0.5) * 2.0);      // every story lies over the joints of the last
+    float wide = K.trees.x > 1.5 ? 4.0 : 2.0;
+    shift *= wide * 0.5;
+    float3 mid = float3((floor((block.xz + shift) / wide) + 0.5) * wide - shift, story * 2.0 + 1.0).xzy - block;
+    mid = mix(float3(0.5), mid, min(pull * 1.2, 1.0));
+    // Never further than this out of its own block: whoever aims at a leaf has to hit it.
+    const float reach = 1.08;
+    lp = 0.5 + clamp(0.42 * pull * (mid - 0.5) + (lp - 0.5) * (1.0 + 0.13 * pull), -reach, reach);
+    nm = lp - mid; at = block + mid;
+}
+
 static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, constant LkTable& K, texture3d<uint, access::read> occ,
-                     constant float4& boxAt, texture3d<float> box, bool ragged) {
+                     constant float4& boxAt, texture3d<float> box, bool ragged, LkPictures P) {
     LkLight L = lkLight(K, wu.sunDirTime.xyz);
     float3 rel = in.wp - UW_CAM_POS(wu);
     float dist = length(rel);
@@ -534,32 +618,69 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
     if (kind == 1 || kind == 2) {
         // Leaves are not a smooth ball. Clumps catch the light one by one, the sun fades on its
         // way into the crown, and the edge is made of leaves.
+        bool wool = K.trees.x > 0.5 && K.trees.x < 1.5, sheet = K.trees.x > 1.5, plain = !wool && !sheet;
         float3 tilt = float3(0.0), leaf = float3(0.0);
-        if (dist < 92.0) tilt = (lkNoise3(N, in.wp * 1.7) - 0.5) * (1.0 - smoothstep(70.0, 92.0, dist));
+        if (dist < 92.0 && plain) tilt = (lkNoise3(N, in.wp * 1.7) - 0.5) * (1.0 - smoothstep(70.0, 92.0, dist));
         // Bunches of leaves. Further off they are bigger, and gone before they would be smaller
         // than a pixel and sparkle.
         float near = 1.0 - smoothstep(14.0, 40.0, dist), mid = 1.0 - smoothstep(48.0, 92.0, dist);
         float gap = 0.0;
         float close = 1.0 - smoothstep(5.0, 13.0, dist);
-        if (close > 0.0) {
+        if (close > 0.0 && plain) {
             // Within reach the leaves are small, round and apart from each other.
             float3 at = in.wp * 13.0 + tilt * 4.6;
             gap = close * smoothstep(0.34, 0.66, length(fract(at) - 0.5));
             uint3 c = uint3(int3(floor(at)) + 200000);
             leaf = (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5) * close * 0.42;
         }
-        if (near > 0.0 && close < 1.0) {
-            uint3 c = uint3(int3(floor(in.wp * 6.0 + tilt * 2.4)) + 200000);
-            leaf += (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5)
-                 * near * (1.0 - close) * mix(0.45, 1.0, smoothstep(5.0, 24.0, dist));
+        if (near > 0.0 && close < 1.0 && plain) {
+            leaf += (lkNoise3(N, in.wp * 9.5 + tilt * 3.0) - 0.5) * 1.3 * near * (1.0 - close) * mix(0.45, 1.0, smoothstep(5.0, 24.0, dist));
         }
-        if (near < 1.0 && mid > 0.0) {
-            uint3 c = uint3(int3(floor(in.wp * 2.7 + tilt * 1.6)) + 200000);
-            leaf += (lkHash3(c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) - 0.5) * (1.0 - near) * mid * 0.8;
+        if (near < 1.0 && mid > 0.0 && plain) {
+            leaf += (lkNoise3(N, in.wp * 2.3 + tilt * 1.6) - 0.5) * 1.2 * (1.0 - near) * mid;
         }
         float small = 0.5 + leaf.x * 0.8;
         float rim = abs(dot(n, ray));
-        if (ragged && kind == 1) {
+        float3 mid0 = kind == 1 ? in.wp - float3(in.nrm) : floor(in.wp);      // the middle of this bunch
+        float own = plain ? 0.5 : lkNoise(N, floor(mid0.xz * 2.0 + 0.5) * 3.7 + floor(mid0.y * 2.0 + 0.5) * 1.3);
+        if (sheet && kind == 1) { n = normalize(float3(in.nrm) * float3(0.52, 1.0, 0.52)); rim = abs(dot(n, ray)); }
+        float white = 0.0, sew = 0.0;
+        if (wool) {
+            // A pompon: threads that stand out from the middle of the ball, and a fluffy edge.
+            float3 q = n * 15.0 + in.wp * mix(7.0, 2.0, smoothstep(2.0, 9.0, dist));         // finer wool within reach
+            float threads = 0.5, fluff = 0.5;
+            if (near > 0.0) { float3 t = lkNoise3(N, q); threads = t.x; leaf = (t - 0.5) * 0.30 * near; }
+            if (close > 0.0 || ragged) fluff = lkNoise3(N, n * 34.0 + in.wp * 5.0).y;
+            small = 0.5 + (threads - 0.5) * 1.5 * near + (fluff - 0.5) * 0.7 * close + (own - 0.5) * 0.55;
+            if (kind == 1) {
+                // Stuffed and sewn: two seams run over the top, the felt pulls in along them, and the thread shows.
+                float c0, s0 = sincos(own * 20.0, c0), u0 = n.x * c0 + n.z * s0, v0 = n.z * c0 - n.x * s0;
+                float apart = min(abs(u0), abs(v0)) * length(float3(in.nrm));
+                float pixel = dist * 0.0013, seam = 1.0 - smoothstep(0.0, 0.20 + pixel, apart);
+                sew = (1.0 - smoothstep(0.016 + pixel * 0.5, 0.034 + pixel, apart)) * (1.0 - smoothstep(45.0, 90.0, dist));
+                if (sew > 0.0 && dist < 30.0) {              // further off the stitches run into one thread
+                    float along = atan2(abs(u0) < abs(v0) ? v0 : u0, n.y);
+                    sew *= mix(0.55, smoothstep(0.24, 0.30, abs(fract(along * 4.5) - 0.5)), 1.0 - smoothstep(12.0, 30.0, dist));
+                } else sew *= 0.55;
+                small -= 0.55 * seam * seam;
+            }
+            if (ragged && rim < 0.26 * (1.0 - smoothstep(12.0, 26.0, dist)) * smoothstep(2.0, 6.0, dist) && fluff > 0.46 + rim * 1.6) discard_fragment();
+        } else if (sheet) {
+            // Every bunch is a disc of paper: one colour, a few dry strokes of the brush, a white cut edge.
+            float2 u = float2(dot(in.wp, float3(0.8, 0.35, -0.6)), in.wp.y * 0.8 - in.wp.x * 0.3);
+            float strokes = near > 0.0 ? lkNoise(N, float2(u.x * 1.5, u.y * 13.0)) : 0.5;
+            float tone = lkNoise(N, mid0.xz * 0.30 + mid0.y * float2(0.13, -0.21));        // a few balls together make a sheet
+            small = 0.5 + 0.6 * (floor(clamp(tone * 1.6 - 0.3, 0.0, 0.99) * 4.0) / 3.0 - 0.5) + (own - 0.5) * 0.7 + (strokes - 0.5) * 0.65 * near;
+            // The cut edge is as wide as a finger near by, and never thinner than a pixel until far off.
+            float wide = kind == 1 ? sqrt(clamp(0.012 + dist * 0.0013, 0.0, 0.14)) + 0.06 * (strokes - 0.5) * near : 0.26;
+            white = (1.0 - smoothstep(wide, wide + 0.04, rim)) * (kind == 1 ? smoothstep(-0.55, -0.25, n.y) : 1.0) * (1.0 - smoothstep(75.0, 130.0, dist));
+            // Where the same crown goes on behind the edge it only shows as a fold.
+            if (kind == 1 && grid && white > 0.0) {
+                float more = lkOcc(occ, wu, in.wp + n * 0.9 + ray * 1.1);
+                if (more < 0.5) more = lkOcc(occ, wu, in.wp + n * 1.5 + ray * 2.6);
+                white *= mix(1.0, 0.10, more);
+            }
+        } else if (ragged && kind == 1) {
             float cut = 1.0 - smoothstep(12.0, 26.0, dist);
             if (rim < 0.45 * cut && small > 0.30 + rim * 1.5) discard_fragment();
         }
@@ -567,17 +688,19 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
         float sun = 0.70, open = 0.80;
         if (grid && dist < 120.0) {
             float3 p = in.wp + tilt * 0.7 + leaf * 1.7;
+            if (sheet && kind == 1) p = mid0 + float3(0, 0.35, 0);          // a piece of paper has the same light all over
             // Further off the last step into the crown is taken to be like the one before.
             float s1 = 0.0, s2 = 0.0, s3 = 0.0, deep = 1.0 - smoothstep(34.0, 50.0, dist);
             if (L.night < 1.0) {
                 s1 = lkOcc(occ, wu, p + L.dir * 1.3); s2 = s3 = lkOcc(occ, wu, p + L.dir * 2.5);
                 if (deep > 0.0) s3 = mix(s3, lkOcc(occ, wu, p + L.dir * 4.2), deep);
             }
+            if (wool && kind == 1) deep *= 1.0 - smoothstep(16.0, 26.0, dist);
             float u1 = lkOcc(occ, wu, p + float3(0, 1.3, 0)), u2 = u1;
             if (deep > 0.0) u2 = mix(u1, lkOcc(occ, wu, p + float3(0, 2.6, 0)), deep);
             // Which way is out of the crown: away from where the other leaves are.
-            float round = 1.0 - smoothstep(36.0, 60.0, dist);
-            if (round > 0.0) {
+            float round = wool ? 1.0 - smoothstep(14.0, 26.0, dist) : 1.0 - smoothstep(36.0, 60.0, dist);
+            if (round > 0.0 && !sheet) {
                 const float3 q[4] = { float3(1, 1, 1), float3(-1, 1, -1), float3(1, -1, -1), float3(-1, -1, 1) };
                 for (int i = 0; i < 4; ++i) out -= q[i] * lkOcc(occ, wu, p + q[i] * 1.25) * round;
             }
@@ -585,12 +708,14 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
             sun = mix(1.0 - (0.46 * s1 + 0.32 * s2 + 0.22 * s3), sun, fade);
             open = mix(1.0 - (0.34 * u1 + 0.26 * u2), open, fade);
         }
-        float3 m = kind == 1 ? normalize(n * 0.42 + out * 0.34 + tilt * 0.6 + leaf * 0.7 + float3(0, 0.12, 0))
+        float3 m = sheet && kind == 1 ? normalize(float3(own - 0.5, 0.75, 0.5 - own)) : kind == 1 ? normalize(n * 0.42 + out * 0.34 + tilt * 0.6 + leaf * 0.7 + float3(0, 0.12, 0))
                              : normalize(n + tilt * 0.5 + leaf * 0.8);
         float lit = clamp((dot(m, L.dir) + 0.45) / 1.45, 0.0, 1.0) * sun;
         // Paint keeps the shape of the crown and only gathers the light into three tones.
+        if (wool) m = normalize(n * 0.95 + out * 0.26 + leaf * 0.6 + float3(0, 0.10, 0));
+        lit = wool ? clamp((dot(m, L.dir) + 0.45) / 1.45, 0.0, 1.0) * mix(sun, 1.0, 0.15) : lit;
         float tones = 0.12 + 0.36 * smoothstep(0.14, 0.24, lit) + 0.40 * smoothstep(0.44, 0.56, lit);
-        lit = mix(lit, tones, K.brush.x * 0.6);
+        lit = mix(lit, tones, sheet ? 1.0 : K.brush.x * 0.6);
         float through = clamp(dot(ray, L.dir), 0.0, 1.0);
         through *= through; through *= through;
         // Shade under leaves is dim, not blue: it is the sky seen through a roof of green.
@@ -598,10 +723,12 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
         // How far a leaf stays green in coloured light.
         float3 beam = mix(L.sun, float3(lkLuma(L.sun)), K.leafSun.w);
         col *= (0.82 + 0.36 * small) * (1.05 - 0.34 * gap);
-        float edge = (1.0 - rim) * (1.0 - rim) * (1.0 - rim);
+        float edge = (1.0 - rim) * (1.0 - rim) * (1.0 - rim) * (sheet ? 0.0 : 1.0);
+        col = mix(col, float3(0.95, 0.94, 0.88), white);
+        col = mix(col, float3(0.96, 0.88, 0.70), sew * 0.85);
         float3 lamp = lkLamp * here.y * here.y * (1.0 - 0.75 * L.day) * (0.55 + 0.45 * small);
         col = col * (amb + beam * lit * 1.18 + lamp)
-            + K.leafSun.rgb * L.sun * sun * (through * open + 0.18 * lit + 0.20 * edge) * (kind == 1 ? 1.0 : 0.45);
+            + (1.0 - white) * K.leafSun.rgb * L.sun * sun * (through * open + 0.18 * lit + 0.20 * edge) * (kind == 1 ? 1.0 : 0.45);
     } else {
         float sun = 1.0, open = 1.0;
         if (grid && dist < 120.0) {
@@ -623,9 +750,28 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
             float through = clamp(dot(ray, L.dir), 0.0, 1.0); through *= through;
             col += K.leafSun.rgb * L.sun * through * through * sun * tip;
         } else {
-            if (kind == 3) col *= mix(1.0, 0.74 + 0.52 * lkNoise(N, float2(atan2(n.x, n.z + 1e-4) * 3.2, in.wp.y * 0.9)),
+            bool bark = false;
+            if (kind == 3) {                                 // a trunk is round: its picture goes around it three times
+                uint log = in.info.x > 3.18h ? 49u : in.info.x > 3.06h ? 22u : 21u;
+                ushort l = n.y > 0.7 ? P.layers[log].x : P.layers[log].y;
+                if (l != 0) {
+                    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
+                    float2 uv = n.y > 0.7 ? in.wp.xz : float2(atan2(n.x, n.z) * 0.4774648, -in.wp.y);
+                    col = lkInk(P.stack.sample(s, uv, (uint(l) & 4095u) - 1u, level(log2(max(dist * 0.24, 1.0)))).rgb);
+                    bark = true;
+                }
+            }
+            if (kind == 3 && !bark) col *= mix(1.0, 0.74 + 0.52 * lkNoise(N, float2(atan2(n.x, n.z + 1e-4) * 3.2, in.wp.y * 0.9)),
                                       1.0 - smoothstep(30.0, 80.0, dist));
-            col *= lkLit(K, L, n, clamp((dot(n, L.dir) + 0.20) / 1.20, 0.0, 1.0), sun, open * here.x, here.y, 1.0);
+            float turn = clamp((dot(n, L.dir) + 0.20) / 1.20, 0.0, 1.0);
+            if (kind == 0 && K.trees.x > 1.5) {                 // paper: flat, with a white edge
+                float edge = 1.0 - smoothstep(0.34, 0.42, abs(dot(n, ray)));
+                col = mix(col, float3(0.96, 0.95, 0.90), edge * float(in.tip) * (1.0 - smoothstep(18.0, 34.0, dist)));
+                turn = 0.35 + 0.45 * step(0.0, dot(n, L.dir));
+            } else if (kind == 0 && K.trees.x > 0.5) {          // felt: short fibres
+                col *= 1.0 + 0.5 * (lkNoise3(N, in.wp * 38.0).x - 0.5) * (1.0 - smoothstep(4.0, 12.0, dist));
+            }
+            col *= lkLit(K, L, n, turn, sun, open * here.x, here.y, 1.0);
         }
     }
     col += float3(in.col) * float3(0.34, 0.30, 0.32) * 0.10 * max(L.night, 1.0 - here.x);
@@ -636,30 +782,27 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
 fragment float4 propFmain(PropVOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
                           constant LkTable& K [[buffer(7)]], texture3d<uint, access::read> occ [[texture(0)]],
                           constant float4& boxAt [[buffer(8)]], texture3d<float> box [[texture(7)]], texture2d<float> evenNoise [[texture(8)]],
-                          texture3d<float> deepNoise [[texture(9)]]) {
-    return lkProp({ evenNoise, deepNoise }, in, wu, K, occ, boxAt, box, false);
+                          texture3d<float> deepNoise [[texture(9)]],
+                          constant ushort4* layers [[buffer(9)]], texture2d_array<float> stack [[texture(10)]]) {
+    return lkProp({ evenNoise, deepNoise }, in, wu, K, occ, boxAt, box, false, { layers, stack });
 }
 // Leaves close by, with an edge made of leaves. Only for them: a shader that can leave out a
 // pixel makes the graphics chip paint every leaf that hides behind another one.
 fragment float4 propRaggedFmain(PropVOut in [[stage_in]], constant WaterUniforms& wu [[buffer(2)]],
                                 constant LkTable& K [[buffer(7)]], texture3d<uint, access::read> occ [[texture(0)]],
                                 constant float4& boxAt [[buffer(8)]], texture3d<float> box [[texture(7)]], texture2d<float> evenNoise [[texture(8)]],
-                          texture3d<float> deepNoise [[texture(9)]]) {
-    return lkProp({ evenNoise, deepNoise }, in, wu, K, occ, boxAt, box, true);
+                          texture3d<float> deepNoise [[texture(9)]],
+                          constant ushort4* layers [[buffer(9)]], texture2d_array<float> stack [[texture(10)]]) {
+    return lkProp({ evenNoise, deepNoise }, in, wu, K, occ, boxAt, box, true, { layers, stack });
 }
 """
 
     /// People and animals.
     static let lookEntity = """
-fragment float4 efmain(EOut in [[stage_in]],
-                       constant EShadowU& es [[buffer(2)]],
-                       constant LkTable& K [[buffer(7)]],
-                       texture3d<uint, access::read> occ      [[texture(0)]],
-                       texture3d<uint, access::read> occCoarse [[texture(1)]],
-                       constant float4& boxAt [[buffer(8)]],
-                       texture3d<float> box [[texture(7)]], texture2d<float> evenNoise [[texture(8)]],
-                          texture3d<float> deepNoise [[texture(9)]]) {
-    LkNoises N = { evenNoise, deepNoise };
+// open: how much of the sky a spot sees past the rest of the body.
+static float4 entLit(EOut in, float open, constant EShadowU& es, texture3d<uint, access::read> occ,
+                     texture3d<uint, access::read> occCoarse, constant LkTable& K, constant float4& boxAt,
+                     texture3d<float> box) {
     if (in.sat < 0.0) return float4(in.color, 1.0);
     LkLight L = lkLight(K, es.sunDirTime.xyz);
     float dist = length(in.rel);
@@ -669,12 +812,13 @@ fragment float4 efmain(EOut in [[stage_in]],
     if (es.params.x > 0.5 && L.dir.y > -0.05 && dot(n, L.dir) > 0.0)
         vis = entMarchSun(occ, occCoarse, es.voxOrigin.xyz, es.voxDims.xyz, in.worldPos + n * 0.25, L.dir, es.voxOrigin.w);
     float2 here = lkPlace(box, boxAt, in.worldPos + n * 0.4, float2(1.0, 0.0));
-    float3 body = col * lkLit(K, L, n, clamp((dot(n, L.dir) + 0.25) / 1.25, 0.0, 1.0), vis, here.x, here.y, 1.0);
+    float3 body = col * lkLit(K, L, n, clamp((dot(n, L.dir) + 0.25) / 1.25, 0.0, 1.0), vis, here.x, here.y, open);
     // Nobody is ever only a black shape, at night or in a cave.
-    body += col * float3(0.48, 0.39, 0.37) * 0.14 * max(L.night, 1.0 - here.x);
+    body += col * float3(0.50, 0.44, 0.46) * mix(0.25, 0.46, L.night) * max(L.night, 1.0 - here.x);
     // A thin bright edge from the sky so that people and animals stand out.
     float rim = 1.0 - clamp(dot(n, -ray), 0.0, 1.0);
     body += (L.sky + L.sun * 0.25 * vis) * rim * rim * rim * clamp(n.y * 0.5 + 0.6, 0.0, 1.0) * 0.30 * here.x;
+    body += float3(0.36, 0.46, 0.68) * L.night * rim * rim * (0.35 + 0.65 * clamp(n.y + 0.4, 0.0, 1.0)) * 0.32;      // and from the moon
     body = lkGrey(K, body, clamp(in.sat, 0.0, 1.0));
     return float4(mix(body, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y, in.worldPos.y - in.rel.y)), 1.0);
 }

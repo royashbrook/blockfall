@@ -248,6 +248,8 @@ final class GraphicsSettingsViewController: UIViewController {
     private let onMinimapChanged: (Bool) -> Void
     /// Switches that only Classic listens to. The other looks hide them.
     private var classicOnly: [UIView] = []
+    private var lookControl: UISegmentedControl?
+    private let packButton = UIButton(type: .system), packNote = UILabel()
     private var headerTop = NSLayoutConstraint()
 
     init(renderer: Renderer, onMinimapChanged: @escaping (Bool) -> Void) {
@@ -307,13 +309,24 @@ final class GraphicsSettingsViewController: UIViewController {
         scroll.addSubview(content)
 
         guard let renderer else { return }
-        let now = Look.id(of: renderer.look)
-        addChoice(to: content, title: "Look", detail: "How the world is painted", options: Look.choices.map(\.name),
-                                chosen: Look.choices.firstIndex { $0.id == now } ?? 0) { [weak self] in
-            UserDefaults.standard.set(Look.choices[$0].id, forKey: Look.key)
-            renderer.look = Look.choices[$0].look
-            self?.hideWhatDoesNothing()
-        }
+        Packs.onListChanged = { [weak self] in self?.showPacks() }
+        Packs.refresh()
+        let now = Look.id(of: renderer.look), four = Packs.all.filter { !$0.isOwn }
+        lookControl = addChoice(to: content, title: "Look", detail: "How the world is painted", options: four.map(\.info.name),
+                                chosen: four.firstIndex { $0.id == now } ?? UISegmentedControl.noSegment) { [weak self] in
+            self?.choose(four[$0])
+        }.control
+        // ---- Packs of one's own (#369) ----
+        var packs = UIButton.Configuration.gray()
+        packs.baseForegroundColor = .white; packs.cornerStyle = .medium
+        packButton.configuration = packs
+        packButton.showsMenuAsPrimaryAction = true
+        packButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        content.addArrangedSubview(settingsRow([settingsLabel(title: "My packs", detail: "Copy a look and change it"), packButton], widthForOneLine: 600))
+        packNote.font = .preferredFont(forTextStyle: .footnote); packNote.textColor = .systemYellow; packNote.numberOfLines = 0
+        content.addArrangedSubview(packNote)
+        showPacks()
+        renderer.onPackChanged = { [weak self] in self?.showPacks() }
         addToggle(to: content, title: "Waving foliage", detail: "Animated leaves and grass", key: "gfxFoliage", initial: renderer.gfxFoliage) {
             renderer.gfxFoliage = $0
         }
@@ -436,7 +449,7 @@ final class GraphicsSettingsViewController: UIViewController {
         options: [String],
         chosen: Int,
         apply: @escaping (Int) -> Void
-    ) -> UIView {
+    ) -> (label: UIView, control: UISegmentedControl) {
         let control = UISegmentedControl(items: options)
         control.selectedSegmentIndex = chosen
         control.apportionsSegmentWidthsByContent = true
@@ -450,7 +463,49 @@ final class GraphicsSettingsViewController: UIViewController {
         let label = settingsLabel(title: title, detail: detail)
         stack.addArrangedSubview(settingsRow([label, control], widthForOneLine: 600))
         label.isUserInteractionEnabled = true
-        return label
+        return (label, control)
+    }
+
+    private func choose(_ pack: Pack) {
+        UserDefaults.standard.set(pack.id, forKey: Look.key)
+        Packs.gone = nil
+        renderer?.look = pack.look
+        hideWhatDoesNothing()
+        showPacks()
+    }
+
+    /// The button with the player's packs, and what is wrong with the one that is on.
+    private func showPacks() {
+        let now = Look.id(of: renderer?.look), own = Packs.all.filter(\.isOwn)
+        lookControl?.selectedSegmentIndex = Packs.all.filter { !$0.isOwn }.firstIndex { $0.id == now } ?? UISegmentedControl.noSegment
+        packButton.configuration?.title = own.first { $0.id == now }?.info.name ?? (own.isEmpty ? "Make My Own…" : "Choose…")
+        var items: [UIMenuElement] = own.map { pack in UIAction(title: pack.info.name, state: pack.id == now ? .on : .off) { [weak self] _ in self?.choose(pack) } }
+        items.append(UIAction(title: "Make My Own…", image: UIImage(systemName: "plus")) { [weak self] _ in self?.askForName() })
+        if !own.isEmpty {
+            items.append(UIAction(title: "Show My Packs", image: UIImage(systemName: "folder")) { _ in
+                if let files = URL(string: "shareddocuments://" + (Packs.ownHome.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "")) { UIApplication.shared.open(files) }
+            })
+        }
+        packButton.menu = UIMenu(children: items)
+        let wrong = Packs.told(now)
+        packNote.text = wrong.joined(separator: "\n")
+        packNote.isHidden = wrong.isEmpty
+    }
+
+    /// A copy of the look that is on, under a name of its own. It is on right away, so the first change shows.
+    private func askForName() {
+        let now = Packs.of(renderer?.look)
+        let ask = UIAlertController(title: "Make your own pack", message: "It starts as a copy of \(now.info.name). Give it a name. You find it in the Files app, under On My iPad, Blockfall, Packs.", preferredStyle: .alert)
+        ask.addTextField { $0.text = "My \(now.info.name)"; $0.clearButtonMode = .whileEditing }
+        ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        ask.addAction(UIAlertAction(title: "Make It", style: .default) { [weak self, weak ask] _ in
+            do { self?.choose(try Packs.copy(now, named: ask?.textFields?.first?.text ?? "")) } catch {
+                let sorry = UIAlertController(title: "The pack could not be made", message: error.localizedDescription, preferredStyle: .alert)
+                sorry.addAction(UIAlertAction(title: "OK", style: .default))
+                self?.present(sorry, animated: true)
+            }
+        })
+        present(ask, animated: true)
     }
 
     @discardableResult

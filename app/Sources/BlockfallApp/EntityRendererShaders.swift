@@ -125,17 +125,19 @@ extension EntityRenderer {
         return o;
     }
 
+    // What the light and the look need besides the surface itself, for every fragment below.
     #if BF_LOOK == 0
-    fragment float4 efmain(EOut in [[stage_in]],
-                           constant EShadowU& es [[buffer(2)]],
-                           texture3d<uint, access::read> occ      [[texture(0)]],
-                           texture3d<uint, access::read> occCoarse [[texture(1)]]) {
+    #define ENT_LIGHT constant EShadowU& es [[buffer(2)]], texture3d<uint, access::read> occ [[texture(0)]], \\
+                      texture3d<uint, access::read> occCoarse [[texture(1)]]
+    #define ENT_PASS es, occ, occCoarse
+    static float4 entLit(EOut in, float open, constant EShadowU& es, texture3d<uint, access::read> occ,
+                         texture3d<uint, access::read> occCoarse) {
         // Emissive path: sat < 0 → output HDR color unmodified (glows in bloom). Glowing eyes
         // never receive shadow (they emit), exactly like the terrain's emissive-block skip.
         if (in.sat < 0.0) {
             return float4(in.color, 1.0);
         }
-        float3 c = in.color * in.shade;
+        float3 c = in.color * in.shade * open;
         // Dim desaturation: mix toward luminance by (1 - sat).
         float l = dot(c, float3(0.299, 0.587, 0.114));
         c = mix(float3(l), c, clamp(in.sat, 0.0, 1.0));
@@ -164,8 +166,15 @@ extension EntityRenderer {
         return float4(c, 1.0);
     }
     #else
+    #define ENT_LIGHT constant EShadowU& es [[buffer(2)]], texture3d<uint, access::read> occ [[texture(0)]], \\
+                      texture3d<uint, access::read> occCoarse [[texture(1)]], constant LkTable& K [[buffer(7)]], \\
+                      constant float4& boxAt [[buffer(8)]], texture3d<float> box [[texture(7)]]
+    #define ENT_PASS es, occ, occCoarse, K, boxAt, box
     \(Renderer.lookEntity)
     #endif
+    fragment float4 efmain(EOut in [[stage_in]], ENT_LIGHT) { return entLit(in, 1.0, ENT_PASS); }
+
+    \(EntityRenderer.figureShaders)
 
     // =====================================================================================
     // #116 GROUND CONTACT-SHADOW PASS (CAST, Part 2)

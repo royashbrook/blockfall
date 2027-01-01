@@ -3672,6 +3672,9 @@ extension Renderer {
     static float3 propRevVert(uint lv, uint shape, uint vertsPerShape, thread float3& nrm) {
         uint S = (shape == 1u && vertsPerShape >= 144u) ? 8u : 6u;
         uint T = (shape == 1u) ? ((S == 8u) ? 3u : 2u) : 1u;
+    #if BF_LOOK > 0
+        if (shape == 1u && vertsPerShape >= 192u) { T = 4u; }       // crowns within reach are round
+    #endif
         uint sideV = S * T * 6u;                       // verts used by the side quads
         if (lv < sideV) {
             uint quad = lv / 6u;
@@ -3876,6 +3879,11 @@ extension Renderer {
             float sway = sin(t * 1.6 + ph) + 0.35 * sin(t * 3.1 + ph * 1.7);
             lp.x += sway * max(0.0, lp.y - 0.05) * 0.22;   // height-rooted bend
         }
+    #if BF_LOOK > 0
+        float3 bunch = float3(inst.position);
+        if (isLeaf) lkBunch(K, bunch, lp, nm, bunch);
+        else if (shape == 1u) nm = normalize(float3(cos(yaw) * cnrm.x / half_.x - sin(yaw) * cnrm.z / half_.z, cnrm.y / half_.y, sin(yaw) * cnrm.x / half_.x + cos(yaw) * cnrm.z / half_.z));
+    #endif
         // #286 camera-relative projection. Remove the ~32K instance origin before
         // adding fine model detail, otherwise camera yaw re-quantises small berries,
         // branches and overlapping prop parts. Horizon curvature uses the same
@@ -3919,8 +3927,14 @@ extension Renderer {
         o.nrm = half3(nm);
         o.wp = float3(inst.position) + lp;
         o.tip = half(lp.y);
-        o.info = half2(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 : row == 4 ? 4.0 : 0.0, inst.sat);
-        o.col = half3(lkPropColor(K, row, cuboidIdx, base, float3(inst.position)));
+        if (row != 4 && !isLeaf) o.tip = half(smoothstep(0.03, 0.08, min(half_.x, min(half_.y, half_.z))));      // thin things have no white edge, and a lily pad is all edge from the side
+        o.info = half2(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 + (inst.type == 22u ? 0.12 : inst.type == 49u ? 0.24 : 0.0) : row == 4 ? 4.0 : 0.0, inst.sat);
+        if (cu.color[0] < 0.0) {
+            base = float3(cu.color);
+            if (base.x < -3.5) base = kMushroomPalette[inst.seed % 4u] * 1.05;
+            else if (base.x < -2.5) base = mix(float3(1.0), kFlowerPalette[inst.seed % 6u], base.y > 1.1 ? 0.70 : 1.0);
+        }
+        o.col = half3(lkPropColor(K, row, cuboidIdx, base, bunch));
     #endif
         return o;
     }

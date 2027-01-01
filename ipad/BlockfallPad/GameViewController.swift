@@ -254,6 +254,7 @@ final class GameViewController: UIViewController {
         // Shed future chunk pressure immediately, then preserve the current
         // world in case iPadOS subsequently reclaims the process.
         renderer?.setRenderDistance(8)
+        Packs.lighten(keeping: Look.id(of: renderer?.look))
         _ = renderer?.saveWorld()
         NSLog("Blockfall: memory warning; render distance reduced to 8 chunks")
     }

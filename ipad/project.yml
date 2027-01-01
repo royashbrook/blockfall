@@ -45,7 +45,23 @@ targets:
       - path: ../app/Sources/BlockfallApp/RendererShaders.swift
       - path: ../app/Sources/BlockfallApp/RendererTypes.swift
       - path: ../app/Sources/BlockfallApp/TownNames.swift
+      - path: ../app/Sources/BlockfallApp/Animals.swift
+      - path: ../app/Sources/BlockfallApp/Cast.swift
+      - path: ../app/Sources/BlockfallApp/FigureMesh.swift
+      - path: ../app/Sources/BlockfallApp/FigureShaders.swift
+      - path: ../app/Sources/BlockfallApp/Figures.swift
+      - path: ../app/Sources/BlockfallApp/PackFolder.swift
+      - path: ../app/Sources/BlockfallApp/PackLight.swift
+      - path: ../app/Sources/BlockfallApp/PackPictures.swift
+      - path: ../app/Sources/BlockfallApp/PackText.swift
+      - path: ../app/Sources/BlockfallApp/Packs.swift
+      - path: ../app/Sources/BlockfallApp/People.swift
+      - path: ../app/Sources/BlockfallApp/PlantKit.swift
+      - path: ../app/Sources/BlockfallApp/Wardrobe.swift
       - path: ../content
+        type: folder
+        buildPhase: resources
+      - path: ../packs
         type: folder
         buildPhase: resources
       - path: ../LICENSE

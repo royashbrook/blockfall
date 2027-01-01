@@ -1,0 +1,12 @@
+# Fresh Morning: how everybody moves
+# Change what stands behind a colon and save. The game shows it right away.
+bounce: 260%                            # how high they go up and down when they walk
+step length: 105%                       # how far the legs reach
+arm swing: 130%                         # how far the arms swing
+bending: 115%                           # how much knees and elbows bend, 0% is stiff as a board
+lean: 120%                              # how far they lean into a walk
+tilt: 0%                                # how much they rock from side to side with every step
+squash: 70%                             # how much they squash and stretch, like a ball
+softness: 25%                           # how far arms, head and tail come after the body
+breathing: 150%                         # how much they move while they stand
+pictures a second: 0                    # 0 is smooth, 8 looks like a flip book
