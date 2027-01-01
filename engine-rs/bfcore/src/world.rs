@@ -663,6 +663,8 @@ pub struct World<'c> {
     terminal: terminal::Terminal,
     sky: calm::Sky,
     sounds_left: f32,
+    /// Every thing that can be in a chest exists, see chest_has_contents.
+    all_loot_exists: bool,
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,

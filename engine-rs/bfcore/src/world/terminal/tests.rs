@@ -1,6 +1,6 @@
 //! Every command does what it says (#368).
 
-use super::blocks::MOST_CHUNKS;
+use super::blocks::{Paint, MOST_CHUNKS};
 use super::commands::{names, COMMANDS, WITH_COMMANDS};
 use super::*;
 use crate::world::numbers_tests::flat;
@@ -646,6 +646,172 @@ fn a_world_that_was_changed_enough_takes_no_new_places() {
     assert!(text.contains("its save would get too big"), "{text}");
     let text = p.run("fill 2 stone");
     assert!(text.contains("8 blocks changed"), "the same place again: {text}");
+}
+
+/// Totems, villages and colour: what the player did after the command stays.
+#[test]
+fn undo_takes_back_only_what_the_command_did() {
+    let p = &mut at_a_village();
+    p.w.set_number("trees.many", 0.0);
+    let me = p.w.player_voxel();
+    let spot = |i: i32| World::canon_block(IVec3 { x: me.x + 3 * i, y: me.y + 30, z: me.z + 5 });
+    let there = |p: &Place, i: i32| (p.w.totems.iter().any(|t| t.pos == spot(i)), p.w.block_at(spot(i)) == WARP_TOTEM);
+    let put = |p: &mut Place, i: i32| assert!(p.w.debug_place_totem(spot(i).x, spot(i).y, spot(i).z));
+    let broken = |p: &mut Place, i: i32| p.w.debug_break(spot(i).x, spot(i).y, spot(i).z);
+    (1..=2).for_each(|i| put(p, i));
+    let name = p.w.totems[1].num;
+    let b = spot(2);
+    p.run(&format!("fill {} {} {} {} {} {} glass", b.x, b.y, b.z, b.x, b.y, b.z));
+    assert_eq!((there(p, 1), there(p, 2)), ((true, true), (false, false)));
+    put(p, 3);
+    broken(p, 1);
+    p.run("undo");
+    assert_eq!(there(p, 1), (false, false), "broken by the player since");
+    assert_eq!(there(p, 2), (true, true), "painted over by the command");
+    assert_eq!(there(p, 3), (true, true), "put there by the player since");
+    assert!(p.w.totems.iter().any(|t| t.pos == spot(2) && t.num == name), "and it has its name again");
+
+    // A wall by command, and then the player wakes the village and brings it things.
+    let at = p.w.first_village.unwrap();
+    let colour = |p: &Place| p.w.colour_at(at.0 as f32 + 0.5, at.1 as f32 + 0.5);
+    p.run("village 1");
+    for i in 0..10 {
+        let (x, z) = (at.0 + 12 + i * 2 % 7, at.1 - 12 + i * 3);
+        p.w.debug_place_torch(x, worldgen::worldgen_surface_height(x, z, 4242) + 1, z);
+    }
+    p.wait(8.0);
+    assert!(p.w.is_awake(at) && colour(p) == 1.0, "control: eight torches wake it");
+    p.w.villages.get_mut(&at).unwrap().progress += 4;
+    p.run("undo");
+    let v = p.w.villages.get(&at).cloned().unwrap_or_default();
+    assert_eq!((v.tier, v.lights, v.torches.len(), v.progress, v.wood_cells), (0, 8, 8, 4, 0), "only the wall is gone");
+    assert!(colour(p) == 1.0);
+
+    // And what the player raised after the command stays raised.
+    p.run("village 1");
+    p.w.raise_village(at.0, at.1, 2);
+    p.run("undo");
+    assert_eq!(p.w.raw_village_tier(at.0, at.1), 2);
+}
+
+/// A save holds all of a big change, and no save begins in the middle of one by itself.
+#[test]
+fn a_save_has_all_of_a_big_change() {
+    let p = &mut place();
+    let (low, high) = (IVec3 { x: -30, y: 20, z: -30 }, IVec3 { x: 29, y: 60, z: 29 });
+    p.w.start_big_change("fill", low, high, Paint::All(BRICK)).unwrap();
+    p.w.go_on_with_big_change(std::time::Duration::ZERO);
+    assert!(p.w.is_changing_blocks() && p.count(BRICK) < 60 * 41 * 60, "control: it is not done yet");
+    p.w.autosave(1e6);
+    assert!(!p.w.is_saving(), "in the middle of it");
+    assert!(p.w.save(&p.dir));
+    let mut back = Place { w: flat(), dir: format!("{}-none", p.dir), read: 0 };
+    assert!(back.w.load(&p.dir));
+    assert_eq!(back.count(BRICK), 60 * 41 * 60);
+    p.w.autosave(1e6);
+    assert!(p.w.is_saving(), "control: and then it may");
+    p.w.finish_saving().unwrap();
+}
+
+/// A save that was begun before the reset still has the numbers on. So until a later one is
+/// done, numbers.on has to say that they are off, also when the world is closed before that.
+#[test]
+fn a_reset_counts_more_than_an_older_save() {
+    let p = &mut place();
+    let marker = format!("{}/numbers.on", p.dir);
+    let there = || std::path::Path::new(&marker).exists();
+    p.run("set jump 30; save");
+    p.w.start_saving().unwrap();
+    p.w.reset(&["all".into()]).unwrap();
+    p.w.finish_saving().unwrap();
+    assert!(there(), "that save has the old numbers");
+    p.w.close_numbers();
+    assert!(there(), "and no other came");
+    let mut back = flat();
+    assert!(back.load(&p.dir) && back.numbers.all_normal() && back.numbers_offered() == 0);
+    assert!(p.w.save(&p.dir) && !there(), "now the save says it");
+}
+
+#[test]
+fn the_picture_changes_once_in_a_while_at_most() {
+    let p = &mut place();
+    for line in ["a = time 8; after 0.1s b", "b = time 20; after 0.1s a", "a"] {
+        p.w.terminal_type(line);
+    }
+    let mut clock = p.w.world_clock;
+    let changes = (0..300).filter(|_| {
+        p.frame();
+        let before = std::mem::replace(&mut clock, p.w.world_clock);
+        (clock - before).abs() > 60.0
+    });
+    let n = changes.count();
+    assert!((8..=13).contains(&n), "{n} changes in five seconds");
+    // What happens in one frame is one change, and nobody has to wait for it.
+    p.run("stop");
+    p.wait(1.0);
+    p.w.terminal_type("repeat 20 time 9; say done");
+    assert!(p.said().contains("done"));
+}
+
+/// What the numbers make the world do by itself counts too, and so does every command.
+#[test]
+fn the_numbers_can_not_make_a_save_grow_for_ever() {
+    let p = &mut at_a_village();
+    let before = p.w.edited.len();
+    p.run("color on 5; set trees.every 0; set trees.many 50; set trees.tries 3000; set tree.height 40");
+    p.wait(6.0);
+    assert!(p.w.edited.len() > before + 20, "control: a forest grows");
+    let old = p.w.edited.clone();
+    p.w.edited.extend((0..MOST_CHUNKS as i32).map(|i| ChunkCoord { x: i % 2048, y: 9, z: 900 + i / 2048 }));
+    let full = p.w.edited.len();
+    p.run("tp up; set trees.area 500");
+    p.wait(3.0);
+    assert_eq!(p.w.edited.len(), full, "trees");
+    // Where something was changed already it goes on.
+    let &cc = old.iter().find(|cc| p.w.store.is_resident(**cc)).unwrap();
+    assert!(p.w.may_change_by_itself(cc) && !p.w.may_change_by_itself(ChunkCoord { x: 5, y: 5, z: 5 }));
+
+    // Footprints in snow, at the speed of a billion.
+    let snow = IVec3 { x: 5 * 16 + 3, y: 5 * 16, z: 5 * 16 + 3 };
+    let mut ch = PaletteChunk::new(World::to_chunk(snow), AIR);
+    ch.set(3, 0, 3, SNOW_LAYER);
+    p.w.store.insert(ch);
+    p.w.stamp_footprint(snow);
+    assert_eq!(p.w.edited.len(), full, "footprints");
+
+    p.w.pitch = -1.2;
+    p.wait(0.1);
+    for line in ["tree 20", "village 2", "village castle"] {
+        let text = p.run(line);
+        assert!(text.contains("its save would get too big"), "{line}: {text}");
+    }
+    assert_eq!(p.w.edited.len(), full);
+    // The normal game is as it was, in however big a world.
+    p.run("reset all");
+    p.wait(20.0);
+    assert!(p.w.numbers.all_normal() && p.w.may_change_by_itself(ChunkCoord { x: 5, y: 5, z: 5 }));
+}
+
+#[test]
+fn nothing_paints_the_terminal_white() {
+    let p = &mut place();
+    p.w.terminal_type("say a\u{2588}b \u{2b1c}\u{2b1b} \u{25a0} \u{28ff} \u{1f7e9}c \u{1fb0d} é!");
+    p.frame();
+    for l in p.w.terminal_lines(0) {
+        assert!(!l.text.chars().any(|c| "\u{2588}\u{2b1c}\u{2b1b}\u{25a0}\u{28ff}\u{1f7e9}\u{1fb0d}".contains(c)), "{:?}", l.text);
+    }
+    assert!(p.said().contains("ab") , "letters stay");
+}
+
+#[test]
+fn tab_takes_any_name_there_is() {
+    let p = &mut place();
+    for name in ["\u{e9}a", "\u{e8}b", "na\u{ef}ve", "na\u{ee}ve"] {
+        p.w.terminal.lists.insert(name.into(), "say x".into()); // the terminal makes no such name, a file can hold one
+    }
+    assert_eq!(p.w.terminal_complete("forget "), ("forget ".into(), ["na\u{ee}ve", "na\u{ef}ve", "\u{e8}b", "\u{e9}a"].map(String::from).to_vec()));
+    assert_eq!(p.w.terminal_complete("forget na").0, "forget na");
+    assert_eq!(p.w.terminal_complete("forget \u{e9}").0, "forget \u{e9}a ");
 }
 
 /// What comes over the network is somebody else's (#368).

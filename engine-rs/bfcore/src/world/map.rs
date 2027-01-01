@@ -42,7 +42,7 @@ pub(super) const MARKER_ID_VILLAGE_BASE: u32 = 100;
 pub(super) const MARKER_ID_TOTEM_BASE: u32 = 200;
 
 /// A placed warp totem: world position + its auto-assigned number.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct TotemMark {
     pub(super) pos: IVec3,
     pub(super) num: u32,

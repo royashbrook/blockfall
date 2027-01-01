@@ -1,6 +1,12 @@
 use super::*;
 
 impl<'c> World<'c> {
+    /// Can a monster hit somebody so far away, and so far up or down? Up and down it is 0.3
+    /// more, and at the normal number exactly 1.6, as ever.
+    pub(super) fn in_reach(n: &Numbers, away: f32, up: f32) -> bool {
+        away < n.monster_reach && up < n.monster_reach - 1.3 + 1.6
+    }
+
     pub(super) fn creature_in_view(&self) -> i32 {
         let o = self.pos;
         let d = self.interaction_dir();

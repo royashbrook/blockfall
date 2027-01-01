@@ -29,6 +29,18 @@ fn world(gen: Option<TerrainGen>) -> W {
 }
 
 /// A meadow, 80 blocks wide, with the grass at 7 and the player in the air above it.
+/// With the normal number it is the old sum, to the last bit.
+#[test]
+fn a_monster_reaches_as_far_as_ever() {
+    let n = Numbers::default();
+    let under = |v: f32| f32::from_bits(v.to_bits() - 1);
+    assert!(World::in_reach(&n, under(1.3), under(1.6)));
+    assert!(!World::in_reach(&n, 1.3, 1.0) && !World::in_reach(&n, 1.0, 1.6));
+    let mut far = Numbers::default();
+    far.monster_reach = 10.0;
+    assert!(World::in_reach(&far, 9.9, 10.2) && !World::in_reach(&far, 9.9, 10.4));
+}
+
 pub(super) fn flat() -> W {
     let mut w = world(None);
     w.generate_test_world();

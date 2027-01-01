@@ -2,7 +2,7 @@ use super::*;
 
 // Living-villages (#95): per-settlement upgrade progress, keyed by settlement
 // anchor. Blocks stay procedural/edited; this table is player progress.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct VillageState {
     pub(super) tier: u8,
     pub(super) lights: u8,

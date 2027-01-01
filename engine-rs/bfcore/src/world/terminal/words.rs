@@ -59,7 +59,8 @@ pub(super) fn count(n: u64) -> String {
 
 /// What a player means by a word that should be a number: 5, -3.5, 1e9, 1,000,000.
 pub(super) fn to_number(word: &str) -> Result<f64, String> {
-    let plain: String = word.chars().filter(|c| *c != ',' && *c != '_').collect();
+    let plain = without_commas(&word.replace('_', ""))
+        .ok_or_else(|| format!("I can't read `{word}`. Write 0.5 for a half, and 1000 for a thousand."))?;
     let sign = plain.trim_start_matches(['-', '+']).to_lowercase();
     if sign.starts_with("inf") {
         return Err("Infinity is not a number. It is what you get when nobody stops counting.".into());
@@ -72,6 +73,30 @@ pub(super) fn to_number(word: &str) -> Result<f64, String> {
         // 1e999 is a number, but not one that fits.
         Ok(_) => Err("That number is so big that it fell off the end of my memory.".into()),
         Err(_) => Err(format!("`{word}` is not a number.")),
+    }
+}
+
+/// Signs that fill their whole place: boxes, blocks, squares, dots and pieces of pictures.
+pub(super) fn is_paint(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{25ff}' | '\u{2800}'..='\u{28ff}' | '\u{2b00}'..='\u{2bff}' | '\u{1f7e0}'..='\u{1f7eb}' | '\u{1fb00}'..='\u{1fbff}')
+}
+
+/// Without commas: `1,000,000` is a million, and `0,5` is a half, as many of us write it.
+fn without_commas(word: &str) -> Option<String> {
+    let word = word.trim_end_matches(','); // `tp 100, 20, 300`
+    if !word.contains(',') {
+        return Some(word.to_string());
+    }
+    let from = word.len() - word.trim_start_matches(['-', '+']).len();
+    let to = word.find(['.', 'e', 'E']).unwrap_or(word.len());
+    let (sign, parts, end) = (&word[..from], word.get(from..to)?.split(',').collect::<Vec<_>>(), &word[to..]);
+    let digits = parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let thousands = parts[0].len() <= 3 && !parts[0].starts_with('0') && parts[1..].iter().all(|p| p.len() == 3);
+    match parts[..] {
+        _ if !digits || end.contains(',') => None,
+        _ if thousands => Some(format!("{sign}{}{end}", parts.concat())),
+        [whole, part] if !end.starts_with('.') => Some(format!("{sign}{whole}.{part}{end}")),
+        _ => None,
     }
 }
 
@@ -224,6 +249,15 @@ mod tests {
         for (text, v) in [("5", 5.0), ("-3.5", -3.5), ("1e9", 1e9), ("9,000,000", 9e6), ("3 million frogs", 3e6), ("1 billion", 1e9)] {
             assert_eq!(number_and_rest(text, dice).unwrap().0, v, "{text}");
         }
+        // A comma is a decimal point where many of us live, and it parts a million in three.
+        for (text, v) in [("0,5", 0.5), ("-1,25", -1.25), ("3,1415", 3.1415), ("0,125", 0.125), ("1,500", 1500.0), ("-12,345,678.5", -12_345_678.5), ("100,", 100.0), ("2,5e3", 2500.0)] {
+            assert_eq!(to_number(text), Ok(v), "{text}");
+        }
+        for text in ["1,2,3", "1,23,456", "1.000,5", ",5,", "1,,5"] {
+            let why = to_number(text).unwrap_err();
+            assert!(why.contains("0.5"), "{text} gets an example: {why}");
+        }
+        assert_eq!(seconds_and_rest("0,5s x", dice).unwrap(), (0.5, "x"));
         for text in ["", "frog", "nan", "-NaN", "inf", "infinity", "-inf", "1e999", "rand", "rand 1", "rand 1 nan"] {
             assert!(number_and_rest(text, dice).is_err(), "{text}");
         }

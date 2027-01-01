@@ -59,8 +59,8 @@ commands! {
     "list" "[word]" READS "shows the numbers of the game", "list moving", &[Words(GROUPS), NumberNames], |w, a| w.list(a);
     "get" "number" READS "shows one number", "get gravity", &[NumberNames], |w, a| w.get(a);
     "set" "number value" CAREFUL_SHOWS "changes a number", "set jump 30", &[NumberNames, Words(VALUES)], |w, a| w.set(a);
-    "reset" "number, or all" CAREFUL_SHOWS "makes a number normal again", "reset all", &[Words(&["all"]), NumberNames], |w, a| w.reset(a);
-    "putback" "" CAREFUL_SHOWS "puts back the numbers that were on when the game stopped", "putback", &[], |w, _| w.put_back();
+    "reset" "number, or all" SHOWS "makes a number normal again", "reset all", &[Words(&["all"]), NumberNames], |w, a| w.reset(a);
+    "putback" "" SHOWS "puts back the numbers that were on when the game stopped", "putback", &[], |w, _| w.put_back();
     "time" "day, night, noon, 18, stop, go" SHOWS "sets the clock", "time night", &[Words(TIMES)], |w, a| w.time(a);
     "weather" "clear, clouds, rain, storm, auto" SHOWS "makes the weather", "weather rain", &[Words(WEATHERS)], |w, a| w.set_weather(a);
     "tp" "home, village, ruin, there, up, or x y z" SHOWS "takes you there at once", "tp village", &[Words(PLACES)], |w, a| w.tp(a);
@@ -79,7 +79,7 @@ commands! {
     "mark" "a, or b" READS "remembers the block you look at, as a corner", "mark a", &[Words(&["a", "b"])], |w, a| w.mark(a);
     "copy" "size, or a b" READS "remembers the blocks between two corners", "copy a b", &[Words(&["a", "b"]), Words(&["a", "b"])], |w, a| w.copy(a);
     "paste" "" CAREFUL_SHOWS "puts them down where you look", "paste", &[], |w, a| w.paste(a);
-    "undo" "" CAREFUL_SHOWS "takes back the last big change", "undo", &[], |w, _| w.undo();
+    "undo" "" SHOWS "takes back the last big change, even tomorrow", "undo", &[], |w, _| w.undo();
     "village" "[wake, sleep, 1, 2, 3, castle]" CAREFUL_SHOWS "makes the nearest village grow", "village castle", &[Words(VILLAGE)], |w, a| w.village(a);
     "color" "[on, off] [size]" CAREFUL_SHOWS "brings the color back around you, or takes it away", "color on 5", &[Words(ON_OFF)], |w, a| w.color(a);
     "where" "" READS "says where you are and what you look at", "where", &[], |w, _| Ok(w.where_am_i());
@@ -315,7 +315,9 @@ impl<'c> World<'c> {
         // Written down before it counts: if the game dies of it, it starts without it.
         let before = self.get_number(&name);
         let now = self.set_number(&name, wanted).ok_or("That does not work.")?;
-        if let Err(why) = self.write_down_numbers() {
+        if now == normal {
+            self.write_down_if_possible(); // there is always a way back
+        } else if let Err(why) = self.write_down_numbers() {
             self.set_number(&name, before.unwrap_or(normal));
             return Err(format!("I could not write that down, so I left it alone: {why}"));
         }
@@ -344,7 +346,7 @@ impl<'c> World<'c> {
         self.first_village.is_some_and(|at| !self.is_awake(at)) && self.numbers.sun_waits != 0
     }
 
-    fn reset(&mut self, a: &[String]) -> Answer {
+    pub(super) fn reset(&mut self, a: &[String]) -> Answer {
         if a.first().is_some_and(|a| a == "all") || a.is_empty() {
             let n = self.numbers_changed();
             for (name, _) in self.changed_numbers() {
@@ -353,7 +355,7 @@ impl<'c> World<'c> {
             }
             self.numbers = Numbers::default(); // also what has no name any more
             self.after_numbers_changed();
-            let _ = self.write_down_numbers();
+            self.write_down_if_possible();
             return Ok(match n {
                 0 => "Everything is normal already.".into(),
                 1 => "1 number is normal again.".into(),
@@ -372,7 +374,9 @@ impl<'c> World<'c> {
         }
         let before = self.numbers.clone();
         let n = offered.iter().filter(|(name, v)| self.set_number(name, *v).is_some()).count();
-        if let Err(why) = self.write_down_numbers() {
+        if self.offered_are_on_disk() {
+            self.write_down_if_possible();
+        } else if let Err(why) = self.write_down_numbers() {
             self.numbers = before;
             self.after_numbers_changed();
             self.terminal.offered = offered;
@@ -839,6 +843,7 @@ impl<'c> World<'c> {
         if at.y + height + 4 > HIGHEST {
             return Err("It would grow out of the sky.".into());
         }
+        self.room_for_more(1)?;
         let normal = std::mem::replace(&mut self.numbers.tree_height, height);
         self.undoable("tree", |w| w.grow_small_tree(at.x, at.y, at.z));
         self.numbers.tree_height = normal;
@@ -932,6 +937,7 @@ impl<'c> World<'c> {
         if level == 4 && self.city_is_fortified(ax, az) {
             return Err("It has a castle already.".into());
         }
+        self.room_for_more(1)?;
         self.undoable("village", |w| {
             w.raise_village(ax, az, level);
             w.pave(f32::INFINITY); // its roads too, or `undo` would not know of them
@@ -998,7 +1004,9 @@ impl<'c> World<'c> {
         could.dedup();
         let Some(first) = could.first() else { return (line.to_string(), could) };
         // As far as they are all the same.
-        let same = could.iter().fold(first.len(), |n, c| first.bytes().zip(c.bytes()).take(n).take_while(|(a, b)| a == b).count());
+        let same = could.iter().fold(first.len(), |n, c| {
+            first.char_indices().zip(c.chars()).take_while(|((_, a), b)| a == b).map(|((i, a), _)| i + a.len_utf8()).last().unwrap_or(0).min(n)
+        });
         let mut out = line[..line.len() - last.len()].to_string();
         out.push_str(&first[..same]);
         if could.len() == 1 {

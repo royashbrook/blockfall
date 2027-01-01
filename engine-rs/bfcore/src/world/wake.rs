@@ -67,7 +67,7 @@ impl<'c> World<'c> {
     }
 
     /// The land that gets its colour back when a village wakes.
-    fn ward_covers(village: (i32, i32), region: RegionKey) -> bool {
+    pub(super) fn ward_covers(village: (i32, i32), region: RegionKey) -> bool {
         let count = WRAP_CHUNKS / KREGION_CHUNKS;
         let home = Self::region_key(Self::to_chunk(IVec3 { x: village.0, y: 0, z: village.1 }));
         let near = |a: i32, b: i32| (a - b + 1).rem_euclid(count) <= 2;

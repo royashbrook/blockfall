@@ -7,7 +7,8 @@
 //! What always holds:
 //! - Before the first command of a line that could go badly the world is saved in full. If that
 //!   fails the command does not run. A line that comes later by itself (`after 5s ...`) is fine
-//!   with a save that is not older than SAVED_LATELY.
+//!   with a save that is not older than SAVED_LATELY. The ways back (undo, reset, putback) need
+//!   no save: on a full disk there is none, and that is when they are needed.
 //! - What changes the whole picture happens at most every CALM_SECONDS, however it is asked for
 //!   (docs/VISUAL_STYLE_GUIDE.md, "Nothing flashes").
 //! - Commands reach this world and nothing else: there is no way from here to files, other
@@ -19,9 +20,11 @@ use std::collections::{BTreeMap, VecDeque};
 mod blocks;
 mod commands;
 mod numbers_file;
+mod undo_file;
 mod words;
 
 pub(super) use numbers_file::{NumbersFile, NUMBERS_FILE};
+pub(super) use undo_file::UNDO_FILE;
 use blocks::{BigChange, Undo};
 use words::Dice;
 
@@ -117,7 +120,10 @@ pub(super) struct Terminal {
     last_tick: Option<std::time::Instant>,
     last_frame: std::time::Duration,
     big: Option<BigChange>,
-    undos: Vec<Undo>,
+    pub(super) undos: Vec<Undo>,
+    /// The folder does not have them as they are now. And: it has a file for them.
+    pub(super) undos_unsaved: bool,
+    pub(super) undos_in_save: bool,
     /// While a command that must be undoable runs: chunks as they were before it.
     pub(super) before: Option<HashMap<ChunkCoord, PaletteChunk>>,
     marks: [Option<IVec3>; 2],
@@ -148,6 +154,8 @@ impl Terminal {
             last_frame: std::time::Duration::ZERO,
             big: None,
             undos: Vec::new(),
+            undos_unsaved: false,
+            undos_in_save: false,
             before: None,
             marks: [None; 2],
             clipboard: None,
@@ -170,7 +178,7 @@ impl Terminal {
     fn say(&mut self, kind: LineKind, text: &str) {
         for text in text.lines() {
             // Letters, figures and signs. Nothing that could paint the screen black and white.
-            let text = text.chars().filter(|c| !c.is_control() && !('\u{2500}'..='\u{25ff}').contains(c)).take(400).collect();
+            let text = text.chars().filter(|c| !c.is_control() && !words::is_paint(*c)).take(400).collect();
             self.lines.push_back(Line { number: self.next_line, kind, text });
             self.next_line += 1;
         }
@@ -383,7 +391,7 @@ impl<'c> World<'c> {
         if self.guest && command.writes {
             return Done::No(commands::NOT_AS_A_GUEST.into());
         }
-        if command.careful {
+        if command.careful && !(command.name == "set" && rest.ends_with("normal")) {
             // These two are about what is there now, and not when the line began.
             match self.saved_for_job(matches!(command.name, "save" | "crash")) {
                 Ok(true) => {}

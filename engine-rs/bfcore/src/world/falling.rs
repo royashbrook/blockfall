@@ -87,7 +87,7 @@ impl<'c> World<'c> {
                 y: w.y - 1,
                 z: w.z,
             };
-            if self.block_at(below) != AIR {
+            if self.block_at(below) != AIR || !self.may_change_by_itself(Self::to_chunk(below)) {
                 break;
             }
             self.set_block_internal(w, AIR);

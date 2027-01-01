@@ -76,6 +76,7 @@ impl<'c> World<'c> {
             terminal: terminal::Terminal::new(),
             sky: calm::Sky::default(),
             sounds_left: calm::MOST_SOUNDS,
+            all_loot_exists: false,
             first_village: None,
             next_village: None,
             patches: Vec::new(),
@@ -290,6 +291,7 @@ impl<'c> World<'c> {
         self.inv = Some(Inventory::new(BF_INVENTORY_SLOTS, Some(c)));
         self.glow_id = self.block_id_by_name("glow_block");
         self.beacon_id = self.block_id_by_name("beacon_block");
+        self.all_loot_exists = self.loot_exists();
         self.give_starter_items();
     }
 
@@ -413,6 +415,7 @@ impl<'c> World<'c> {
         self.extra = old.extra;
         self.glow_id = old.glow_id;
         self.beacon_id = old.beacon_id;
+        self.all_loot_exists = old.all_loot_exists;
         self.inv = old.inv;
         self.equipment = old.equipment;
         self.selected = old.selected;

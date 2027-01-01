@@ -1219,8 +1219,7 @@ impl<'c> World<'c> {
                     c.atk_cd -= dt;
                 }
                 let yd = ((c.pos.y + c.scale * 0.5) - (self.pos.y - 1.6)).abs();
-                let reach = self.numbers.monster_reach;
-                if xzd < reach && yd < reach + 0.3 && c.atk_cd <= 0.0 {
+                if c.atk_cd <= 0.0 && Self::in_reach(&self.numbers, xzd, yd) {
                     let damage = if is_ramlord {
                         8.0
                     } else if is_herald {

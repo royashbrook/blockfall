@@ -74,6 +74,15 @@ first save after that, which has them in `numbers.dat` as offered. When all numb
 `numbers.dat` still has the old ones, `numbers.on` stays until the next save and has none in it:
 where both exist, `numbers.on` counts.
 
+`undo.dat` (magic `BFUN`, #368) has the last steps that `undo` in the terminal can take back, so
+that it also works after leaving the world: `int32 n`, then per step a name, and what is different
+before and after it. That is n chunks (`uint8` 1 if only the land made it, then both as they are
+sent to a guest, each after its `uint32` length), n villages, n regions with their colour and n
+totems. It is written with the save that holds what the step did, and only when the steps have
+changed, for at most 1000 chunks in all. `undo` only touches what is still as the command left
+it, so an older file does no harm. A damaged one costs the undo and nothing else. An older game
+ignores it.
+
 `save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
 was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`
 length, bytes. It holds complete new versions of the files a save replaces. A loader

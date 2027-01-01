@@ -22,6 +22,15 @@ fn said(g: &Game) -> String {
     g.w().terminal_lines(0).map(|l| l.text.clone()).collect::<Vec<_>>().join("\n")
 }
 
+/// The folder as it is now, for a game that did not see the end of the other one.
+fn as_if_it_died(dir: &str) -> String {
+    let copy = format!("{dir}-died");
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(&copy).unwrap();
+    folder(dir).into_iter().for_each(|(name, bytes, _)| std::fs::write(format!("{copy}/{name}"), bytes).unwrap());
+    copy
+}
+
 fn run(g: &mut Game, line: &str) {
     g.w().terminal_type(line);
     for _ in 0..3000 {
@@ -189,6 +198,93 @@ fn without_a_save_nothing_wild_happens() {
     writable(true);
     run(&mut g, "set gravity 5");
     assert_eq!(g.w().get_number("gravity"), Some(5.0), "and with a save it is done");
+    g.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On a full disk there is always a way back to normal.
+#[test]
+fn back_to_normal_needs_no_save() {
+    let dir = made_world("way-back");
+    let mut g = Game::load(&dir);
+    use std::os::unix::fs::PermissionsExt;
+    let writable = |dir: &str, yes: bool| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if yes { 0o755 } else { 0o555 })).unwrap();
+    let (x, y, z) = g.home();
+    run(&mut g, "set gravity -1000; set jump 30; set hurt 9");
+    run(&mut g, &format!("fill {x} {} {z} {x} {} {z} glass", y + 50, y + 50));
+    run(&mut g, "save");
+    writable(&dir, false);
+    run(&mut g, "gravity normal");
+    assert_eq!(g.w().get_number("gravity"), Some(28.0), "{}", said(&g));
+    run(&mut g, "reset jump");
+    assert_eq!(g.w().get_number("jump"), Some(8.4_f32.into()), "{}", said(&g));
+    run(&mut g, "undo");
+    assert_eq!(g.w().debug_block_at(x, y + 50, z), 0, "{}", said(&g));
+    run(&mut g, "reset all");
+    assert_eq!(g.w().numbers_changed(), 0, "{}", said(&g));
+    // Closed like this, without a save: nothing of it is on at the next start.
+    g.close();
+    writable(&dir, true);
+    let mut g = Game::load(&dir);
+    assert_eq!((g.w().numbers_changed(), g.w().numbers_offered()), (0, 3), "{}", said(&g));
+    // They can be put back too. Whatever happens then, the folder says that they are off.
+    writable(&dir, false);
+    run(&mut g, "putback");
+    assert_eq!(g.w().numbers_changed(), 3, "{}", said(&g));
+    writable(&dir, true);
+    let copy = as_if_it_died(&dir);
+    g.close();
+    let g = Game::load(&copy);
+    assert_eq!((g.w().numbers_changed(), g.w().numbers_offered()), (0, 3));
+    g.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&copy);
+}
+
+/// The worst day: they fill the house with glass, the game dies, and everything is saved.
+#[test]
+fn undo_works_after_leaving() {
+    let dir = made_world("undo");
+    let mut g = Game::load(&dir);
+    let at = house(&g)[0];
+    let fill = format!("fill {} {} {} {} {} {} glass", at.0 - 9, at.1 - 4, at.2 - 9, at.0 + 20, at.1 + 9, at.2 + 20);
+    let stands = |g: &Game| house(g).iter().filter(|b| g.w().debug_block_at(b.0, b.1, b.2) == BRICK).count();
+    run(&mut g, "set jump 30");
+    run(&mut g, &fill);
+    run(&mut g, "color on 2");
+    assert_eq!(stands(&g), 0, "control: it is gone");
+    assert_eq!(g.save(), bf_result::BF_OK);
+    let died = as_if_it_died(&dir);
+    g.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = died;
+    for cut in [0usize, 3, 50, 4000] {
+        // A damaged file costs the undo, and nothing else.
+        let copy = format!("{dir}-cut{cut}");
+        let _ = std::fs::remove_dir_all(&copy);
+        std::fs::create_dir_all(&copy).unwrap();
+        for (name, bytes, _) in folder(&dir) {
+            let n = if name == "undo.dat" { cut.min(bytes.len()) } else { bytes.len() };
+            std::fs::write(format!("{copy}/{name}"), &bytes[..n]).unwrap();
+        }
+        let mut g = Game::load(&copy);
+        run(&mut g, "undo; undo");
+        assert_eq!(g.save(), bf_result::BF_OK);
+        g.close();
+        let _ = std::fs::remove_dir_all(&copy);
+    }
+    let mut g = Game::load(&dir);
+    // What they build now stays when the glass goes.
+    g.w().debug_edit(at.0 - 9, at.1, at.2 - 9, BRICK);
+    run(&mut g, "undo; undo");
+    assert_eq!(stands(&g), 60, "{}", said(&g));
+    assert_eq!((g.w().debug_block_at(at.0 - 9, at.1, at.2 - 9), g.w().debug_block_at(at.0 - 8, at.1, at.2 - 9)), (BRICK, 0));
+    assert_eq!(g.save(), bf_result::BF_OK);
+    g.close();
+    let mut g = Game::load(&dir);
+    assert_eq!(stands(&g), 60);
+    run(&mut g, "undo");
+    assert!(said(&g).contains("nothing to undo"), "it is taken back once: {}", said(&g));
     g.close();
     let _ = std::fs::remove_dir_all(&dir);
 }

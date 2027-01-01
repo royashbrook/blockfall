@@ -11,6 +11,7 @@ const MOST_CHUNKS_AT_ONCE: usize = 500;
 /// Changed chunks in a world, after which the terminal changes no new ones. A save stays
 /// under a hundred megabytes that way.
 pub(in crate::world) const MOST_CHUNKS: usize = 20_000;
+const TOO_BIG: &str = "So much of this world has been changed already that its save would get too big. You can still change the same places again.";
 /// What `undo` remembers: commands, and chunks in all of them.
 const MOST_UNDOS: usize = 20;
 const MOST_UNDO_CHUNKS: usize = 4000;
@@ -51,18 +52,50 @@ enum Work {
     Back(Vec<(PaletteChunk, PaletteChunk)>),
 }
 
-/// How it was before a command.
+/// What a command did. To take it back is to take back the difference: what the player did
+/// after it stays.
 #[derive(Default)]
 pub(in crate::world) struct Undo {
-    what: String,
+    pub(super) what: String,
     /// Each chunk before and after.
-    chunks: Vec<(ChunkCoord, PaletteChunk, PaletteChunk)>,
+    pub(super) chunks: Vec<(ChunkCoord, PaletteChunk, PaletteChunk)>,
     /// Chunks that no save needs: only the land and its villages made them.
-    natural: HashSet<ChunkCoord>,
-    /// The villages and the land with colour that are different now, as they were.
-    villages: Vec<((i32, i32), Option<VillageState>)>,
-    colours: Vec<(RegionKey, Option<f32>)>,
-    totems: Vec<TotemMark>,
+    pub(super) natural: HashSet<ChunkCoord>,
+    /// Villages before and after.
+    pub(super) villages: Vec<((i32, i32), VillageState, VillageState)>,
+    pub(super) colours: Vec<Coloured>,
+    /// Totems that were painted over.
+    pub(super) totems: Vec<TotemMark>,
+}
+
+/// A region with another colour.
+pub(super) struct Coloured {
+    pub(super) at: RegionKey,
+    pub(super) before: Option<f32>,
+    pub(super) after: Option<f32>,
+    /// It comes from a village that woke, maybe a while after the command, with its wave.
+    pub(super) ward: bool,
+}
+
+/// A village without what a command did to it.
+fn without(now: VillageState, before: &VillageState, after: &VillageState) -> VillageState {
+    // Somebody has built on since then: the walls are theirs.
+    let built_on = (now.tier, now.fortified) != (after.tier, after.fortified);
+    let back = |now: i32, before: i32, after: i32| now.saturating_sub(after).saturating_add(before).max(0);
+    let lights = back(now.lights.into(), before.lights.into(), after.lights.into());
+    let mut torches = now.torches;
+    torches.retain(|t| !after.torches.contains(t) || before.torches.contains(t));
+    let lost = before.torches.iter().filter(|t| !after.torches.contains(t) && !torches.contains(t)).copied().collect::<Vec<_>>();
+    torches.extend(lost);
+    torches.truncate(World::VILLAGE_WARD_LIGHTS.into());
+    VillageState {
+        tier: if built_on { now.tier } else { before.tier },
+        fortified: if built_on { now.fortified } else { before.fortified },
+        wood_cells: if built_on { now.wood_cells } else { back(now.wood_cells, before.wood_cells, after.wood_cells) },
+        progress: if built_on { now.progress } else { back(now.progress, before.progress, after.progress) },
+        lights: lights.min(World::VILLAGE_WARD_LIGHTS.max(now.lights).into()) as u8,
+        torches,
+    }
 }
 
 impl<'c> World<'c> {
@@ -88,8 +121,8 @@ impl<'c> World<'c> {
             return Err("That is spread out too far. Try something smaller, or do it in pieces.".into());
         }
         let new = chunks.iter().filter(|cc| !self.edited.contains(&Self::canon_chunk(**cc))).count();
-        if self.edited.len() + new > MOST_CHUNKS {
-            return Err("So much of this world has been changed already that its save would get too big. You can still change the same places again.".into());
+        if new > 0 {
+            self.room_for_more(new)?;
         }
         // From the player outwards, so there is something to see at once.
         let here = Self::to_chunk(self.player_voxel());
@@ -99,9 +132,21 @@ impl<'c> World<'c> {
             work: Work::Paint { low, high, paint },
             chunks,
             changed: 0,
-            undo: Undo { what: what.to_string(), totems: self.totems.clone(), ..Undo::default() },
+            undo: Undo { what: what.to_string(), ..Undo::default() },
         });
         Ok(())
+    }
+
+    /// May the terminal change so many chunks more?
+    pub(super) fn room_for_more(&self, chunks: usize) -> Result<(), String> {
+        if self.edited.len() + chunks > MOST_CHUNKS { Err(TOO_BIG.into()) } else { Ok(()) }
+    }
+
+    /// May the world change this chunk, without a player who does it? With wild numbers forests
+    /// grow in minutes and somebody leaves footprints all around the world, and each chunk is a
+    /// file in the save. So they stop where the commands stop. Normal numbers have no limit.
+    pub(in crate::world) fn may_change_by_itself(&self, cc: ChunkCoord) -> bool {
+        self.edited.len() < MOST_CHUNKS || !self.anything_goes() || self.edited.contains(&Self::canon_chunk(cc))
     }
 
     /// Some more of it, for about that long. True when all is done.
@@ -164,7 +209,7 @@ impl<'c> World<'c> {
         self.vy = 0.0;
     }
 
-    fn big_change_is_done(&mut self, big: BigChange) {
+    fn big_change_is_done(&mut self, mut big: BigChange) {
         self.out_of_walls();
         let blocks = if big.changed == 1 { "1 block".to_string() } else { format!("{} blocks", count(big.changed)) };
         let painted = matches!(big.work, Work::Paint { .. });
@@ -175,8 +220,10 @@ impl<'c> World<'c> {
             _ => format!("{blocks} put back as they were before `{}`.", big.what),
         };
         if painted && big.changed > 0 {
-            self.totems_follow_blocks();
+            big.undo.totems = self.totems_follow_blocks();
             self.remember(big.undo);
+        } else if !painted {
+            self.totems_back(big.undo.totems);
         }
         self.answer(&text);
     }
@@ -261,6 +308,7 @@ impl<'c> World<'c> {
     // ---- undo ------------------------------------------------------------------------
 
     fn remember(&mut self, undo: Undo) {
+        self.terminal.undos_unsaved = true;
         let undos = &mut self.terminal.undos;
         undos.push(undo);
         while undos.len() > MOST_UNDOS || (undos.len() > 1 && undos.iter().map(|u| u.chunks.len()).sum::<usize>() > MOST_UNDO_CHUNKS) {
@@ -270,24 +318,27 @@ impl<'c> World<'c> {
 
     /// Do something to the world with the game's own means, and be able to take it back.
     pub(super) fn undoable<T>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> T) -> T {
-        let mut undo = Undo { what: what.to_string(), totems: self.totems.clone(), ..Undo::default() };
+        let mut undo = Undo { what: what.to_string(), ..Undo::default() };
         let (villages, colours) = (self.villages.clone(), self.region_sat.clone());
         self.terminal.before = Some(HashMap::new());
         let out = f(self);
-        let state = |v: Option<&VillageState>| v.map_or((0, 0, false), |v| (v.tier, v.lights, v.fortified));
+        undo.totems = self.totems_follow_blocks();
         let all = self.villages.keys().chain(villages.keys()).collect::<HashSet<_>>();
-        let other = all.into_iter().filter(|at| state(self.villages.get(*at)) != state(villages.get(*at)));
-        undo.villages = other.map(|at| (*at, villages.get(at).cloned())).collect();
+        let state = |all: &HashMap<(i32, i32), VillageState>, at| all.get(at).cloned().unwrap_or_default();
+        undo.villages = all.into_iter().map(|at| (*at, state(&villages, at), state(&self.villages, at))).filter(|(_, a, b)| a != b).collect();
+        let changed = self.region_sat.keys().chain(colours.keys()).filter(|k| self.region_sat.get(k) != colours.get(k));
+        let mut land: HashMap<RegionKey, Option<f32>> = changed.map(|k| (*k, self.region_sat.get(k).copied())).collect();
         // The colour of a village that wakes comes with a wave, a while after this.
-        let mut land: HashSet<RegionKey> = self.region_sat.keys().chain(colours.keys()).copied()
-            .filter(|k| self.region_sat.get(k) != colours.get(k)).collect();
-        for ((x, z), _) in &undo.villages {
-            let cc = Self::to_chunk(IVec3 { x: *x, y: 0, z: *z });
+        let awake = |v: &VillageState| v.lights >= Self::VILLAGE_WARD_LIGHTS;
+        let mut wards = HashSet::new();
+        for (at, ..) in undo.villages.iter().filter(|(_, before, after)| !awake(before) && awake(after)) {
+            let cc = Self::to_chunk(IVec3 { x: at.0, y: 0, z: at.1 });
             for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
-                land.insert(Self::region_key(ChunkCoord { x: cc.x + dx * KREGION_CHUNKS, y: 0, z: cc.z + dz * KREGION_CHUNKS }));
+                wards.insert(Self::region_key(ChunkCoord { x: cc.x + dx * KREGION_CHUNKS, y: 0, z: cc.z + dz * KREGION_CHUNKS }));
             }
         }
-        undo.colours = land.into_iter().map(|k| (k, colours.get(&k).copied())).collect();
+        land.extend(wards.iter().filter(|k| colours.get(k) != Some(&1.0)).map(|k| (*k, Some(1.0))));
+        undo.colours = land.into_iter().map(|(at, after)| Coloured { at, before: colours.get(&at).copied(), after, ward: wards.contains(&at) }).collect();
         for (cc, before) in self.terminal.before.take().unwrap_or_default() {
             if let Some(after) = self.store.get(cc).filter(|after| !after.same_blocks(&before)) {
                 undo.chunks.push((cc, before, after.clone()));
@@ -304,14 +355,19 @@ impl<'c> World<'c> {
         let Some(undo) = self.terminal.undos.pop() else {
             return Err("There is nothing to undo.".into());
         };
-        for (at, before) in undo.colours {
-            match before {
-                Some(v) => drop(self.region_sat.insert(at, v)),
-                None => drop(self.region_sat.remove(&at)),
+        self.terminal.undos_unsaved = true;
+        self.villages_back(&undo.villages);
+        for c in undo.colours {
+            let awake = |v: &((i32, i32), &VillageState)| v.1.lights >= Self::VILLAGE_WARD_LIGHTS;
+            let still = c.ward && self.villages.iter().map(|(at, v)| (*at, v)).filter(awake).any(|(at, _)| Self::ward_covers(at, c.at));
+            if still || self.region_sat.get(&c.at).copied() != c.after {
+                continue;
+            }
+            match c.before {
+                Some(v) => drop(self.region_sat.insert(c.at, v)),
+                None => drop(self.region_sat.remove(&c.at)),
             }
         }
-        self.villages_as_before(undo.villages);
-        self.totems = undo.totems;
         // What nobody built is made anew, and the save never hears of it.
         let (mut chunks, natural) = (undo.chunks, undo.natural);
         chunks.retain(|(cc, ..)| {
@@ -328,20 +384,23 @@ impl<'c> World<'c> {
             chunks: chunks.iter().map(|c| c.0).collect(),
             work: Work::Back(chunks.into_iter().map(|(_, a, b)| (a, b)).collect()),
             changed: 0,
-            undo: Undo::default(),
+            undo: Undo { totems: undo.totems, ..Undo::default() },
         });
         Ok(String::new()) // it says so when it is done
     }
 
-    fn villages_as_before(&mut self, before: Vec<((i32, i32), Option<VillageState>)>) {
+    fn villages_back(&mut self, changes: &[((i32, i32), VillageState, VillageState)]) {
         let mut other = false;
-        for (at, v) in before {
-            self.waves.retain(|w| !w.is_of(at));
-            let tier = |v: Option<&VillageState>| v.map_or(0, |v| v.tier);
-            other |= tier(self.villages.get(&at)) != tier(v.as_ref());
-            match v {
-                Some(v) => drop(self.villages.insert(at, v)),
-                None => drop(self.villages.remove(&at)),
+        for (at, before, after) in changes {
+            let now = self.villages.remove(at).unwrap_or_default();
+            let tier = now.tier;
+            let new = without(now, before, after);
+            other |= new.tier != tier;
+            if new != VillageState::default() {
+                self.villages.insert(*at, new);
+            }
+            if !self.is_awake(*at) {
+                self.waves.retain(|w| !w.is_of(*at));
             }
         }
         self.add_patches(false);
@@ -350,10 +409,21 @@ impl<'c> World<'c> {
         }
     }
 
-    /// Totems that were painted over are off the map.
-    fn totems_follow_blocks(&mut self) {
-        let gone: Vec<IVec3> = self.totems.iter().map(|t| t.pos).filter(|&at| self.block_anywhere(at) != WARP_TOTEM).collect();
-        gone.into_iter().for_each(|at| self.note_totem_broken(at));
+    /// Totems that were painted over are off the map. Returns them.
+    fn totems_follow_blocks(&mut self) -> Vec<TotemMark> {
+        let gone: Vec<TotemMark> = self.totems.iter().filter(|t| self.block_anywhere(t.pos) != WARP_TOTEM).copied().collect();
+        gone.iter().for_each(|t| self.note_totem_broken(t.pos));
+        gone
+    }
+
+    /// And on it again where they stand again, with the names they had.
+    fn totems_back(&mut self, totems: Vec<TotemMark>) {
+        for t in totems {
+            if self.totem_cap_free() && self.block_anywhere(t.pos) == WARP_TOTEM && !self.totems.iter().any(|o| o.pos == t.pos) {
+                self.totems.push(t);
+            }
+        }
+        self.totems.sort_by_key(|t| t.num);
     }
 
     // ---- copy ------------------------------------------------------------------------

@@ -29,6 +29,11 @@ pub(in crate::world) struct NumbersFile {
     only_there: bool,
     /// The last save that was begun before the numbers were changed. That one does not count.
     old_save: u64,
+    /// The last change could not be written down. It made things safer, so it counts anyway.
+    behind: bool,
+    /// The folder says that the offered numbers are off. So if the game dies after they are put
+    /// back, they are off again, even when nothing can be written now.
+    offered_on_disk: bool,
 }
 
 type Numbered = Vec<(String, f64)>;
@@ -133,6 +138,7 @@ impl<'c> World<'c> {
         self.terminal.lists = lists.into_iter().collect();
         if died.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             self.terminal.offered = offered;
+            self.terminal.file.offered_on_disk = true;
             self.tell_what_is_off("Since the game stopped by accident");
             self.take_all(&on);
             if self.numbers.all_normal() || self.write_down_numbers().is_ok() {
@@ -142,6 +148,7 @@ impl<'c> World<'c> {
             on = self.changed_numbers();
             self.take_all(&[]);
             self.terminal.offered = on;
+            self.terminal.file.offered_on_disk = false;
             return whole;
         }
         // The game died, and these were on. (If even that file is broken, the ones in the save.)
@@ -158,6 +165,7 @@ impl<'c> World<'c> {
         self.terminal.file.marker = Some(dir.to_string());
         self.terminal.file.only_there = true;
         self.terminal.file.old_save = self.saves;
+        self.terminal.file.offered_on_disk = true;
         let n = self.terminal.offered.len();
         if n > 0 {
             let some = if n == 1 { "1 changed number is".to_string() } else { format!("{n} changed numbers are") };
@@ -186,6 +194,7 @@ impl<'c> World<'c> {
             return Ok(()); // the host's numbers are the host's
         }
         self.terminal.file.old_save = self.saves;
+        self.terminal.file.behind = false;
         let normal = self.numbers.all_normal();
         if normal && !self.terminal.file.in_save {
             if !self.terminal.file.only_there {
@@ -206,6 +215,27 @@ impl<'c> World<'c> {
             self.save_soon();
         }
         Ok(())
+    }
+
+    /// The same for a change that is on the safe side: back to normal, or numbers that the
+    /// folder says are off. That has to work on a full disk too. Then the next start goes by
+    /// what was written last, and has more numbers off than it had to.
+    pub(super) fn write_down_if_possible(&mut self) {
+        if self.write_down_numbers().is_err() {
+            let file = &mut self.terminal.file;
+            (file.behind, file.only_there) = (true, file.marker.is_some());
+        }
+    }
+
+    pub(super) fn offered_are_on_disk(&self) -> bool {
+        self.terminal.file.offered_on_disk
+    }
+
+    /// Before a save: what could not be written down before.
+    pub(in crate::world) fn catch_up_with_numbers(&mut self) {
+        if self.terminal.file.behind {
+            self.write_down_if_possible();
+        }
     }
 
     fn take_marker_away(&mut self) {
@@ -237,6 +267,7 @@ impl<'c> World<'c> {
     /// The world goes on after close_numbers.
     pub fn open_numbers_again(&mut self) {
         if !self.numbers.all_normal() && self.write_down_numbers().is_err() {
+            self.terminal.file.offered_on_disk = false;
             self.terminal.offered = self.changed_numbers();
             self.take_all(&[]);
         }

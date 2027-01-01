@@ -53,7 +53,7 @@ impl<'c> World<'c> {
     // remesh + co-op replication, so the print shows for everyone and persists with the
     // edited chunk. Cheap and bounded: O(1) per step, no separate print list to cap.
     pub(super) fn stamp_footprint(&mut self, cell: IVec3) {
-        if self.block_at(cell) == SNOW_LAYER {
+        if self.block_at(cell) == SNOW_LAYER && self.may_change_by_itself(Self::to_chunk(cell)) {
             self.set_block_internal(cell, TRODDEN_SNOW);
         }
     }

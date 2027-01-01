@@ -31,6 +31,7 @@ impl<'c> World<'c> {
         self.finish_big_change();
         let chunks = self.take_unsaved(dir);
         let result = write_save(dir, &self.save_files(&chunks), &self.damaged);
+        self.terminal.undos_unsaved = result.is_err();
         self.saves += 1;
         self.note_save(&result);
         match &result {
@@ -68,6 +69,7 @@ impl<'c> World<'c> {
         let dir = self.save_dir.clone().ok_or("this world has no folder to be saved in.")?;
         let chunks = self.take_unsaved(&dir);
         let files = self.save_files(&chunks);
+        self.terminal.undos_unsaved = false;
         let damaged = self.damaged.clone();
         let thread = std::thread::spawn(move || write_save(&dir, &files, &damaged));
         self.saving = Some((thread, chunks));
@@ -123,7 +125,10 @@ impl<'c> World<'c> {
         self.note_save(&result);
         match result {
             Ok(()) => self.damaged.clear(),
-            Err(_) => self.unsaved.extend(chunks),
+            Err(_) => {
+                self.unsaved.extend(chunks);
+                self.terminal.undos_unsaved = true;
+            }
         }
         result
     }
@@ -136,7 +141,10 @@ impl<'c> World<'c> {
         {
             self.unsaved = self.edited.clone();
             self.saved_in = Some(dir.to_string());
+            self.terminal.undos_unsaved = true;
         }
+        self.terminal.undos_in_save |= !self.terminal.undos.is_empty();
+        self.catch_up_with_numbers();
         self.unsaved.drain().collect()
     }
 
@@ -150,6 +158,9 @@ impl<'c> World<'c> {
         self.clear_world();
         self.saved_in = Some(dir.to_string());
         let result = self.read_files(&files);
+        if let Some(undo) = files.get(terminal::UNDO_FILE).filter(|_| result.is_ok()) {
+            self.open_undo(undo);
+        }
         if result.is_err() {
             self.clear_world();
         } else if !self.open_numbers(dir, files.get(terminal::NUMBERS_FILE)) {
@@ -319,6 +330,9 @@ impl<'c> World<'c> {
         // #368: changed numbers, and the player's own commands.
         if let Some(numbers) = self.numbers_dat() {
             files.push((terminal::NUMBERS_FILE.into(), numbers));
+        }
+        if let Some(undo) = self.undo_dat() {
+            files.push((terminal::UNDO_FILE.into(), undo));
         }
         files
     }
