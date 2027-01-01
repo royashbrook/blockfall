@@ -36,6 +36,7 @@ final class UITests: NSObject {
             movedWorldOpens(device)
             heldKeys(device)
             onePress(device)
+            walkingAndRunning(device)
             pauseMenu(device)
             characterEditor(device)
             anotherApp(device)
@@ -292,6 +293,7 @@ final class UITests: NSObject {
             if let got = button("Got it! Let's play! 🚀", in: menu.rootView) {
                 let r = got.convert(got.bounds, to: menu.rootView)
                 check(menu.rootView.bounds.contains(r), "How to Play must fit at \(w)x\(h)")
+                check(all(NSTextField.self, in: menu.rootView).contains { $0.stringValue == "R" }, "How to Play must list R")
             }
             button("Got it! Let's play! 🚀", in: menu.rootView)?.performClick(nil)
             button("+ New World", in: menu.rootView)?.performClick(nil)
@@ -465,18 +467,21 @@ final class UITests: NSObject {
         var hosted = 0, joined = 0
         game.onHost = { hosted += 1 }
         game.onJoin = { joined += 1 }
-        /// How often a key acts: actions for the engine, games hosted and joined, panels.
+        func ran() -> Bool { game.makeFrameInput().sprint != 0 }
+        /// How often a key acts: actions for the engine, games hosted and joined, panels, walk or run.
         func acts(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], held: Bool) -> Int {
             _ = game.drainActions(); hosted = 0; joined = 0
+            let before = ran()
             send(.keyDown, code, flags, again: held, to: app)
             let panel = app.mapOverlay != nil || app.pauseOverlay != nil
             app.mapOverlay?.onClose?()
             if app.pauseOverlay != nil { send(.keyDown, esc, to: app) }
             return game.drainActions().filter { $0.kind != BF_ACT_MINE_STOP }.count + hosted + joined
+                + (ran() == before ? 0 : 1)
                 + (panel ? 1 : 0) + (game.consumeScreenshotRequest() ? 1 : 0)
         }
         let keys: [(String, UInt16)] = [("C", 8), ("H", 4), ("J", 38), ("Q", 12), ("T", 17), ("M", 46),
-                                        ("Esc", 53), ("backslash", 42), ("E", 14), ("E", 14), ("1", 18)]
+                                        ("Esc", 53), ("backslash", 42), ("R", 15), ("E", 14), ("E", 14), ("1", 18)]
         for (name, code) in keys {
             check(acts(code, held: false) == 1, "\(name) must act once when it is pressed")
             check(acts(code, held: true) == 0, "\(name) must not act again while it is held")
@@ -490,6 +495,80 @@ final class UITests: NSObject {
         send(.keyDown, esc, again: true, to: app)
         check(app.tradeOverlay != nil, "an Esc held from before must not close the trade panel")
         app.tradeOverlay?.onClose?()
+    }
+
+    /// R switches between walking and running and stays, Ctrl runs while it is held (#371).
+    private func walkingAndRunning(_ device: MTLDevice) {
+        begin("walking and running")
+        let R: UInt16 = 15, ctrl: UInt16 = 59
+        let app = newGame(device)
+        guard let game = app.gameView, let hud = app.hud else { check(false, "no game"); return }
+        func runs() -> Bool {
+            send(.keyDown, W, to: app)
+            defer { send(.keyUp, W, to: app) }
+            let i = game.makeFrameInput()
+            check(i.move_forward == 1, "W must walk")
+            return i.sprint != 0
+        }
+        /// The part of the screen under the top edge, where short notes go.
+        func notes() -> Data? {
+            hud.layoutSubtreeIfNeeded()
+            let area = NSRect(x: hud.bounds.midX - 150, y: hud.bounds.maxY - 170, width: 300, height: 70)
+            guard let rep = hud.bitmapImageRepForCachingDisplay(in: area) else { return nil }
+            hud.cacheDisplay(in: area, to: rep)
+            return rep.representation(using: .png, properties: [:])
+        }
+        game.grabMouse()
+        check(!runs(), "a new game must start walking")
+
+        // Ctrl, as long as it is held.
+        send(.flagsChanged, ctrl, .control, to: app)
+        check(runs(), "Ctrl must run")
+        send(.flagsChanged, ctrl, to: app)
+        check(!runs(), "and only while it is held")
+
+        let quiet = notes()
+        send(.keyDown, R, to: app); send(.keyUp, R, to: app)
+        check(runs(), "R must run, also after it is let go")
+        let running = notes()
+        check(running != quiet, "the screen must say so")
+        shot(hud, hud.bounds.size, "running")
+        send(.flagsChanged, ctrl, .control, to: app)
+        check(runs(), "Ctrl must not slow a runner down")
+        send(.flagsChanged, ctrl, to: app)
+        check(runs(), "and letting it go must not either")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2.2))
+        check(notes() == quiet, "what it said must go away again")
+
+        let panels: [(String, () -> Void, () -> Void)] = [
+            ("the map", { self.send(.keyDown, self.M, to: app) }, { self.send(.keyDown, self.esc, to: app) }),
+            ("the trade panel", { app.openTrade(npcId: 4) }, { app.tradeOverlay?.onClose?() }),
+            ("the pause menu", { self.send(.keyDown, self.esc, to: app) }, { self.send(.keyDown, self.esc, to: app) }),
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }, { self.send(.keyDown, self.E, to: app) }),
+            ("the quest log", { self.send(.keyDown, self.L, to: app) }, { self.send(.keyDown, self.L, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }, { game.setChestPanel(open: false) }),
+            ("another app", { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) },
+             { self.send(.keyDown, self.esc, to: app) }),
+        ]
+        for on in [true, false] {
+            for (name, open, close) in panels {
+                open()
+                close()
+                check(runs() == on, "after \(name) it must still \(on ? "run" : "walk")")
+            }
+            send(.keyDown, esc, to: app)
+            send(.keyDown, R, to: app)
+            send(.keyDown, esc, to: app)
+            check(runs() == on, "R must do nothing under the pause menu")
+            send(.keyDown, R, to: app)
+            check(runs() == !on, "R must switch back")
+            check((notes() == running) == !on, "the note must say which one it is now")
+        }
+        check(runs(), "control: running at the end")
+        app.quitToMenu()
+        let next = newGame(device)
+        check(next.gameView?.makeFrameInput().sprint == 0, "the next game must start walking")
+        next.quitToMenu()
     }
 
     // ---- the pause menu ----------------------------------------------------

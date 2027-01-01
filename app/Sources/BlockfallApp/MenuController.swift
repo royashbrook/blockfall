@@ -321,6 +321,7 @@ private final class HowToPlayOverlay: NSView {
         let controls: [(String, String)] = [
             ("🖱  Click in game",   "Lock the mouse so you can look around"),
             ("W A S D",             "Walk forward, left, backward, right"),
+            ("R",                   "Switch walk ↔ run (or hold Ctrl to run)"),
             ("Space",               "Jump!"),
             ("Shift",               "Sneak / go down slowly"),
             ("Hold Left Click",     "Mine a block (break it!)"),

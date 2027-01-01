@@ -284,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mtkView.onToggleQuestLog = { [weak h] in h?.toggleQuestLog() }
         // 'T' day/night pin: show a visible indicator so the player can confirm it.
         mtkView.onTimeModeChanged = { [weak h] m in h?.setTimeMode(m) }
+        mtkView.onRunning = { [weak h] on in h?.showSpeed(running: on) }   // 'R' (#371)
         // #184: re-apply the persisted hyperspeed toggle to the fresh engine.
         if UserDefaults.standard.bool(forKey: "hyperspeed") { mtkView.setHyperspeed(true) }
         // #: apply the persisted HUD options (text size + visibility) so they
