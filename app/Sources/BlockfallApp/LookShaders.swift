@@ -135,19 +135,12 @@ static float2 lkPlace(texture3d<float> box, constant float4& at, float3 p, float
 }
 
 // The Grey: the finished colour drained onto the look's paper.
-static float3 lkGrey(LkNoises N, constant LkTable& K, float3 c, float sat, float3 wp, float3 n, float dist, float night) {
+static float3 lkGrey(constant LkTable& K, float3 c, float sat) {
     float s = sat * sqrt(sat);
     if (s > 0.995) return c;
     float l = sqrt(clamp(lkLuma(c), 0.0, 1.0));       // about as bright as it looks
     l = mix(0.24 + 0.66 * l, 0.30 + 0.58 * l, K.paper.w);
     float3 g = l * l * K.paper.rgb;
-    float near = K.paper.w * (1.0 - night) * (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - smoothstep(0.50, 0.66, l));
-    if (near > 0.0) {                                  // pencil strokes in the shade, by night all of it would be shade
-        float2 uv = abs(n.y) > 0.7 ? wp.xz : float2(wp.x + wp.z, wp.y);
-        float a = (uv.x + uv.y) * 2.6 + lkNoise(N, uv * 0.7) * 1.4;
-        float stroke = 1.0 - smoothstep(0.10, 0.15 + dist * 0.010, abs(fract(a) - 0.5));
-        g *= 1.0 - 0.26 * stroke * near * (0.5 + 0.5 * lkNoise(N, uv * 1.9));
-    }
     return mix(g, c, s);
 }
 #else
@@ -255,7 +248,7 @@ static float4 lkLand(LkNoises N, VOut in, constant WaterUniforms& wu, constant W
         col *= lkLit(K, L, n, lift, vis, in.lk.x, lamp, in.ao);
         if (wind.rainStrength > 0.01) col *= 1.0 - wind.rainStrength * (n.y > 0.5 ? 0.18 : 0.06);
     }
-    col = lkGrey(N, K, col, in.sat, in.worldPos, n, dist, L.night);
+    col = lkGrey(K, col, in.sat);
 
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y, in.worldPos.y - rel.y)), 1.0);
@@ -636,7 +629,7 @@ static float4 lkProp(LkNoises N, PropVOut in, constant WaterUniforms& wu, consta
         }
     }
     col += float3(in.col) * float3(0.34, 0.30, 0.32) * 0.10 * max(L.night, 1.0 - here.x);
-    col = lkGrey(N, K, col, float(in.info.y), in.wp, n, dist, L.night);
+    col = lkGrey(K, col, float(in.info.y));
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.wp.y, in.wp.y - rel.y)), 1.0);
 }
@@ -682,7 +675,7 @@ fragment float4 efmain(EOut in [[stage_in]],
     // A thin bright edge from the sky so that people and animals stand out.
     float rim = 1.0 - clamp(dot(n, -ray), 0.0, 1.0);
     body += (L.sky + L.sun * 0.25 * vis) * rim * rim * rim * clamp(n.y * 0.5 + 0.6, 0.0, 1.0) * 0.30 * here.x;
-    body = lkGrey(N, K, body, clamp(in.sat, 0.0, 1.0), in.worldPos, n, dist, L.night);
+    body = lkGrey(K, body, clamp(in.sat, 0.0, 1.0));
     return float4(mix(body, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y, in.worldPos.y - in.rel.y)), 1.0);
 }
 """

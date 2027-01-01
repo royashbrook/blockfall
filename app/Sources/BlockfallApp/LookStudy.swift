@@ -581,7 +581,7 @@ func runLookWireTest() -> Bool {
         for (n, other) in sky { check(far(k, other) > 0.02, String(format: "%@ and %@ have a different sky, %.3f apart", choice.name, n, far(k, other))) }
         land.append((choice.name, l)); sky.append((choice.name, k))
     }
-    // The Grey by night has no stripes (they belong in the shade of a day): how much the ground changes from one point to the next.
+    // The Grey has no stripes, they are hard on the eyes: how much the ground changes from one point to the next.
     stage.view.awake = false; stage.view.pitch = -0.6
     func stripes(_ time: Float) -> Float {
         stage.view.time = time; stage.frame()
