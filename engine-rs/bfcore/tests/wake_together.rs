@@ -85,6 +85,36 @@ fn who_comes_later_finds_the_colour_there() {
     p.end();
 }
 
+/// The reward for waking the village comes once, also when the host quits and comes back. Who
+/// comes when it is awake already goes on with the next village.
+#[test]
+fn a_guest_is_rewarded_once() {
+    let (mut p, village) = gather("once", 1);
+    for n in 0..8 {
+        put(&p, 0, village, n);
+    }
+    let torch = p.games[1].w().debug_item_id("torch");
+    p.until(30.0, "the reward for the guest", |p| p.games[1].count(torch) >= 8);
+    p.until(30.0, "awake", |p| p.games.iter().all(|g| g.w().debug_region_sat(village.0 >> 4, village.1 >> 4) == 1.0));
+    let had = p.games[1].count(torch);
+    assert_eq!(p.games[0].save(), bf_result::BF_OK);
+    p.wifi[0].cut_to_guest = true;
+    p.wifi[0].cut_to_host = true;
+    let dir = p.games[0].dir.clone();
+    p.games.remove(0).close();
+    let mut p = Party { games: vec![p.games.remove(0)], wifi: std::mem::take(&mut p.wifi) };
+    p.until(15.0, "lost", |p| p.games[0].status().state == bf_net_state::BF_NET_LOST);
+    let host = Game::load(&dir);
+    p.wifi[0].to = Some(host.host());
+    p.games.insert(0, host);
+    p.wifi[0].cut_to_guest = false;
+    p.wifi[0].cut_to_host = false;
+    p.until(30.0, "back, and on the way to the next village", |p| p.games[1].status().state == bf_net_state::BF_NET_JOINED && p.games[1].w().debug_active_quest() == 202);
+    p.play(2.0);
+    assert_eq!(p.games[1].count(torch), had, "no second reward");
+    p.end();
+}
+
 /// A world from before #364 has its colour around home, also for a guest.
 #[test]
 fn a_guest_sees_the_colour_of_an_old_world() {

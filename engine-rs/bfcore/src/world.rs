@@ -659,6 +659,7 @@ pub struct World<'c> {
     patches: Vec<wake::Circle>,               // colour around the torches of grey villages
     waves: Vec<wake::Circle>,                 // colour going through villages that just woke
     colour_here: f32,                         // for the light and the air: follows the player slowly
+    sparkle: f32,                             // seconds, for how the sparks move
     sparks_at: Option<IVec3>,                 // the place for the next torch
     host_told: bool,                          // as a guest: we know the host's villages
     edited: HashSet<ChunkCoord>,

@@ -77,6 +77,7 @@ impl<'c> World<'c> {
             patches: Vec::new(),
             waves: Vec::new(),
             colour_here: 1.0,
+            sparkle: 0.0,
             sparks_at: None,
             host_told: false,
             edited: HashSet::new(),

@@ -224,6 +224,14 @@ impl<'c> World<'c> {
                 buf.extend_from_slice(&slot.count.to_le_bytes());
                 buf.extend_from_slice(&slot.durability.to_le_bytes());
             }
+            // #364 what waits until there is room for it, like a reward.
+            buf.extend_from_slice(b"BFOW");
+            buf.extend_from_slice(&(self.owed.len() as u32).to_le_bytes());
+            for stack in &self.owed {
+                buf.extend_from_slice(&stack.item.to_le_bytes());
+                buf.extend_from_slice(&stack.count.to_le_bytes());
+                buf.extend_from_slice(&stack.durability.to_le_bytes());
+            }
             files.push(("player.dat".into(), buf));
         }
         for &cc in chunks {
@@ -459,6 +467,13 @@ impl<'c> World<'c> {
                                     } else {
                                         ItemStack::default()
                                     };
+                                }
+                                if p.trailer(b"BFOW") {
+                                    for _ in 0..p.u32().unwrap_or(0) {
+                                        let (Some(item), Some(count), Some(durability)) = (p.u16(), p.u16(), p.u16()) else { break };
+                                        let known = self.content.is_none_or(|c| c.item_by_id(item).is_some());
+                                        self.owed.extend((item != 0 && count > 0 && known).then_some(ItemStack { item, count, durability }));
+                                    }
                                 }
                             }
                         }

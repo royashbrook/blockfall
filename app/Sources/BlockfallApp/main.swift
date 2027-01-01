@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var charRowLabels: [NSTextField] = []
     private var editorAppearance = CharacterAppearance()
     private let charTraits: [CharacterAppearance.Trait] = [.skin, .shirt, .headShape, .bodyShape, .hairColor, .hairStyle, .eyeStyle, .eyeColor, .nose, .mouth]
-    private let charTraitNames = ["Skin", "Shirt", "Head Shape", "Body Shape", "Hair Colour", "Hair Style", "Eyes", "Eye Colour", "Nose", "Mouth"]
+    private let charTraitNames = ["Skin", "Shirt", "Head Shape", "Body Shape", "Hair Color", "Hair Style", "Eyes", "Eye Color", "Nose", "Mouth"]
     // #: pause-menu HUD-option controls (held so the action handlers can update
     // the live value label). Rebuilt each time the pause overlay opens.
     private weak var hudScaleSlider: NSSlider?

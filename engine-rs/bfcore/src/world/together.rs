@@ -372,6 +372,9 @@ impl<'c> World<'c> {
         // What was there when we came is there at once. What comes later we see happen.
         let news = std::mem::replace(&mut self.host_told, true);
         self.add_patches(news);
+        if !news {
+            self.skip_what_is_done();
+        }
         for at in self.villages.keys().copied().collect::<Vec<_>>() {
             // The host's own wave may still be on its way when ours is done.
             if self.is_awake(at) && !shining.contains(&at) && !self.waves.iter().any(|w| w.is_of(at)) {

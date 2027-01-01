@@ -2968,17 +2968,17 @@ fn settlement_growth_marker_follows_next_artisan_only_while_local() {
 
     let mut target: bf_quest_target = unsafe { std::mem::zeroed() };
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Woodcutter - donate logs");
+    assert_eq!(cstr_str(&target.label), "The woodcutter needs logs");
     assert_eq!(target.position.x, ax as f32 + 2.0);
 
     w.debug_set_village_tier(ax, az, 1);
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Stone Mason - donate stone");
+    assert_eq!(cstr_str(&target.label), "The stone mason needs stone");
     assert_eq!(target.position.x, ax as f32 + 4.0);
 
     w.debug_set_village_tier(ax, az, 2);
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Blacksmith - donate iron");
+    assert_eq!(cstr_str(&target.label), "The blacksmith needs iron");
     assert_eq!(target.position.x, ax as f32 + 6.0);
 
     // The same unfinished settlement must stop pulling the HUD marker once the
@@ -2990,7 +2990,7 @@ fn settlement_growth_marker_follows_next_artisan_only_while_local() {
     w.debug_set_camera(ax as f32, y + 2.0, az as f32, 0.0, 0.0);
     w.debug_set_village_tier(ax, az, 3);
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Blacksmith - fortify the City");
+    assert_eq!(cstr_str(&target.label), "The blacksmith needs iron for a castle");
     w.debug_set_city_fortified(ax, az, true);
     assert!(!w.fill_quest_target(&mut target), "a fortified city needs no artisan marker");
 }

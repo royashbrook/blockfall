@@ -172,6 +172,7 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn spread_colour(&mut self, dt: f32) {
+        self.sparkle = (self.sparkle + dt) % 3600.0;
         for c in &mut self.patches {
             c.r = (c.r + PATCH_SPEED * dt).min(PATCH_R);
         }
@@ -382,6 +383,20 @@ impl<'c> World<'c> {
         }
     }
 
+    /// A guest who comes, or comes back, to a world where villages are awake already: that was
+    /// done before, so there is no reward for it now.
+    pub(super) fn skip_what_is_done(&mut self) {
+        let Some(first) = self.first_village else { return };
+        let other = self.villages.keys().any(|&at| at != first && self.is_awake(at));
+        for awake in [self.is_awake(first), other] {
+            let waking = self.extra.and_then(|x| x.quests().get(self.active_quest)).is_some_and(|q| q.arc == WAKE_ARC);
+            if !awake || !waking {
+                return;
+            }
+            self.next_quest();
+        }
+    }
+
     /// Eight good places for the torches, all around the village, where a player can walk.
     fn torch_places(&self, village: (i32, i32)) -> Vec<IVec3> {
         let start = self.spawn;
@@ -531,7 +546,8 @@ impl<'c> World<'c> {
     /// next torch, floating ahead on the way to a far village, and dancing along the wave.
     pub(super) fn push_sparks(&mut self) {
         let cam = self.pos;
-        let t = self.world_clock as f32;
+        // Not the world's clock: that one waits for the first village.
+        let t = self.sparkle;
         let gold = V3::new(1.0, 0.78, 0.22);
         let mut bits: Vec<(V3, V3, f32)> = Vec::new();
         if let Some(p) = self.sparks_at {

@@ -57,7 +57,8 @@ count` and per torch `int8 dx, dz` from there. An older game stops reading befor
 
 `player.dat` holds the active quest as its place in the list of all quests by id, so a new
 quest gets an id above all others. The ones that only a world that began grey has are 201 and
-202; it does not have quest 2.
+202; it does not have quest 2. Its last part (#364) is what waits until there is room in the
+backpack: `BFOW`, `uint32 n`, then per stack `uint16 item, count, durability`.
 
 `save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
 was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`

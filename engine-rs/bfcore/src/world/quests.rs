@@ -168,6 +168,10 @@ impl<'c> World<'c> {
             let pv = self.player_voxel();
             self.fx(6, pv, 0); // a village that wakes has its own music
         }
+        self.next_quest();
+    }
+
+    pub(super) fn next_quest(&mut self) {
         let quests = self.main_quests();
         let now = quests.iter().position(|&i| i == self.active_quest);
         match now.and_then(|n| quests.get(n + 1)) {
@@ -407,7 +411,7 @@ impl<'c> World<'c> {
                     if !objtext.is_empty() {
                         objtext
                     } else if q.arc == "side" {
-                        "Return to the quest giver."
+                        "Go back and tell them!"
                     } else {
                         "..."
                     },
@@ -478,7 +482,7 @@ impl<'c> World<'c> {
             z: self.pos.z + dz,
         };
         out.distance = (dx * dx + dy * dy + dz * dz).sqrt();
-        Self::cstr_copy(&mut out.label, &format!("Return: {}", q.title));
+        Self::cstr_copy(&mut out.label, &format!("Go back: {}", q.title));
         true
     }
 
@@ -575,12 +579,12 @@ impl<'c> World<'c> {
         Self::cstr_copy(
             &mut out.label,
             match artisan.npc_id {
-                4 => "Woodcutter - donate logs",
-                5 => "Stone Mason - donate stone",
+                4 => "The woodcutter needs logs",
+                5 => "The stone mason needs stone",
                 6 if self.effective_village_tier(artisan.home_x, artisan.home_z) >= 3 => {
-                    "Blacksmith - fortify the City"
+                    "The blacksmith needs iron for a castle"
                 }
-                6 => "Blacksmith - donate iron",
+                6 => "The blacksmith needs iron",
                 _ => return false,
             },
         );

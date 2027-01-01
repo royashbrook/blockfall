@@ -305,6 +305,68 @@ fn the_hint_fits_the_moment() {
     end(g);
 }
 
+/// They still move when a child has taken its time, and the sun waits all along.
+#[test]
+fn the_sparks_never_stand_still() {
+    let g = survival("sparks", SEED);
+    let sparks = || frame(&g, |_, all| all.iter().filter(|e| e.sat < 0.0).map(|e| (e.position.x * 100.0) as i32).collect::<Vec<_>>());
+    for minutes in 0..3 {
+        let before = sparks();
+        play(&g, 0.35);
+        assert!(!before.is_empty() && before != sparks(), "after {} minutes", minutes * 10);
+        for _ in 0..6_000 { g.w().update(&idle(), 0.1); }
+    }
+    end(g);
+}
+
+/// Villagers say what they need, not what one donates or fortifies.
+#[test]
+fn the_marker_over_a_villager_is_plain() {
+    let source = include_str!("../src/world/quests.rs");
+    let bad = ["\"Woodcutter - ", "\"Stone Mason - ", "\"Blacksmith - ", "quest giver"];
+    assert!(bad.iter().all(|b| !source.contains(b)));
+}
+
+// ---- rewards -----------------------------------------------------------------------
+
+/// There is no room for the reward. It waits, also when the player quits first.
+#[test]
+fn a_reward_waits_until_there_is_room() {
+    let g = survival("room", SEED);
+    let w = g.w();
+    w.debug_fill_inventory(w.debug_item_id("dirt"), 64);
+    wake(&g);
+    let t = w.debug_item_id("torch");
+    assert_eq!((torches(&g), w.debug_owed(t)), (0, 8), "it waits");
+    assert_eq!(g.save(), bf_result::BF_OK);
+    let dir = g.dir.clone();
+    g.close();
+    let g = reopen(&dir);
+    assert_eq!((torches(&g), g.w().debug_owed(t)), (0, 8), "after quitting too");
+    g.w().debug_clear_inventory();
+    play(&g, 0.5);
+    assert_eq!((torches(&g), g.w().debug_owed(t)), (8, 0), "and comes once there is room");
+    end(g);
+}
+
+// ---- what is safe -------------------------------------------------------------------
+
+/// Whoever hides in the village when it wakes is gone at that moment.
+#[test]
+fn waking_drives_the_monsters_out() {
+    let g = survival("out", SEED);
+    let (w, v) = (g.w(), village(&g));
+    for n in 0..7 { torch(&g, n); }
+    let y = worldgen_surface_height(v.0, v.1, SEED) as f32 + 2.0;
+    for d in 0..4 { w.debug_spawn_hostile_at(v.0 as f32 + 25.0, y, v.1 as f32 + 25.0 + d as f32); }
+    assert!(w.debug_hostile_count() >= 4, "control: some are there");
+    torch(&g, 7);
+    let left = (0..w.debug_creature_count()).filter_map(|i| w.debug_hostile_at(i))
+        .filter(|(x, z)| (x - v.0 as f32).abs().max((z - v.1 as f32).abs()) <= 56.0).count();
+    assert_eq!(left, 0, "at once, not some time later");
+    end(g);
+}
+
 // ---- saves that lost something --------------------------------------------------------
 
 /// However much of the end of world.meta is gone: there is a way on, the night comes when it
@@ -371,3 +433,27 @@ fn an_awake_village_stays_awake() {
     end(g);
 }
 
+// ---- worlds from before -----------------------------------------------------------------
+
+/// The grey of old worlds is the light one they always had, and home has its colour, also
+/// when the file with the colours is from a world that never had it.
+#[test]
+fn old_worlds_look_as_they_did() {
+    let g = survival("look", SEED);
+    g.w().init_world(SEED);
+    let home = g.w().map_markers()[0].pos;
+    let far = ((home.x + 4000) & 32767, home.z);
+    assert_eq!(g.w().debug_region_sat(far.0 >> 4, far.1 >> 4), 0.18, "the grey of an old world");
+    play(&g, 0.5);
+    g.w().debug_clear_region_saturation();
+    assert_eq!(g.save(), bf_result::BF_OK);
+    let b = changed(&g, "look-home", "world.meta", |b| Some(b[..b.windows(4).rposition(|w| w == b"BFTM").unwrap()].to_vec()));
+    assert_eq!(b.w().debug_first_village(), None);
+    assert_eq!(b.w().debug_region_sat(home.x >> 4, home.z >> 4), 1.0, "home has its colour");
+    end(b);
+    end(g);
+    let g = survival("look-new", SEED);
+    let v = village(&g);
+    assert!(g.w().debug_region_sat(v.0 >> 4, v.1 >> 4) < 0.1, "a new one begins really grey");
+    end(g);
+}
