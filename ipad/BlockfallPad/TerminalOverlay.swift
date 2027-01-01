@@ -16,6 +16,12 @@ final class TerminalOverlay: UIView, UITextFieldDelegate {
     private let panel = UIView()
     private let font = UIFont.monospacedSystemFont(ofSize: 15, weight: .medium)
     private var top = NSLayoutConstraint(), height = NSLayoutConstraint()
+    private let below = UIStackView()      // the line to type in, and the keys
+    private var rarer: [UIView] = []       // keys that a tiny window has no room for
+    /// The crosshair: what `fill` and `boom` are about.
+    let aim = UILabel()
+
+    func covers(_ v: UIView) -> Bool { panel.frame.intersects(v.frame) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -57,6 +63,7 @@ final class TerminalOverlay: UIView, UITextFieldDelegate {
         input.keyboardAppearance = .dark
         input.delegate = self
         input.accessibilityLabel = "Command"
+        input.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // it scrolls
         input.onKey = { [weak self] in self?.press($0) }
 
         // The keys that the keyboard on the screen does not have.
@@ -77,10 +84,16 @@ final class TerminalOverlay: UIView, UITextFieldDelegate {
         })
         keys.spacing = 6
         keys.distribution = .fillEqually
+        keys.setContentHuggingPriority(.required, for: .horizontal)
+        rarer = zip(CommandField.Key.allCases, keys.arrangedSubviews).filter { $0.0 == .newer || $0.0 == .next }.map { $0.1 }
 
         let line = UIStackView(arrangedSubviews: [prompt, input])
         line.spacing = 6
-        let all = UIStackView(arrangedSubviews: [text, line, keys])
+        below.addArrangedSubview(line)
+        below.addArrangedSubview(keys)
+        below.axis = .vertical
+        below.spacing = 4
+        let all = UIStackView(arrangedSubviews: [text, below])
         all.axis = .vertical
         all.spacing = 4
         all.translatesAutoresizingMaskIntoConstraints = false
@@ -88,7 +101,6 @@ final class TerminalOverlay: UIView, UITextFieldDelegate {
         input.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         // `fill` and `boom` happen where the player looks: the middle of the screen.
-        let aim = UILabel()
         aim.text = "+"
         aim.font = .systemFont(ofSize: 28, weight: .bold)
         aim.textColor = UIColor.white.withAlphaComponent(0.85)
@@ -139,8 +151,15 @@ final class TerminalOverlay: UIView, UITextFieldDelegate {
     override func layoutSubviews() {
         top.constant = max(8, windowButtons.height + 4)
         // Half of what the keyboard leaves free, and enough for a few lines and the keys.
-        let free = bounds.height - safeAreaInsets.top - top.constant - keyboard - 8
-        height.constant = max(150, min(free, max(230, (bounds.height - keyboard) * 0.5)))
+        // The middle of the screen, where the crosshair is, stays free.
+        let panelTop = safeAreaInsets.top + top.constant
+        let free = min(bounds.height - keyboard - 8, bounds.midY - 24) - panelTop
+        height.constant = max(135, min(free, max(230, (bounds.height - keyboard) * 0.5)))
+        // In a low window the keys go beside the line, so that more lines fit above it.
+        let wide = bounds.width >= 700, tiny = !wide && height.constant < 170
+        below.axis = tiny || (wide && height.constant < 240) ? .horizontal : .vertical
+        below.distribution = below.axis == .horizontal && wide ? .fillEqually : .fill
+        for key in rarer where key.isHidden != tiny { key.isHidden = tiny }
         super.layoutSubviews()
     }
 

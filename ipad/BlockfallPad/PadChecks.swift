@@ -337,6 +337,19 @@ enum PadChecks {
         view.input.text = ""
         type("fill 7 glass")
         check(await wait { view.text.text.contains("blocks changed") || view.text.text.contains("Look at a block") }, "and the game does it")
+        // A key that is held down gets nothing onto the screen more often than anything else.
+        type("a = clear; after 0.1 b"); type("b = say now; after 0.1 a"); type("a")
+        let begun = CACurrentMediaTime()
+        var changes = 0, before = view.text.text
+        while CACurrentMediaTime() - begun < 3 {
+            type("")
+            view.input.text = "set gravity"
+            view.press(.tab)
+            if view.text.text != before { before = view.text.text; changes += 1 }
+            await pause(0.02)
+        }
+        check((3...9).contains(changes), "the lines may change every 0.4 seconds, they did \(changes) times in 3")
+        type("stop")
         type("help")
         await pause(1)
         picture(of: window, "terminal-in-play")
@@ -389,6 +402,10 @@ enum PadChecks {
                     window.layoutIfNeeded()
                     for problem in problems(in: views(), window: window) {
                         check(false, "\(Int(size.width))x\(Int(size.height)): \(problem)")
+                    }
+                    if screen == "terminal", let over = (window.rootViewController as? BlockfallRootViewController)?.currentGame?.terminalOverlay {
+                        // `fill` and `boom` happen there, so the player has to see where it is.
+                        check(!over.covers(over.aim), "\(Int(size.width))x\(Int(size.height)): the crosshair is behind the panel")
                     }
                     picture(of: window, "\(screen)-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
                 }

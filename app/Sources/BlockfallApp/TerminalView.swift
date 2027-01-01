@@ -135,19 +135,27 @@ final class TerminalView: NSView, NSTextFieldDelegate {
         case #selector(insertTab(_:)):
             // What is after the cursor stays.
             let all = input.stringValue as NSString
-            let at = textView.selectedRange().location
+            let at = min(textView.selectedRange().location, all.length)
             let begun = terminal.complete(all.substring(to: at))
             input.stringValue = begun + all.substring(from: at)
-            textView.selectedRange = NSRange(location: (begun as NSString).length, length: 0)
+            input.currentEditor()?.selectedRange = NSRange(location: (begun as NSString).length, length: 0)
         case #selector(cancelOperation(_:)):
             onClose?()
         case #selector(scrollPageUp(_:)), #selector(pageUp(_:)):
-            text.pageUp(nil)
+            if mayTurnPage() { text.pageUp(nil) }
         case #selector(scrollPageDown(_:)), #selector(pageDown(_:)):
-            text.pageDown(nil)
+            if mayTurnPage() { text.pageDown(nil) }
         default:
             return false
         }
+        return true
+    }
+
+    /// A page is another picture. Held down, the key turns three in a second.
+    private var turnedAt = 0.0
+    private func mayTurnPage() -> Bool {
+        guard CACurrentMediaTime() - turnedAt >= 0.33 else { return false }
+        turnedAt = CACurrentMediaTime()
         return true
     }
 

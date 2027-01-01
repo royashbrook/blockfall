@@ -86,7 +86,8 @@ func runTerminalFlashTest(folder: String?) -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: no Metal device"); return true }
     setvbuf(stdout, nil, _IOLBF, 0)
     NSApplication.shared.setActivationPolicy(.prohibited)
-    guard theBrakeItself(device) else { return false }
+    guard theBrakeItself(device), thePanelItself(device, folder) else { return false }
+    if ProcessInfo.processInfo.environment["BF_FLASH_PANEL_ONLY"] != nil { return true }
 
     // Each one as long as it takes to see it at its worst, and the lines that make it so.
     let wild: [(String, [String], String?)] = [
@@ -193,6 +194,72 @@ func runTerminalWild(seconds: Double, picture: String, lines: String) -> Bool {
     return true
 }
 
+/// How bright each place of a view is, over a game of this brightness. For FlashMeter.
+private func light(of view: NSView, over game: Float, picture: String? = nil) -> [Float] {
+    let w = Int(view.bounds.width), h = Int(view.bounds.height)
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                     isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32), let p = rep.bitmapData else { return [] }
+    view.cacheDisplay(in: view.bounds, to: rep)
+    if let picture { try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: picture)) }
+    return (0..<FlashMeter.across * FlashMeter.down).map { i in
+        let x0 = i % FlashMeter.across * w / FlashMeter.across, y0 = i / FlashMeter.across * h / FlashMeter.down
+        var sum: Float = 0
+        for k in 0..<64 {
+            let q = ((y0 + (k / 8 * 2 + 1) * h / FlashMeter.down / 16) * w + x0 + (k % 8 * 2 + 1) * w / FlashMeter.across / 16) * 4
+            let c = SIMD3(Float(p[q]), Float(p[q + 1]), Float(p[q + 2])) / 255 + game * (1 - Float(p[q + 3]) / 255)
+            sum += simd_dot(c * c * (c * 0.3 + 0.7), SIMD3(0.2126, 0.7152, 0.0722))
+        }
+        return sum / 64
+    }
+}
+
+/// The terminal's own part of the window, with lists that fill and wipe it as fast as they can,
+/// while somebody holds down a key.
+private func thePanelItself(_ device: MTLDevice, _ folder: String?) -> Bool {
+    let signs = String(repeating: "#", count: 115), letters = String(repeating: "M", count: 115)
+    let wild: [(String, String, String, Selector?)] = [
+        ("nobody types", signs, "", nil),
+        ("Return held down", signs, "", #selector(NSResponder.insertNewline(_:))),
+        ("Return held down, big letters", letters, "", #selector(NSResponder.insertNewline(_:))),
+        ("a command typed again and again", signs, "say x", #selector(NSResponder.insertNewline(_:))),
+        ("Tab held down", signs, "set gravity", #selector(NSResponder.insertTab(_:))),
+        ("the page key held down", signs, "", #selector(NSResponder.pageUp(_:))),
+    ]
+    var ok = true
+    for (n, (name, row, line, key)) in wild.enumerated() {
+        let room = Room(device)
+        room.settle()
+        guard let terminal = room.renderer.terminal else { return false }
+        let view = TerminalView(frame: NSRect(origin: .zero, size: Room.size), terminal: terminal, textScale: 1)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        // Half of the pages are empty for the page key, the others wipe everything.
+        let rows = key == #selector(NSResponder.pageUp(_:)) ? "b = repeat 20 say \(row); repeat 20 say .; after 0.1 b" : "b = repeat 20 say \(row); after 0.1 a"
+        ["a = clear; after 0.1 b", rows, "b"].forEach(room.type)
+        var meter = FlashMeter(), frames = 0, next = 0.0
+        let start = CACurrentMediaTime()
+        while CACurrentMediaTime() - start < 5 || (frames < 100 && CACurrentMediaTime() - start < 60) {
+            _ = room.frame()
+            let t = CACurrentMediaTime() - start
+            if let key, t >= next {
+                next = t + 1.0 / 30
+                view.input.stringValue = line
+                _ = view.control(view.input, textView: view.text, doCommandBy: key)
+            }
+            view.layoutSubtreeIfNeeded()
+            frames += 1
+            meter.add(light(of: view, over: 0.5, picture: frames == 90 ? folder.map { "\($0)/panel-\(n).png" } : nil), at: t)
+        }
+        let fine = meter.worst == 0 && frames > 60
+        print(String(format: "%@ the panel, %@: %.0f%% of the window flashes more than 3 times in a second (at most %d jumps at one place, %d frames)",
+                     fine ? "ok  " : "FAIL", name, meter.worst * 100, meter.most, frames))
+        ok = ok && fine
+        room.close()
+    }
+    return ok
+}
+
 /// The brake alone, with pictures made up for it and a clock of its own: nothing can be faster
 /// or whiter than these.
 private func theBrakeItself(_ device: MTLDevice) -> Bool {
@@ -291,13 +358,14 @@ extension UITests {
         check(!moving() && game.drainActions().allSatisfy { $0.kind == BF_ACT_MINE_STOP } && app.mapOverlay == nil, "typing must not move the player or open anything")
         check(view.input.stringValue == "wasd e m ", "it must be in the line")
         view.input.stringValue = ""
+        func shows(_ s: String) -> Bool { for _ in 0..<250 where !view.text.string.contains(s) { frames() }; return view.text.string.contains(s) }
+        let typed = CACurrentMediaTime()
         write("say hello"); key(#selector(NSResponder.insertNewline(_:)))
-        frames(3)
-        check(view.text.string.contains("> say hello\nhello\n"), "it must answer, it says: \(view.text.string.suffix(80))")
+        check(view.text.string.contains("> say hello\nhello\n"), "it must answer at once, it says: \(view.text.string.suffix(80))")
+        check(CACurrentMediaTime() - typed < 0.5, "and quickly")
         write("jump 30"); key(#selector(NSResponder.insertNewline(_:)))
         for _ in 0..<400 where terminal.status.changed == 0 { frames() }
-        frames(3)
-        check(view.text.string.contains("jump is 30 now, normally 8.4."), "a number must change, it says: \(view.text.string.suffix(120))")
+        check(shows("> jump 30\njump is 30 now, normally 8.4."), "a number must change, it says: \(view.text.string.suffix(120))")
 
         // Up, down, Tab.
         write("half")
@@ -310,7 +378,7 @@ extension UITests {
         check(view.input.stringValue == "spawn 3 brown_bear ", "Tab must finish the word: \(view.input.stringValue)")
         view.input.stringValue = ""
         write("set gravity"); key(#selector(NSResponder.insertTab(_:)))
-        check(view.text.string.contains("gravity.blocks"), "or show what it could be")
+        check(shows("gravity.blocks"), "or show what it could be")
         view.input.stringValue = ""
 
         // Copy and paste, with the keys, as there is no Edit menu.
@@ -324,8 +392,7 @@ extension UITests {
         // Scrolled up, it stays there while more comes.
         write("help"); key(#selector(NSResponder.insertNewline(_:)))
         write("list creatures"); key(#selector(NSResponder.insertNewline(_:)))
-        frames(3)
-        check(view.text.string.contains("spawn 50 frog"), "help must show what to try")
+        check(shows("spawn 50 frog") && shows("ruin.back"), "help must show what to try")
         view.text.scroll(.zero)
         write("say more"); terminal.type("say more")
         frames(3)

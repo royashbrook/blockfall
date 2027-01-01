@@ -43,10 +43,8 @@ final class Terminal {
     private static var typed: [String] = []
     private var older = 0          // how far back the arrow keys are
     private var draft = ""         // what was being written before they were used
-    private var typedAt = -1.0
 
     func type(_ text: String) {
-        typedAt = CACurrentMediaTime()
         older = 0; draft = ""
         // Several lines out of the clipboard are several commands.
         for line in text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) where !line.isEmpty {
@@ -79,8 +77,8 @@ final class Terminal {
         guard count > 0, !words.isEmpty else { return text }
         let line = words.removeFirst()
         if count > 1, line == text {
-            typedAt = CACurrentMediaTime()
-            add([Line(kind: .said, text: words.prefix(40).joined(separator: "  ") + (count > 40 ? "  ..." : ""))])
+            waiting.append(Line(kind: .said, text: words.prefix(40).joined(separator: "  ") + (count > 40 ? "  ..." : "")))
+            tick()
         }
         return line
     }
@@ -88,7 +86,14 @@ final class Terminal {
     // ---- once a frame --------------------------------------------------------
 
     private var waiting: [Line] = []
+    private var waitingSince = 0.0
     private var shownAt = 0.0
+    /// The lines on the screen change so often at most, whoever makes them change and however.
+    /// A list of commands that fills this part of the screen and wipes it again would flash, and
+    /// so would a key that is held down.
+    private static let calm = 0.4
+    /// What was typed waits this long for its answer, so that both are there at once.
+    private static let together = 0.15
 
     func tick() {
         let before = status
@@ -96,6 +101,8 @@ final class Terminal {
         if (before.changed, before.offered) != (status.changed, status.offered) { onNumbers?() }
         if before.time_mode != status.time_mode { onTimeMode?(Int32(status.time_mode)) }
         var out = [CChar](repeating: 0, count: 32 * 1024)
+        let now = CACurrentMediaTime()
+        if waiting.isEmpty { waitingSince = now }
         while true {
             let last = bf_terminal_read(engine, read, &out, UInt32(out.count))
             guard last > read else { break }
@@ -105,11 +112,8 @@ final class Terminal {
                 waiting.append(Line(kind: kind, text: String(line.dropFirst())))
             }
         }
-        guard !waiting.isEmpty else { return }
-        // An answer comes at once. What writes by itself does so at most every 0.4 seconds, so
-        // that a wild list of commands can't make this part of the screen flash either.
-        let now = CACurrentMediaTime()
-        guard now - typedAt < 0.5 || now - shownAt >= 0.4 else { return }
+        guard let last = waiting.last, now - shownAt >= Self.calm else { return }
+        if last.kind == .typed, status.busy == 1, now - waitingSince < Self.together { return }
         shownAt = now
         let new = waiting
         waiting = []
@@ -127,10 +131,7 @@ final class Terminal {
     // ---- the pause menu ---------------------------------------------------------
 
     /// A button does what a line would do, but nobody typed it.
-    private func press(_ line: String) {
-        typedAt = CACurrentMediaTime()
-        bf_terminal_type(engine, line)
-    }
+    private func press(_ line: String) { bf_terminal_type(engine, line) }
 
     /// "3 numbers changed", and what the button beside it says and does. Nil: all is normal.
     var note: (text: String, button: String, act: () -> Void)? {
