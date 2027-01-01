@@ -129,7 +129,7 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn perform_place(&mut self) {
-        if !self.has_target || self.inv.is_none() {
+        if self.inv.is_none() {
             return;
         }
         let sel = self.inv.as_ref().unwrap().get(self.selected as usize);
@@ -141,7 +141,9 @@ impl<'c> World<'c> {
             .and_then(|c| c.item_by_id(sel.item))
             .map(|d| d.places_block)
             .unwrap_or(0);
-        if pb == 0 {
+        let torch = self.block_name(pb) == "torch";
+        let sparks = self.sparks_in_view().filter(|_| torch);
+        if pb == 0 || (!self.has_target && sparks.is_none()) {
             return;
         }
         // #182 warp totems are capped so the map marker array stays fixed-size.
@@ -154,7 +156,20 @@ impl<'c> World<'c> {
         let on = self.target;
         let below = self.block_at(IVec3 { y: on.y - 1, ..on });
         let grass = matches!(self.block_at(on), 36 | 37 | 38 | 41) && Self::solid_block(below);
-        let place = if grass { on } else { self.place };
+        if grass && (36..=47).contains(&pb) {
+            return; // a flower on a flower would only use one up
+        }
+        let mut place = sparks.unwrap_or(if grass { on } else { self.place });
+        if torch && self.voxel_in_player_box(place) {
+            match self.beside_the_player(place) {
+                Some(p) => place = p,
+                None => return self.toast("There is no room for a torch here."),
+            }
+        }
+        if let Some(why) = self.keep_this_torch(place).filter(|_| torch) {
+            self.toast(why);
+            return;
+        }
         let solid = !(pb == AIR || pb == WATER || (36..=47).contains(&pb));
         if self.mode == bf_game_mode::BF_MODE_SURVIVAL
             && solid
@@ -162,13 +177,16 @@ impl<'c> World<'c> {
         {
             return;
         }
-        if self.mode == bf_game_mode::BF_MODE_SURVIVAL {
+        // A torch for something on the way to the next village is not used up: a child gets there
+        // with all eight.
+        let paid = self.mode == bf_game_mode::BF_MODE_SURVIVAL && !(torch && self.sleeping_thing(place).is_some());
+        if paid {
             let removed = self.inv.as_mut().unwrap().remove_item(sel.item, 1);
             if !removed {
                 return;
             }
         }
-        self.paying = if self.mode == bf_game_mode::BF_MODE_SURVIVAL { sel.item } else { 0 };
+        self.paying = if paid { sel.item } else { 0 };
         self.set_block_internal(place, pb);
         self.paying = 0;
         // #182 placing a warp totem registers a named map marker.
@@ -187,7 +205,7 @@ impl<'c> World<'c> {
         }
         self.fx(1, place, 0);
         let pbname = self.block_name(pb);
-        if pbname == "torch" {
+        if torch {
             // #308 quest progress and Grey restoration both require the torch to
             // actually be around a settlement, matching the objective's wording.
             if self.note_village_torch(place) {

@@ -61,7 +61,7 @@ private func writeTexturePNG(_ tex: MTLTexture, to path: String) {
 func runTerrainMaterialFixture(savePath: String) -> Bool {
     guard let device = MTLCreateSystemDefaultDevice(),
           let queue = device.makeCommandQueue(),
-          let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+          let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: Look.saved())) else {
         print("material fixture: Metal unavailable or shader compile failed")
         return false
     }
@@ -236,6 +236,7 @@ func runTerrainMaterialFixture(savePath: String) -> Bool {
     pass.depthAttachment.storeAction = .dontCare
     pass.depthAttachment.clearDepth = 1
     guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
+    Look.saved()?.bind(encoder)
     encoder.setRenderPipelineState(pipeline)
     encoder.setDepthStencilState(depthState)
     encoder.setCullMode(.none)
@@ -359,7 +360,7 @@ final class HarnessShadowCache {
     var fine: [UInt8] = []
     var cbuf: [UInt8] = []
 }
-private let gHarnessShadowCache = HarnessShadowCache()
+private var gHarnessShadowCache = HarnessShadowCache()
 
 // Upload a world-voxel AABB [wlo,whi] into the toroidal fine+coarse textures, splitting at the
 // wrap seam on x/z (y does not wrap). Shared by the harness; mirrors Renderer.uploadToroidalRegion.
@@ -570,7 +571,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
     guard let device = MTLCreateSystemDefaultDevice() else { print("no Metal device"); return false }
     let queue = device.makeCommandQueue()!
     let registry = BufferRegistry(device: device)
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else { return false }
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: Look.saved())) else { return false }
 
     // ---- Build every pipeline once (matches the live Renderer) -------------
     func colorPipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat) -> MTLRenderPipelineState? {
@@ -898,6 +899,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         rp.depthAttachment.texture = hdrDepth
         rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .store // #119 keep depth for god-ray raymarch
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+            Look.saved()?.bind(enc)
             if let sp = skyPipeline {
                 enc.setRenderPipelineState(sp); enc.setDepthStencilState(skyDepthState); enc.setCullMode(.none)
                 // Sky-shot override (#66): force a night sky with the moon centred in
@@ -1191,6 +1193,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
             brp.colorAttachments[0].texture = target
             brp.colorAttachments[0].loadAction = .dontCare; brp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: brp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(pipe); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                 enc.setFragmentTexture(src, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -1240,6 +1243,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
                     grp2.colorAttachments[0].texture = godrayTex
                     grp2.colorAttachments[0].loadAction = .dontCare; grp2.colorAttachments[0].storeAction = .store
                     if let enc = cmd.makeRenderCommandEncoder(descriptor: grp2) {
+                        Look.saved()?.bind(enc)
                         enc.setRenderPipelineState(grp); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                         enc.setFragmentBytes(&vu, length: MemoryLayout<VolUniforms>.stride, index: 1)
                         enc.setFragmentTexture(hdrDepth, index: 2)
@@ -1251,6 +1255,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
                 crp.colorAttachments[0].texture = target
                 crp.colorAttachments[0].loadAction = .dontCare; crp.colorAttachments[0].storeAction = .store
                 guard let enc = cmd.makeRenderCommandEncoder(descriptor: crp) else { return }
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(cp); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                 enc.setFragmentTexture(hdrColor, index: 0)
                 enc.setFragmentTexture(bloomBrt, index: 1)
@@ -1377,12 +1382,12 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         }
         func torches() -> UInt16 { frame().hud.hotbar.0.count }
         /// Put one down at the marker, looking at it from a side where nothing is in the way.
-        func putTorch(_ before: () -> Void = {}) {
+        func putTorch(always: Bool = false, _ before: () -> Void = {}) {
             var t = bf_quest_target()
             guard bf_quest_target_get(e, &t) == 1 else { return }
             let me = frame().camera.position, had = torches()
             let toward = atan2(t.position.x - me.x, t.position.z - me.z)
-            for turn in 0..<8 where torches() == had {
+            for turn in 0..<(always ? 1 : 8) where torches() == had {
                 let yaw = toward + Float(turn) * 0.785
                 let stand = { bf_debug_set_camera(e, t.position.x - sin(yaw) * 4.5, t.position.y + 1.7, t.position.z - cos(yaw) * 4.5, yaw, -0.36) }
                 stand(); _ = play(0.15); stand(); _ = play(0.05)
@@ -1433,6 +1438,27 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         picture("6-awake")
         _ = play(5)
         picture("7-next")
+        // On the way to the next village: what shows where to go, one thing before and after,
+        // and from there the one after that.
+        for n in 1...2 {
+            for step in ["far", "near"] {
+                var t = bf_quest_target()
+                guard bf_quest_target_get(e, &t) == 1 else { break }
+                let p = frame().camera.position
+                let d = SIMD2(t.position.x - p.x, t.position.z - p.z), away = simd_length(d)
+                if step == "near" {
+                    bf_debug_set_camera(e, t.position.x - d.x / away * 9, t.position.y + 2.2, t.position.z - d.y / away * 9, atan2(d.x, d.y), -0.1)
+                } else {
+                    // As high as the land there, looking along the way.
+                    bf_debug_set_camera(e, p.x, p.y + (n == 1 ? 3 : 0), p.z, atan2(d.x, d.y), 0)
+                }
+                _ = play(step == "near" ? 8 : 1)
+                picture("8-way-\(n)-\(step)")
+            }
+            putTorch(always: true)
+            _ = play(2.5)
+            picture("8-way-\(n)-woken")
+        }
         for (name, all) in [("standing still", calm), ("the wave", wave)] {
             func worst(_ of: (PerfFrameStats) -> Double) -> String { String(format: "%.1f", all.map(of).max() ?? 0) }
             func middle(_ of: (PerfFrameStats) -> Double) -> String { String(format: "%.1f", all.map(of).sorted()[all.count / 2]) }
@@ -1722,7 +1748,7 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
 func runCritterGallery(savePath: String) -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { return false }
     let queue = device.makeCommandQueue()!
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else { return false }
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: Look.saved())) else { return false }
     let entR = EntityRenderer(device: device, colorFormat: .rgba16Float)
     let motionMode = ProcessInfo.processInfo.environment["BF_CRITTER_MOTION"] == "1"
     let shapeOverride = ProcessInfo.processInfo.environment["BF_ENTITY_SHAPE"]
@@ -1824,6 +1850,7 @@ func runCritterGallery(savePath: String) -> Bool {
     rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0
     rp.depthAttachment.storeAction = celGallery ? .store : .dontCare   // #130 keep depth for outlines
     if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+        Look.saved()?.bind(enc)
         enc.setDepthStencilState(depthState)
         var totalEntities = 0
         var totalParts = 0
@@ -1889,6 +1916,7 @@ func runCritterGallery(savePath: String) -> Bool {
     crp.colorAttachments[0].texture = output
     crp.colorAttachments[0].loadAction = .dontCare; crp.colorAttachments[0].storeAction = .store
     if let enc = cmd.makeRenderCommandEncoder(descriptor: crp) {
+        Look.saved()?.bind(enc)
         enc.setRenderPipelineState(composite); enc.setDepthStencilState(noDepth); enc.setCullMode(.none)
         enc.setFragmentTexture(hdr, index: 0); enc.setFragmentTexture(bloom, index: 1)
         var pu = PostUniforms(bloomStrength: 0.0, vignetteStr: 0.0, satBoost: 1.15, rainStrength: 0, wallClockSecs: 0)
@@ -2019,7 +2047,7 @@ func runGroundNightProbe(strict: Bool = false) -> Bool {
     default:
         print("GNP_NULL=\(nullTerm): unknown term (no-op)")
     }
-    guard let lib = try? device.makeLibrary(source: src, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: src, options: Look.options(for: Look.saved())) else {
         print("shader compile failed"); return false
     }
     func pipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat, depth: Bool) -> MTLRenderPipelineState? {
@@ -2211,6 +2239,7 @@ func runGroundNightProbe(strict: Bool = false) -> Bool {
         rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0
         rp.depthAttachment.storeAction = .dontCare
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+            Look.saved()?.bind(enc)
             if !skyOff {
                 enc.setRenderPipelineState(skyPipe); enc.setDepthStencilState(skyDepthState); enc.setCullMode(.none)
                 var su = SkyUniforms(
@@ -2279,6 +2308,7 @@ func runGroundNightProbe(strict: Bool = false) -> Bool {
             let d = MTLRenderPassDescriptor()
             d.colorAttachments[0].texture = outTex; d.colorAttachments[0].loadAction = .dontCare; d.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: d) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(p); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                 enc.setFragmentTexture(inTex, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); enc.endEncoding()
@@ -2290,6 +2320,7 @@ func runGroundNightProbe(strict: Bool = false) -> Bool {
         let crp = MTLRenderPassDescriptor()
         crp.colorAttachments[0].texture = output; crp.colorAttachments[0].loadAction = .dontCare; crp.colorAttachments[0].storeAction = .store
         if let enc = cmd.makeRenderCommandEncoder(descriptor: crp) {
+            Look.saved()?.bind(enc)
             enc.setRenderPipelineState(compPipe); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
             enc.setFragmentTexture(hdrColor, index: 0); enc.setFragmentTexture(bloomBrt, index: 1)
             // compositeFrag needs scene depth at index 2; the occupancy grid (index 3) is only
@@ -2369,7 +2400,7 @@ func runGroundNightProbe(strict: Bool = false) -> Bool {
         if reflOff {
             var s2 = Renderer.shaderSource
             s2 = s2.replacingOccurrences(of: "col = mix(col, skyRefl, reflAmt);", with: "col = col;")
-            guard let l2 = try? device.makeLibrary(source: s2, options: nil) else { return -1 }
+            guard let l2 = try? device.makeLibrary(source: s2, options: Look.options(for: Look.saved())) else { return -1 }
             useLib = l2
         } else {
             useLib = lib
@@ -2424,6 +2455,7 @@ func runGroundNightProbe(strict: Bool = false) -> Bool {
         rp.depthAttachment.texture = gDepth
         rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .dontCare
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+            Look.saved()?.bind(enc)
             enc.setRenderPipelineState(wpipe); enc.setDepthStencilState(depthState)
             enc.setCullMode(.none); enc.setFrontFacing(.counterClockwise)
             var u = Uniforms(viewProj: gVP, chunkOrigin: SIMD4<Float>(0, 0, 0, 1),
@@ -2571,7 +2603,7 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     }
     let queue = device.makeCommandQueue()!
     let registry = BufferRegistry(device: device)
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: Look.saved())) else {
         print("shader compile failed"); return false
     }
     func pipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat) -> MTLRenderPipelineState? {
@@ -2599,10 +2631,10 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
     _ = bf_set_gpu_allocator(e, &alloc)
     // The region has to hold open ground with shadows on it, and that moves when world
     // generation changes: 2026 turned into water (#183) and later 99 did too, and since #364
-    // a world begins in a village, where 7 ends up behind a house. Seed 15 has about 570
-    // ground points with 90 of them in shadow. Too few is a failure below, so
+    // a world begins in a village, where 7 ends up behind a house. Seed 3 has about 890
+    // ground points with 80 of them in shadow. Too few is a failure below, so
     // the next such change asks for a new seed instead of switching the check off.
-    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 15
+    let seed = UInt64(ProcessInfo.processInfo.environment["WFX_SEED"] ?? "") ?? 3
     _ = bf_world_new(e, seed)
 
     let W = 640, H = 480
@@ -2743,6 +2775,7 @@ func runWorldFixedShadowTest(strict: Bool = false) -> Bool {
         rp.depthAttachment.texture = outDepth
         rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .store
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+            Look.saved()?.bind(enc)
             enc.setRenderPipelineState(terrPipe); enc.setDepthStencilState(depthState)
             enc.setCullMode(.back); enc.setFrontFacing(.counterClockwise)
             var wu = WaterUniforms(wallClockSecs: 0, underwater: 0,

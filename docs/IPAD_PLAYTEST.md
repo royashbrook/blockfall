@@ -24,6 +24,14 @@ that the script makes and deletes. It makes no sound:
 ./ci/check-ipad.sh
 ```
 
+### How fast the looks are on a real iPad
+
+In Xcode, choose **Product → Scheme → Edit Scheme → Run → Arguments**, add `--padtime`, and run the
+app on the iPad. It shows a plain screen with the word "Measuring" for up to a few minutes, then a
+number: the milliseconds the slowest look needs for a frame. Below 14 is smooth. It uses a world of its
+own and changes no settings. Take the argument out again afterwards. Nothing inside the app can start
+this, because the looks take turns in every frame and must never be seen doing that.
+
 ## Simulator cleanup
 
 Always shut down the simulated device and quit Simulator immediately after
@@ -53,7 +61,8 @@ way to start device testing; it is not a public App Store/TestFlight build.
 
 ## Controls
 
-- Left thumb joystick: move; push it far to sprint.
+- Left thumb joystick: move; the further you push it, the faster, up to the chosen speed.
+- **WALK** / **RUN** above JUMP says which speed is on, also for flying. Tap it to switch.
 - Drag an empty part of the world: look.
 - Tap the world: place, open, use, or talk at the crosshair.
 - Press and hold the world: mine or attack until you release.
@@ -63,7 +72,8 @@ way to start device testing; it is not a public App Store/TestFlight build.
 - **Ⅱ** pauses. The pause card can change touch-control size, switch modes,
   or open **Play Together**.
 - An Xbox/PlayStation-style controller is also supported: sticks move/look,
-  A/B jump/descend, triggers mine/use, Y opens the pack, D-pad changes slots,
+  a press on the left stick switches between walking and running, A/B
+  jump/descend, triggers mine/use, Y opens the pack, D-pad changes slots,
   and Menu pauses.
 
 ## Device acceptance pass
@@ -74,7 +84,7 @@ Use a fresh iPad World and check each item:
    black frame, missing content, or clipped controls appears in any
    orientation, or in a window of half or a third of the screen. Resize the
    window while you play.
-2. **Touch:** walk, turn, sprint, jump, mine a block, place/use a block, and
+2. **Touch:** walk, turn, run, jump, mine a block, place/use a block, and
    change hotbar slots. Verify that a quick world tap uses but does not mine,
    a hold mines continuously and stops immediately on release, and a look drag
    performs neither action. Repeat while holding the movement joystick with
@@ -93,7 +103,7 @@ Use a fresh iPad World and check each item:
    and Bluetooth headphones. Gameplay must continue even if audio is
    unavailable.
 7. **Controller:** connect a controller before launch and repeat move/look,
-   mine/use, hotbar, pack, and pause.
+   walk/run, mine/use, hotbar, pack, and pause.
 8. **Playing together:** put a Mac and iPad on the same non-guest Wi-Fi. Build
    something on one, choose **Play Together → Let a Friend Join** there, and
    **Join a Friend** on the other. Both must see what was built before, see

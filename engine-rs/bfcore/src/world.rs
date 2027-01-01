@@ -48,6 +48,7 @@ mod debug;
 mod falling;
 mod interaction;
 mod lifecycle;
+mod light_box;
 mod map;
 mod trade;
 mod meshing;
@@ -76,6 +77,7 @@ pub use self::together::{Answer, Deed, News};
 use self::debris::Debris;
 use self::falling::FallingBlock;
 use self::map::TotemMark;
+pub use self::light_box::{LIGHT_BOX_BYTES, LIGHT_BOX_XZ, LIGHT_BOX_Y};
 pub use self::map::{
     MapMarkerInfo, HOME_CLEARING_CELLS, MAP_CELL, MAP_CELLS, MAP_EXPLORED_BYTES, WARP_TOTEM,
 };
@@ -668,12 +670,15 @@ pub struct World<'c> {
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,
+    trail: std::sync::Arc<worldgen::Trail>, // what there is to wake on the way to the next one
     next_village: Option<Option<(i32, i32)>>, // the grey one to go to after it, once looked for
     patches: Vec<wake::Circle>,               // colour around the torches of grey villages
     waves: Vec<wake::Circle>,                 // colour going through villages that just woke
     colour_here: f32,                         // for the light and the air: follows the player slowly
+    sparkle: f32,                             // seconds, for how the sparks move
     sparks_at: Option<IVec3>,                 // the place for the next torch
     host_told: bool,                          // as a guest: we know the host's villages
+    places_waiting: Option<Vec<u8>>,          // what the host told, until we know the way (#364)
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,

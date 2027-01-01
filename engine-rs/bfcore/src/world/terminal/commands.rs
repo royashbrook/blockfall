@@ -63,7 +63,7 @@ commands! {
     "putback" "" CAREFUL_SHOWS "puts back the numbers that were on when the game stopped", "putback", &[], |w, _| w.put_back();
     "time" "day, night, noon, 18, stop, go" SHOWS "sets the clock", "time night", &[Words(TIMES)], |w, a| w.time(a);
     "weather" "clear, clouds, rain, storm, auto" SHOWS "makes the weather", "weather rain", &[Words(WEATHERS)], |w, a| w.set_weather(a);
-    "tp" "home, village, ruin, there, up, or x y z" SHOWS "takes you there at once", "tp village", &[Words(PLACES)], |w, a| w.tp(a);
+    "tp" "home, village, sparks, ruin, there, up, or x y z" SHOWS "takes you there at once", "tp village", &[Words(PLACES)], |w, a| w.tp(a);
     "launch" "[how hard]" SHOWS "throws you into the air", "launch 50", &[], |w, a| w.launch(a);
     "fly" "[on, off]" SHOWS "lets you fly, right through walls", "fly", &[Words(ON_OFF)], |w, a| w.fly(a);
     "heal" "" WRITES "makes you well again", "heal", &[], |w, _| { w.heal(); Ok("Good as new.".into()) };
@@ -103,7 +103,7 @@ const GROUPS: &[&str] = &["time", "weather", "moving", "health", "digging", "fig
 const VALUES: &[&str] = &["normal", "most", "least"];
 const TIMES: &[&str] = &["morning", "day", "noon", "evening", "night", "midnight", "stop", "go"];
 const WEATHERS: &[&str] = &["clear", "clouds", "rain", "storm", "auto"];
-const PLACES: &[&str] = &["home", "village", "ruin", "there", "up", "a", "b"];
+const PLACES: &[&str] = &["home", "village", "sparks", "ruin", "there", "up", "a", "b"];
 const WHO: &[&str] = &["all", "monsters", "animals", "people", "me"];
 const VILLAGE: &[&str] = &["wake", "sleep", "1", "2", "3", "castle"];
 const ON_OFF: &[&str] = &["on", "off"];
@@ -353,9 +353,6 @@ impl<'c> World<'c> {
         Ok(out)
     }
 
-    fn sun_is_waiting(&self) -> bool {
-        self.first_village.is_some_and(|at| !self.is_awake(at)) && self.numbers.sun_waits != 0
-    }
 
     pub(super) fn reset(&mut self, a: &[String]) -> Answer {
         if a.first().is_some_and(|a| a == "all") || a.is_empty() {
@@ -503,6 +500,11 @@ impl<'c> World<'c> {
                 let (_, x, _, z) = [200, 600, 1500].into_iter().find_map(near).ok_or("There is no ruin around here.")?;
                 self.teleport_to_column(x + 14, z + 14);
                 return Ok("Careful, somebody lives here.".into());
+            }
+            Some("sparks") => {
+                let at = self.sparks_at.map(|p| (p.x, p.z)).or(self.village_to_wake()).ok_or("There are no gold sparks now.")?;
+                self.teleport_to_column(at.0 + 3, at.1 + 3);
+                return Ok("Here they fly. Now a torch!".into());
             }
             Some("up") => {
                 self.teleport_to_column(me.x, me.z);

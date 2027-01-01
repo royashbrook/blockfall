@@ -5,6 +5,7 @@ extension Renderer {
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+    \(Renderer.lookCommon)
 
     // =========================================================
     // TERRAIN STRUCTS & HELPERS
@@ -182,6 +183,9 @@ extension Renderer {
         uint   material  [[flat]];
         float  lod       [[flat]];
         float  ao;               // 0=fully occluded, 1=fully open (from bits [3:5])
+    #if BF_LOOK > 0
+        float2 lk;               // light from the sky and from lamps, each 0..1
+    #endif
     };
 
     // AmbientSprite: 48 bytes, matches Swift AmbientSpritePod.
@@ -213,7 +217,7 @@ extension Renderer {
         float    wallClock;  // animation time (seconds)
         float    mode;       // 1=rain, 2=snow
         float    boxSize;    // full edge length of spawn volume (world units)
-        float    pad0;
+        float    light;      // how light the day is (only the looks use it)
     };
 
     // =========================================================
@@ -1073,6 +1077,10 @@ extension Renderer {
         return float3(mix(0.88, 1.12, n));
     }
 
+    #if BF_LOOK > 0
+    \(Renderer.lookMaterial)
+    #endif
+
     // =========================================================
     // WIND SWAY — foliage block classification + displacement
     // =========================================================
@@ -1114,11 +1122,21 @@ extension Renderer {
     // =========================================================
     // TERRAIN VERTEX SHADER (applies foliage wind sway)
     // =========================================================
+    #if BF_LOOK == 0
     vertex VOut vmain(uint vid [[vertex_id]],
                       device const PackedVertex* verts [[buffer(0)]],
                       constant Uniforms& u [[buffer(1)]],
                       constant WindUniforms& wu [[buffer(3)]]) {
         PackedVertex p = verts[vid];
+    #else
+    // only: 0 land, 1 water and glass, 2 both. What another pass draws is put behind the camera
+    // here, so no pixel has to be thrown away later and the chip can skip hidden land.
+    static VOut lkCorner(uint vid, device const PackedVertex* verts, constant Uniforms& u,
+                         constant WindUniforms& wu, constant LkTable& K, uint only) {
+        PackedVertex p = verts[vid];
+        bool wet = p.material == 9 || p.material == 25 || p.material == 26;
+        if (only != 2u && wet != (only == 1u)) { VOut none = {}; none.position = float4(0, 0, -1, 1); return none; }
+    #endif
         uint xBits = (p.pos & 0x3f) | ((p.reserved & 1u) << 6);
         uint yBits = ((p.pos >> 6) & 0x3f) | (((p.reserved >> 1) & 1u) << 6);
         uint zBits = ((p.pos >> 12) & 0x3f) | (((p.reserved >> 2) & 1u) << 6);
@@ -1190,12 +1208,24 @@ extension Renderer {
         o.material = uint(p.material);
         o.lod      = u.dimSatN.w;
         o.ao       = ao;
+    #if BF_LOOK > 0
+        o.color = lkMaterial(K, uint(p.material));
+        o.lk = float2(float(p.sky) / 15.0, blockC);
+    #endif
         // Sun shadows are now computed in the fragment shader by marching the world
         // occupancy grid from o.worldPos toward the sun; no per-vertex light-space
         // projection is needed (no shadow map).
 
         return o;
     }
+    #if BF_LOOK > 0
+    #define LK_CORNER(name, only) \\
+    vertex VOut name(uint vid [[vertex_id]], device const PackedVertex* verts [[buffer(0)]], constant Uniforms& u [[buffer(1)]], \\
+                     constant WindUniforms& wu [[buffer(3)]] LK_TABLE) { return lkCorner(vid, verts, u, wu, K, only); }
+    LK_CORNER(landVmain, 0u)
+    LK_CORNER(waterVmain, 1u)
+    LK_CORNER(vmain, 2u)      // for the checks, which draw land and water with one pipeline
+    #endif
 
     // =========================================================
     // PCF SHADOW LOOKUP helper
@@ -1307,6 +1337,7 @@ extension Renderer {
         return lit / 5.0;
     }
 
+    #if BF_LOOK == 0
     // =========================================================
     // TERRAIN FRAGMENT SHADER
     // =========================================================
@@ -2498,6 +2529,10 @@ extension Renderer {
         return float4(skyCol, 1.0);
     }
 
+    #else   // Fresh Morning, Honey Light and Picture Book (#362) draw land, water and sky their own way
+    \(Renderer.lookScene)
+    #endif
+
     // =========================================================
     // UNDERWATER POST PASS — unchanged
     // =========================================================
@@ -2523,7 +2558,7 @@ extension Renderer {
     // Terrain distance fog in fmain (exp(-0.046*dist)) handles depth-based
     // visibility (~15-20 block range) independently of this overlay.
     fragment float4 underwaterFmain(UWVOut in [[stage_in]],
-                                    constant WaterUniforms& wu [[buffer(0)]]) {
+                                    constant WaterUniforms& wu [[buffer(0)]] LK_TABLE) {
         float uw = wu.underwater;
         if (uw < 0.01) { discard_fragment(); }
         float t = wu.wallClockSecs;
@@ -2543,6 +2578,10 @@ extension Renderer {
         // clearly readable through the tint; depth-based fade in fmain handles
         // far-distance blue-out independently.
         float totalAlpha = 0.08 * clamp(uw, 0.0, 1.0);
+    #if BF_LOOK > 0
+        col = lkUnder(K, lkLight(K, wu.sunDirTime.xyz)) + float3(caustic);
+        totalAlpha *= 1.5;
+    #endif
         return float4(col, totalAlpha);
     }
 
@@ -2579,6 +2618,9 @@ extension Renderer {
         // actually bloom.  This eliminates the sky-rotation washout.
         float lum = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
         float bright = smoothstep(1.60, 2.80, lum);   // only true HDR highlights bloom
+    #if BF_LOOK > 0
+        bright = smoothstep(1.05, 1.90, lum);         // a look keeps its sky and land below 1
+    #endif
         return float4(c.rgb * bright, 1.0);
     }
 
@@ -2914,13 +2956,16 @@ extension Renderer {
         return float4(u, r.y, min(r.z, 60000.0), 1.0);
     }
 
+    #if BF_LOOK > 0
+    \(Renderer.lookPost)
+    #endif
     fragment float4 compositeFrag(FSVOut in [[stage_in]],
                                   texture2d<float> hdrTex   [[texture(0)]],
                                   texture2d<float> bloomTex [[texture(1)]],
                                   constant PostUniforms& pu [[buffer(0)]],
                                   constant VolUniforms&  vu [[buffer(1)]],
                                   depth2d<float, access::sample> sceneDepth [[texture(2)]],
-                                  texture2d<float> godrayTex                [[texture(5)]]) {
+                                  texture2d<float> godrayTex                [[texture(5)]] LK_TABLE) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         constexpr sampler sDepth(filter::nearest, address::clamp_to_edge);
 
@@ -3031,6 +3076,9 @@ extension Renderer {
             float occD = sceneDepth.sample(sDepth, clamp(sunUV, 0.0, 1.0));
             float visible = step(0.999999, occD);   // 1 = clear sky, 0 = any scene geometry
             float flareStr = pu.lensFlareStr * visible * FLARE_INTENSITY;
+    #if BF_LOOK > 0
+            flareStr *= 0.4;      // a look has its own glow around the sun
+    #endif
             if (flareStr > 0.001) {
                 // Aspect correction so circles stay round and distances are isotropic.
                 float w = float(sceneDepth.get_width());
@@ -3102,6 +3150,10 @@ extension Renderer {
         // view) off the ACES white point, so facing the sun no longer washes out.
         float3 combined = (hdr + bloomClamped) * 0.80;
 
+    #if BF_LOOK > 0
+        float3 tonemapped = lkTone(K, hdr + clamp(bloom * pu.bloomStrength * 5.0, 0.0, 0.45));
+        float3 preContrast = tonemapped;
+    #else
         // ACES filmic tone-map
         float3 tonemapped = ACESFilmic(combined);
 
@@ -3116,6 +3168,7 @@ extension Renderer {
         // Light contrast only.
         float3 preContrast = tonemapped;
         tonemapped   = clamp((tonemapped - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+    #endif
 
         // #130 PUNCHIER PALETTE. When cel-shade is on, add modest saturation on top of
         // the base grade so colours read graphic and bold. Do not add another contrast
@@ -3135,6 +3188,9 @@ extension Renderer {
         float2 centred = in.uv - 0.5;
         float vigRad = dot(centred, centred);
         float vignette = 1.0 - smoothstep(0.20, 0.70, vigRad * 4.0) * pu.vignetteStr;
+    #if BF_LOOK > 0
+        vignette = mix(1.0, vignette, 0.45);
+    #endif
         tonemapped *= vignette;
 
         // ---- Precipitation is now ENVIRONMENTAL (world-space particles) ------
@@ -3150,12 +3206,16 @@ extension Renderer {
         // pull the WHOLE frame toward a cold desaturated grey + darken slightly, so
         // being in The Grey is unmistakable (not just guessable) instead of blending
         // with other dull areas. Only darkens/desaturates, so it can't wash out.
+    #if BF_LOOK > 0
+        tonemapped = lkGreyWash(K, tonemapped, pu.greyHaze);
+    #else
         if (pu.greyHaze > 0.001) {
             float gl = dot(tonemapped, float3(0.2126, 0.7152, 0.0722));
             float3 cold = float3(gl) * float3(0.84, 0.88, 0.97);   // cool slate grey
             tonemapped = mix(tonemapped, cold, clamp(pu.greyHaze, 0.0, 1.0) * 0.55);
             tonemapped *= (1.0 - clamp(pu.greyHaze, 0.0, 1.0) * 0.12);
         }
+    #endif
 
         // #130 BOLD INK OUTLINES. Screen-space edge pass from the scene depth. Sample a
         // cross of linearized-depth neighbours and look for a discontinuity (a silhouette
@@ -3271,6 +3331,9 @@ extension Renderer {
         float2 uv;        // quad-local UV in [-1,1]
         float  fade;      // edge-of-box fade (0 at box boundary, 1 in centre)
         uint   isSnow [[flat]];
+    #if BF_LOOK > 0
+        float  light [[flat]];
+    #endif
     };
 
     // Wrap v into [0, range) (handles negatives), branchless.
@@ -3333,6 +3396,12 @@ extension Renderer {
         float wsafe = max(clipC.w, 0.001);
         float halfW = (isSnow ? 0.045 : 0.012) / wsafe;   // rain: thin in X
         float halfH = (isSnow ? 0.045 : 0.130) / wsafe;   // rain: long streak in Y
+    #if BF_LOOK > 0
+        // Real sizes in the world: near drops are big, far ones small, but never too thin to see.
+        halfW = isSnow ? 0.050 : max(0.011, wsafe * 0.0007);
+        halfH = isSnow ? 0.080 : 0.42;
+        fade *= (isSnow ? 1.0 : 0.62) * smoothstep(0.8, 2.5, wsafe);
+    #endif
         float4 pos = clipC + float4(corner.x * halfW, corner.y * halfH, 0.0, 0.0);
 
         PrecipVOut o;
@@ -3340,6 +3409,9 @@ extension Renderer {
         o.uv       = corner;
         o.fade     = fade;
         o.isSnow   = isSnow ? 1u : 0u;
+    #if BF_LOOK > 0
+        o.light    = 0.30 + 0.70 * pu.light;
+    #endif
         return o;
     }
 
@@ -3361,6 +3433,9 @@ extension Renderer {
         }
         alpha *= in.fade;
         if (alpha < 0.01) discard_fragment();
+    #if BF_LOOK > 0
+        col *= in.light;
+    #endif
         return float4(col, alpha);
     }
 
@@ -3562,7 +3637,12 @@ extension Renderer {
     // geometry rebuild, so prop count is nearly free (scales to dense grass).
     // =========================================================
     struct PropUniforms { float4x4 viewProj; float4 params; float4 camPosH; };  // params.x day, y time, z foliage, w verts/part; camPosH = #180 horizon curvature
+    #if BF_LOOK == 0
     struct PropVOut { float4 position [[position]]; float3 nrm; float3 col; };
+    #else   // kept small: a forest has millions of these
+    struct PropVOut { float4 position [[position]]; float3 wp; half3 nrm; half3 col [[flat]];
+                      half tip; half2 info [[flat]]; };   // tip: height in the block; info: kind, region colour
+    #endif
     // Matches bf_prop_instance (24 bytes): position(12) + type(4) + seed(4) + sat(4).
     struct PropInstanceGPU { packed_float3 position; uint type; uint seed; float sat; };
     // One part of a model: centre, half-extent, colour (all in 0..1 block space), and
@@ -3592,6 +3672,9 @@ extension Renderer {
     static float3 propRevVert(uint lv, uint shape, uint vertsPerShape, thread float3& nrm) {
         uint S = (shape == 1u && vertsPerShape >= 144u) ? 8u : 6u;
         uint T = (shape == 1u) ? ((S == 8u) ? 3u : 2u) : 1u;
+    #if BF_LOOK > 0
+        if (shape == 1u && vertsPerShape >= 192u) { T = 4u; }       // crowns within reach are round
+    #endif
         uint sideV = S * T * 6u;                       // verts used by the side quads
         if (lv < sideV) {
             uint quad = lv / 6u;
@@ -3647,11 +3730,14 @@ extension Renderer {
         float3(0.88, 0.50, 0.18)    // orange
     };
 
+    #if BF_LOOK > 0
+    \(Renderer.lookProps)
+    #endif
     vertex PropVOut propInstVmain(uint vid [[vertex_id]],
                                   uint iid [[instance_id]],
                                   const device PropInstanceGPU* insts  [[buffer(0)]],
                                   constant PropUniforms& u             [[buffer(1)]],
-                                  const device PropCuboid* models      [[buffer(2)]]) {
+                                  const device PropCuboid* models      [[buffer(2)]] LK_TABLE) {
         PropVOut o;
         PropInstanceGPU inst = insts[iid];
         // type -> row (36 red,37 yellow,39 mushroom,40 crystal,38 grass,41 pebble,
@@ -3665,10 +3751,10 @@ extension Renderer {
         bool isTrunk = (row == 14 || row == 15 || row == 17);
         uint vertsPerShape = max(1u, uint(u.params.w + 0.5));
         uint cuboidIdx = vid / vertsPerShape;
-        if (row < 0 || cuboidIdx >= kPropMaxCuboids) { o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o; }
+        if (row < 0 || cuboidIdx >= kPropMaxCuboids) { o.position = float4(0); o.nrm = 0; o.col = 0; return o; }
         PropCuboid cu = models[uint(row) * kPropMaxCuboids + cuboidIdx];
         float3 half_ = float3(cu.half_);
-        if (half_.x == 0.0 && half_.y == 0.0 && half_.z == 0.0) { o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o; } // unused slot
+        if (half_.x == 0.0 && half_.y == 0.0 && half_.z == 0.0) { o.position = float4(0); o.nrm = 0; o.col = 0; return o; } // unused slot
 
         // #62: choose the part's primitive. 0=box (cube face table), else a surface of
         // revolution (sphere/cone/cylinder).
@@ -3676,7 +3762,7 @@ extension Renderer {
         float3 cpos, cnrm;
         uint lv = vid % vertsPerShape;
         if (shape == 0u) {
-            if (lv >= 36u) { o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o; }
+            if (lv >= 36u) { o.position = float4(0); o.nrm = 0; o.col = 0; return o; }
             uint face = lv / 6u, corner = kTriIdx[lv % 6u];
             cpos = kFaceCorner[face * 4u + corner];
             cnrm = kFaceNrm[face];
@@ -3734,10 +3820,10 @@ extension Renderer {
             bool rightArm = (variant != 0u);
             bool leftArm = (variant >= 2u);
             if ((cuboidIdx == 1u || cuboidIdx == 2u) && !rightArm) {
-                o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o;
+                o.position = float4(0); o.nrm = 0; o.col = 0; return o;
             }
             if ((cuboidIdx == 3u || cuboidIdx == 4u) && !leftArm) {
-                o.position = float4(0); o.nrm = float3(0); o.col = float3(0); return o;
+                o.position = float4(0); o.nrm = 0; o.col = 0; return o;
             }
             lp.x = 0.5 + (lp.x - 0.5) * wscale;
             lp.z = 0.5 + (lp.z - 0.5) * wscale;
@@ -3793,6 +3879,11 @@ extension Renderer {
             float sway = sin(t * 1.6 + ph) + 0.35 * sin(t * 3.1 + ph * 1.7);
             lp.x += sway * max(0.0, lp.y - 0.05) * 0.22;   // height-rooted bend
         }
+    #if BF_LOOK > 0
+        float3 bunch = float3(inst.position);
+        if (isLeaf) lkBunch(K, bunch, lp, nm, bunch);
+        else if (shape == 1u) nm = normalize(float3(cos(yaw) * cnrm.x / half_.x - sin(yaw) * cnrm.z / half_.z, cnrm.y / half_.y, sin(yaw) * cnrm.x / half_.x + cos(yaw) * cnrm.z / half_.z));
+    #endif
         // #286 camera-relative projection. Remove the ~32K instance origin before
         // adding fine model detail, otherwise camera yaw re-quantises small berries,
         // branches and overlapping prop parts. Horizon curvature uses the same
@@ -3807,7 +3898,9 @@ extension Renderer {
         // analytic vertical normal: camera yaw cannot change it, and abs keeps two
         // vertically overlapping shells close in tone. This restores soft lobe
         // definition without bringing back view-dependent facet flashes (#279).
+    #if BF_LOOK == 0
         o.nrm = isLeaf ? float3(0.0, abs(nm.y) * 0.55, 0.0) : nm;
+    #endif
         // flat colour, drained by region saturation, scaled by day brightness
         float3 base = float3(cu.color);
         // Per-instance variety: flower blooms (rows 0/1, cuboid 1) take a palette
@@ -3828,15 +3921,31 @@ extension Renderer {
         }
         float lum = dot(base, float3(0.30, 0.59, 0.11));
         float3 drained = float3(0.22, 0.25, 0.32) * (0.45 + lum * 0.85);
+    #if BF_LOOK == 0
         o.col = (drained + (base - drained) * clamp(inst.sat, 0.0, 1.0)) * u.params.x;
+    #else
+        o.nrm = half3(nm);
+        o.wp = float3(inst.position) + lp;
+        o.tip = half(lp.y);
+        if (row != 4 && !isLeaf) o.tip = half(smoothstep(0.03, 0.08, min(half_.x, min(half_.y, half_.z))));      // thin things have no white edge, and a lily pad is all edge from the side
+        o.info = half2(isLeaf ? 1.0 : row == 16 ? 2.0 : isTrunk ? 3.0 + (inst.type == 22u ? 0.12 : inst.type == 49u ? 0.24 : 0.0) : row == 4 ? 4.0 : 0.0, inst.sat);
+        if (cu.color[0] < 0.0) {
+            base = float3(cu.color);
+            if (base.x < -3.5) base = kMushroomPalette[inst.seed % 4u] * 1.05;
+            else if (base.x < -2.5) base = mix(float3(1.0), kFlowerPalette[inst.seed % 6u], base.y > 1.1 ? 0.70 : 1.0);
+        }
+        o.col = half3(lkPropColor(K, row, cuboidIdx, base, bunch));
+    #endif
         return o;
     }
+    #if BF_LOOK == 0
     fragment float4 propFmain(PropVOut in [[stage_in]]) {
         // Flat toy shading: up-faces brighter, down-faces a touch darker.
         float up = clamp(in.nrm.y, -1.0, 1.0);
         float shade = 0.80 + 0.20 * max(0.0, up) - 0.12 * max(0.0, -up);
         return float4(clamp(in.col * shade, 0.0, 1.0), 1.0);
     }
+    #endif
 
     // #70 first-person viewmodel: a few cuboids (arm + held item) drawn in VIEW space
     // (camera at origin), so they stay fixed in front of the player. params: x,y = bob
@@ -3867,14 +3976,23 @@ extension Renderer {
             vp.z -= sin(ph * 3.14159265) * 0.18;               // thrust forward on the chop
         }
         o.position = u.proj * float4(vp, 1.0);
+    #if BF_LOOK == 0
         o.nrm = kFaceNrm[face];
         o.col = float3(cu.color) * (0.62 + 0.38 * u.params.z);  // dim a touch at night
+    #else
+        o.nrm = half3(kFaceNrm[face]);
+        o.col = half3(float3(cu.color) * (0.62 + 0.38 * u.params.z));
+    #endif
         return o;
     }
     fragment float4 viewModelFmain(PropVOut in [[stage_in]]) {
-        float up = clamp(in.nrm.y, -1.0, 1.0);
+        float up = clamp(float(in.nrm.y), -1.0, 1.0);
         float shade = 0.74 + 0.26 * max(0.0, up) - 0.10 * max(0.0, -up);
+    #if BF_LOOK > 0
+        return float4(lkClassic(float3(in.col) * shade), 1.0);
+    #else
         return float4(clamp(in.col * shade, 0.0, 1.0), 1.0);
+    #endif
     }
     """
 }

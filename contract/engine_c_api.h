@@ -30,7 +30,7 @@ extern "C" {
 
 /* Bumped on ANY breaking change to this header. App refuses to run on a
  * mismatch (engine reports its compiled-in value via bf_abi_version()). */
-#define BF_ABI_VERSION 33u  /* v33: the terminal (#368) */
+#define BF_ABI_VERSION 34u  /* v33: the terminal (#368), v34: and bf_light_box (#362) */
 
 #if defined(_WIN32)
 #  define BF_API __declspec(dllexport)
@@ -706,8 +706,9 @@ BF_API void bf_chest_close(bf_engine e);
  * ------------------------------------------------------------------------ */
 typedef struct bf_village_view {
     bf_ivec3 anchor;          /* settlement anchor: x in .x, z in .z, .y = 0   */
-    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0), 2 = in range, */
-                              /* but the quest is to wake one: don't show this now (v32) */
+    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0). Not to be   */
+                              /* shown while the quest is to wake one (v32): 2 = the next */
+                              /* torch goes somewhere close by, 3 = it is a walk away     */
     uint8_t  tier;            /* 0 none, 1 wood, 2 stone, 3 iron (complete)    */
     uint8_t  lights;          /* nearby torches counted toward the 8-light ward */
     uint8_t  ward_active;     /* 1 once the ward has restored the settlement    */
@@ -837,6 +838,15 @@ typedef struct bf_terminal_status {
     uint8_t  time_mode; /* the pin of BF_ACT_SET_TIME_MODE: `time night` lets go of it */
 } bf_terminal_status;
 BF_API void     bf_terminal_status_get(bf_engine e, bf_terminal_status* out);
+/* [MAIN] #362: light around a place, for everything that Fresh Morning, Honey
+ * Light and Picture Book draw there: land, people, plants, the hand. Two bytes
+ * for every cell from `origin` up: light from the sky and light from lamps,
+ * each 0 to 255. x runs first, then y, then z. `cap` must be at least
+ * BF_LIGHT_BOX_BYTES. A pure read.                                          */
+#define BF_LIGHT_BOX_XZ 64
+#define BF_LIGHT_BOX_Y 32
+#define BF_LIGHT_BOX_BYTES 262144u
+BF_API bf_result bf_light_box(bf_engine e, bf_ivec3 origin, uint8_t* out, uint32_t cap);
 
 /* [MAIN][DEBUG] Move the camera/player for deterministic screenshots/perf.
  * The next frame recentres streaming normally. No-op before a world is ready. */

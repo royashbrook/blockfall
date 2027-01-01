@@ -40,9 +40,10 @@ The current legacy-compatible writer appends the clock as an optional tagged
 trailer: `BFTM` followed by a little-endian `f64 world_clock`. Readers accept
 older files with no trailer and use the fresh-world phase-zero fallback.
 A world that began grey (#364) has one more: `BFGV`, then `int32 x, z` of the village it began
-in. Without it a world is from before that: it began beside a city, and the land around home
-has its colour. An older game ignores this part. It then shows the land around home in colour,
-and once it has saved the world stays that way.
+in, or twice `INT32_MIN` for a world that began in colour. A file without it is from an older
+game: then a home at the edge of that village, or a quest that only such a world has, tells how
+it began. An older game ignores this part. It then shows the land around home in colour, and once
+it has saved the world stays that way.
 
 `player.dat` (magic `BFPL`): position, look, **inventory (all 36 slots)**,
 selected hotbar slot, **game mode**, **health/hunger**, and **active +
@@ -56,7 +57,13 @@ count` and per torch `int8 dx, dz` from there. An older game stops reading befor
 
 `player.dat` holds the active quest as its place in the list of all quests by id, so a new
 quest gets an id above all others. The ones that only a world that began grey has are 201 and
-202; it does not have quest 2.
+202; it does not have quest 2. Its last part (#364) is what waits until there is room in the
+backpack: `BFOW`, `uint32 n`, then per stack `uint16 item, count, durability`.
+
+On the way from the first village to the next one stand small things to wake, all of drained
+stone and dirt. While they sleep they are in no file: they follow from the seed, like the filled
+cave openings there and in both villages. One that was woken is an entry in `villages.dat` at the
+place of its torch, with one light and one torch, and its blocks are changed like by a player.
 
 `numbers.dat` (magic `BFNU`, #368) is there once a player has changed a number of the game in the
 terminal, or made a command of their own: `uint32 n` and n numbers that are on, `uint32 n` and n
@@ -99,7 +106,7 @@ chunk blobs (§1). Only edited/generated-then-touched chunks are stored; pure
 procedural chunks regenerate from seed (saves space, verified by determinism
 hash, Track C).
 
-## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 4)
+## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 5)
 
 The host owns the world (`session.rs`), over custom reliability on UDP (`net.rs`), on the
 home network only. Bonjour discovery (`_blockfall._udp`). Three channels (`NetChannel`):

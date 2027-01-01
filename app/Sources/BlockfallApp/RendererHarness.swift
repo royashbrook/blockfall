@@ -19,7 +19,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
     let registry = BufferRegistry(device: device)
     let birdFixture = ProcessInfo.processInfo.environment["BF_SELFTEST_BIRDS"] == "1"
 
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: Look.saved())) else {
         print("shader compile failed"); return false
     }
 
@@ -171,6 +171,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
         rp.depthAttachment.storeAction = .dontCare
 
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+            Look.saved()?.bind(enc)
             // Sky
             if let sp = skyPipeline {
                 enc.setRenderPipelineState(sp)
@@ -276,6 +277,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
             brp.colorAttachments[0].loadAction = .dontCare
             brp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: brp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(bpPipeline)
                 enc.setDepthStencilState(noDepthState)
                 enc.setCullMode(.none)
@@ -298,6 +300,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
             brp.colorAttachments[0].loadAction = .dontCare
             brp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: brp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(bhPipeline)
                 enc.setDepthStencilState(noDepthState)
                 enc.setCullMode(.none)
@@ -320,6 +323,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
             brp.colorAttachments[0].loadAction = .dontCare
             brp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: brp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(bvPipeline)
                 enc.setDepthStencilState(noDepthState)
                 enc.setCullMode(.none)
@@ -336,6 +340,7 @@ func runRenderSelfTest(savePath: String? = nil, width: Int = 320, height: Int = 
             crp.colorAttachments[0].loadAction = .dontCare
             crp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: crp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(cp)
                 enc.setDepthStencilState(noDepthState)
                 enc.setCullMode(.none)
@@ -434,7 +439,7 @@ func runWashoutTest() -> Bool {
     guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: washout test (no Metal device)"); return true }
     let queue = device.makeCommandQueue()!
     let registry = BufferRegistry(device: device)
-    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: nil) else {
+    guard let lib = try? device.makeLibrary(source: Renderer.shaderSource, options: Look.options(for: Look.saved())) else {
         print("shader compile failed"); return false
     }
     func pipe(_ vfn: String, _ ffn: String, _ fmt: MTLPixelFormat, depth: Bool) -> MTLRenderPipelineState? {
@@ -585,6 +590,7 @@ func runWashoutTest() -> Bool {
             rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0
             rp.depthAttachment.storeAction = .dontCare
             if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(skyPipe); enc.setDepthStencilState(skyDepthState); enc.setCullMode(.none)
                 var su = SkyUniforms(
                     sunDirTime: SIMD4<Float>(sd.x, sd.y, sd.z, tod),
@@ -630,6 +636,7 @@ func runWashoutTest() -> Bool {
                 let d = MTLRenderPassDescriptor()
                 d.colorAttachments[0].texture = outTex; d.colorAttachments[0].loadAction = .dontCare; d.colorAttachments[0].storeAction = .store
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: d) {
+                    Look.saved()?.bind(enc)
                     enc.setRenderPipelineState(p); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                     enc.setFragmentTexture(inTex, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); enc.endEncoding()
@@ -642,6 +649,7 @@ func runWashoutTest() -> Bool {
             let crp = MTLRenderPassDescriptor()
             crp.colorAttachments[0].texture = output; crp.colorAttachments[0].loadAction = .dontCare; crp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: crp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(compPipe); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                 enc.setFragmentTexture(hdrColor, index: 0); enc.setFragmentTexture(bloomBrt, index: 1)
                 enc.setFragmentTexture(hdrDepth, index: 2)   // occupancy grid (index 3) unread when volStrength 0
@@ -732,6 +740,7 @@ func runWashoutTest() -> Bool {
             rp.depthAttachment.texture = hdrDepth
             rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .dontCare
             if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(skyPipe); enc.setDepthStencilState(skyDepthState); enc.setCullMode(.none)
                 var su = SkyUniforms(
                     sunDirTime: SIMD4<Float>(sd.x, sd.y, sd.z, 0.10),
@@ -747,6 +756,7 @@ func runWashoutTest() -> Bool {
             let crp = MTLRenderPassDescriptor()
             crp.colorAttachments[0].texture = output; crp.colorAttachments[0].loadAction = .dontCare; crp.colorAttachments[0].storeAction = .store
             if let enc = cmd.makeRenderCommandEncoder(descriptor: crp) {
+                Look.saved()?.bind(enc)
                 enc.setRenderPipelineState(compPipe); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
                 enc.setFragmentTexture(hdrColor, index: 0); enc.setFragmentTexture(hdrColor, index: 1)
                 enc.setFragmentTexture(hdrDepth, index: 2)   // occupancy grid (index 3) unread when volStrength 0
@@ -820,6 +830,7 @@ func runWashoutTest() -> Bool {
         rp.colorAttachments[0].loadAction = .dontCare
         rp.colorAttachments[0].storeAction = .store
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+            Look.saved()?.bind(enc)
             enc.setRenderPipelineState(compPipe); enc.setDepthStencilState(noDepthState); enc.setCullMode(.none)
             enc.setFragmentTexture(hdrColor, index: 0); enc.setFragmentTexture(hdrColor, index: 1)
             enc.setFragmentTexture(hdrDepth, index: 2)

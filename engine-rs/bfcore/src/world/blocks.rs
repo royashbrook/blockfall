@@ -229,6 +229,10 @@ impl<'c> World<'c> {
         let gen = self.gen.as_ref()?;
         let mut ch = PaletteChunk::new(cc, 0);
         gen.generate(cc, &mut ch);
+        if let Some(village) = self.first_village {
+            worldgen::worldgen_fill_holes(village, cc, &mut ch, self.seed);
+            worldgen::worldgen_lay_trail(&self.trail, cc, &mut ch, self.seed);
+        }
         self.apply_settlement_growth_to_chunk(cc, &mut ch);
         self.apply_roads_to_chunk(cc, &mut ch);
         Some(ch)

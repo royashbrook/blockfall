@@ -130,7 +130,7 @@ final class HUDView: NSView {
         if changed { needsDisplay = true }
     }
 
-    /// #364 what to press next, while there is a village to wake.
+    /// #364 what to press next, while the next torch goes somewhere close by.
     var torchStep: TorchStep? {
         guard villageView?.present == 2 else { return nil }
         let items = withUnsafeBytes(of: hud.hotbar) { $0.bindMemory(to: bf_hud_slot.self).map(\.item) }
@@ -241,6 +241,33 @@ final class HUDView: NSView {
         NSColor.black.withAlphaComponent(0.55 * a).setFill()
         NSBezierPath(roundedRect: bg, xRadius: 8, yRadius: 8).fill()
         (msg as NSString).draw(at: NSPoint(x: b.midX - sz.width / 2, y: by), withAttributes: attrs)
+    }
+
+    // 'R' (#371): which speed is on now, for a moment, as a picture and a word.
+    private var speedNote: (running: Bool, until: TimeInterval)?
+    func showSpeed(running: Bool) {
+        speedNote = (running, Date().timeIntervalSinceReferenceDate + 1.5)
+        needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in self?.needsDisplay = true }
+    }
+
+    private func drawSpeedNote(in b: NSRect) {
+        guard let note = speedNote, Date().timeIntervalSinceReferenceDate < note.until else { return }
+        // Yellow when it is on, as on the iPad.
+        let ink: NSColor = note.running ? .black : .white
+        let back = note.running ? NSColor(srgbRed: 0.98, green: 0.72, blue: 0.24, alpha: 0.95) : NSColor.black.withAlphaComponent(0.7)
+        let word = (note.running ? "RUN" : "WALK") as NSString
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: fs(20)), .foregroundColor: ink]
+        let size = word.size(withAttributes: attrs)
+        let picture = NSImage(systemSymbolName: note.running ? "figure.run" : "figure.walk", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: fs(22), weight: .bold).applying(.init(paletteColors: [ink])))
+        let pic = picture?.size ?? .zero, gap = fs(8), pad = fs(14), height = fs(40)
+        let box = NSRect(x: b.midX - (pic.width + gap + size.width) / 2 - pad, y: b.maxY - 110 - height,
+                         width: pic.width + gap + size.width + pad * 2, height: height)
+        back.setFill()
+        NSBezierPath(roundedRect: box, xRadius: height / 2, yRadius: height / 2).fill()
+        picture?.draw(in: NSRect(x: box.minX + pad, y: box.midY - pic.height / 2, width: pic.width, height: pic.height))
+        word.draw(at: NSPoint(x: box.maxX - pad - size.width, y: box.midY - size.height / 2), withAttributes: attrs)
     }
 
     override var isFlipped: Bool { false }
@@ -664,6 +691,7 @@ final class HUDView: NSView {
         drawScreenshotFlash(in: b)
         // On top of whatever is drawn below.
         defer { drawTogetherNote(in: b) }
+        drawSpeedNote(in: b)
 
         // #109 the chest panel replaces the in-world HUD while a chest is open. It is
         // its own screen (chest slots + player inventory + click-to-move).
@@ -897,12 +925,16 @@ final class HUDView: NSView {
         // While a village is to be woken these say which buttons that takes, bigger (#364).
         if let step = torchStep {
             ghAttrs = hintAttrsFor(fs(16))
-            guideHint = "Walk: W A S D     Look: move the mouse"
+            guideHint = "Walk: W A S D    Jump: Space    Look: mouse"
             switch step {
             case .place: questHint = "Put down a torch: right mouse button"
             case .hold(let slot): questHint = "Hold your torches: press \(slot + 1)"
             case .make: questHint = "Make more torches: press E"
             }
+        } else if villageView?.present == 3 {
+            ghAttrs = hintAttrsFor(fs(16))
+            guideHint = "Walk: W A S D     Jump: Space"
+            questHint = "Go to the gold marker"
         }
         // #194: bottom-LEFT so they never sit under the corner minimap (#187).
         let qhSz = (questHint as NSString).size(withAttributes: ghAttrs)
@@ -1003,9 +1035,10 @@ final class HUDView: NSView {
         let barH: CGFloat = 8
         let w = max(max(tSz.width, hSz.width), wSz.width) + pad * 2
         let h = tSz.height + hSz.height + wSz.height + barH + 20
-        let bx = b.midX - w / 2
-        let by: CGFloat = 92   // sit just above the hotbar
-        let box = NSRect(x: bx, y: by, width: w, height: h)
+        // Above the bar, the name of what is in hand, the hearts and the air bubbles. Where big
+        // texts leave no room between those and what the crosshair points at: on the left.
+        var box = NSRect(x: b.midX - w / 2, y: 24 + (48 + 34 + 36) * hudScale, width: w, height: h)
+        if box.maxY > b.midY - 34 * hudScale { box.origin = NSPoint(x: 12, y: b.midY - h / 2) }
         NSColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 0.82).setFill()
         NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10).fill()
         NSColor(red: 0.96, green: 0.86, blue: 0.40, alpha: 0.7).setStroke()

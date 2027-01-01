@@ -1,4 +1,5 @@
 #if DEBUG
+import GameController
 import UIKit
 import CBlockcore
 
@@ -8,7 +9,7 @@ import CBlockcore
 @MainActor
 enum PadChecks {
     nonisolated static let arguments = ProcessInfo.processInfo.arguments
-    nonisolated static let active = arguments.contains { $0 == "--padcheck" || $0 == "--padshow" }
+    nonisolated static let active = arguments.contains { ["--padcheck", "--padshow", "--padtime"].contains($0) }
 
     private static var failures = 0
     private static var section = ""
@@ -19,6 +20,7 @@ enum PadChecks {
     static func start(in window: UIWindow) {
         guard active else { return }
         NetDiscovery.silent = true
+        if arguments.contains("--padtime") { window.rootViewController = LookTimer(); return }
         Task {
             if let i = arguments.firstIndex(of: "--padshow") {
                 await show(arguments[i + 1], size: arguments[i + 2], in: window)
@@ -26,11 +28,13 @@ enum PadChecks {
             }
             maps()
             await layouts(in: window)
+            await looks(in: window)
             await damagedWorld(in: window)
             await leavingWithoutASave(in: window)
             await inTheBackground(in: window)
             await readingAndVillagers(in: window)
             await playingTogether(in: window)
+            await walkingAndRunning(in: window)
             await theTerminal(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
@@ -90,6 +94,82 @@ enum PadChecks {
         // A place is a red dot, beside whatever sign is drawn on it.
         let dot = colour(home, side: home > 60 ? 10 : 2)
         check(dot.r > 200 && dot.g < 120, "\(what): a home to the \(name) must be drawn to the \(name), found \(dot)")
+    }
+
+    // ---- looks -------------------------------------------------------------
+
+    /// Settings that a look does not listen to are not offered. Nothing on the screen starts the
+    /// timing of the looks, and the timing shows nothing but its word and its number.
+    private static func looks(in window: UIWindow) async {
+        begin("looks")
+        window.frame = window.screen.bounds
+        guard await open("play", .large, in: window) != nil, let root = window.rootViewController as? BlockfallRootViewController,
+              let game = root.currentGame, let renderer = game.renderer else { check(false, "no game"); return }
+        let before = renderer.look
+        defer { renderer.look = before }
+        for choice in Look.choices {
+            renderer.look = choice.look
+            game.showGraphicsSettings()
+            await pause(1)
+            for title in ["Soft shadows", "Material shine", "Bloom strength"] {
+                let label = game.presentedViewController?.view.flatMap { labels(in: $0).first { $0.text?.hasPrefix(title) == true } }
+                let shown = label.map { !($0.superview?.isHidden ?? true) }
+                check(shown == (choice.look == nil || title == "Bloom strength"), "\(title) in \(choice.name): shown \(String(describing: shown))")
+            }
+            let held = game.presentedViewController?.view.map { gestures(in: $0).filter { type(of: $0) == UILongPressGestureRecognizer.self } } ?? []
+            check(held.isEmpty, "holding a finger on something in the settings must do nothing, found \(held.map { "\($0.name ?? "one without a name") on a \(type(of: $0.view))" })")
+            game.presentedViewController?.dismiss(animated: false)
+            await pause(0.2)
+        }
+        // A pack of one's own (#369): copied into the folder that the Files app shows, on at once, and a mistake in it is told.
+        do {
+            let mine = try Packs.copy(Packs.of(renderer.look), named: "Alex's World")
+            check(mine.folder.url.path.contains("/Documents/Packs/") && mine.problems.isEmpty, "the copy must be whole and where Files shows it, it is at \(mine.folder.url.path)")
+            game.gameView.isPaused = false          // `open` holds the last frame, and only a game that runs notices a change
+            defer { game.gameView.isPaused = true }
+            renderer.look = mine.look
+            await pause(1)
+            try Data("bounce: boing\n".utf8).write(to: mine.folder.url.appendingPathComponent("movement.txt"))
+            for _ in 0..<2400 where (Packs.problems[mine.id] ?? []).isEmpty { await pause(0.1) }
+            check(!(Packs.problems[mine.id] ?? []).isEmpty, "the game must notice a mistake by itself")
+            game.showGraphicsSettings()
+            await pause(1)
+            let words = game.presentedViewController?.view.map { labels(in: $0).filter { !$0.isHidden }.compactMap(\.text) } ?? []
+            check(words.contains { $0.hasPrefix("Alex's World") }, "the settings must show the pack that is on")
+            check(words.contains { $0.contains("movement.txt, line 1") }, "the settings must say what is wrong in it, they say \(words)")
+            game.presentedViewController?.dismiss(animated: false)
+            renderer.look = before
+            try FileManager.default.removeItem(at: mine.folder.url)
+            Packs.lookAgain()
+            await pause(0.5)
+        } catch { check(false, "a pack of one's own: \(error)") }
+        let settings = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("gfx") || $0.key == Look.key } as NSDictionary
+        let timer = LookTimer(rounds: 2, wholeWorld: false)
+        window.rootViewController = timer
+        let earlier = failures
+        defer { window.rootViewController = root }
+        for _ in 0..<2400 where timer.slowest == nil {
+            // Whatever is drawn behind it, the screen is one calm colour from edge to edge.
+            check(timer.cover.superview === timer.view && timer.view.subviews.last === timer.cover && timer.cover.frame == timer.view.bounds
+                  && timer.cover.isOpaque && timer.cover.alpha == 1 && !timer.cover.isHidden, "the cover must hide everything while it measures")
+            check(timer.word.text == "Measuring", "it must say what it does, it says \(timer.word.text ?? "nothing")")
+            guard failures == earlier else { break }
+            await pause(0.1)
+        }
+        check((timer.slowest ?? 0) > 0, "it must find a number, it drew \(timer.frames) frames")
+        check(timer.word.text?.contains("Below 14 is smooth") == true, "it must show the number, it shows \(timer.word.text ?? "nothing")")
+        let after = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("gfx") || $0.key == Look.key } as NSDictionary
+        check(settings == after, "timing must leave the settings as they were")
+        check(!FileManager.default.fileExists(atPath: timer.world.path), "timing must leave no world behind")
+    }
+
+    /// Our own. A switch or a slider has some of its own inside.
+    private static func gestures(in view: UIView) -> [UIGestureRecognizer] {
+        view is UIControl ? [] : (view.gestureRecognizers ?? []) + view.subviews.flatMap(gestures)
+    }
+
+    private static func labels(in view: UIView) -> [UILabel] {
+        (view as? UILabel).map { [$0] } ?? view.subviews.flatMap(labels)
     }
 
     // ---- worlds ------------------------------------------------------------
@@ -368,6 +448,88 @@ enum PadChecks {
         r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
     }
 
+    // ---- walking and running -----------------------------------------------
+
+    private static func speedButton(in view: UIView) -> UIButton? {
+        view.subviews.lazy.compactMap { $0.accessibilityIdentifier == "speed" ? $0 as? UIButton : speedButton(in: $0) }.first
+    }
+
+    /// The button is a switch that stays as it is, and the stick only says how fast up to there (#371).
+    private static func walkingAndRunning(in window: UIWindow) async {
+        begin("walking and running")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        root.showGame(saveDir: worlds.appendingPathComponent("Speed"), fresh: true, seed: 24)
+        await pause(0.2)
+        guard let game = root.currentGame, let view = game.gameView else { check(false, "no game"); return }
+        func tap() { speedButton(in: game.hud)?.sendActions(for: [.touchDown, .touchUpInside]) }
+        func must(_ run: Bool, _ when: String) {
+            let word = speedButton(in: game.hud)?.configuration?.title ?? "nothing"
+            check(word == (run ? "RUN" : "WALK"), "\(when) the button must say \(run ? "RUN" : "WALK"), it says \(word)")
+            for push in [0.2, 0.5, 0.86, 1] as [Float] {
+                view.setTouchMovement(strafe: 0, forward: push)
+                let touch = view.makeFrameInput()
+                view.setTouchMovement(strafe: 0, forward: 0)
+                view.setControllerMovement(strafe: push, forward: 0)
+                let pad = view.makeFrameInput()
+                view.setControllerMovement(strafe: 0, forward: 0)
+                check(touch.move_forward == push && pad.move_strafe == push, "\(when) a stick pushed \(push) must count as \(push)")
+                check((touch.sprint != 0) == run && (pad.sprint != 0) == run,
+                      "\(when) a stick pushed \(push) must \(run ? "run" : "walk")")
+            }
+        }
+        must(false, "in a new game")
+        view.setControllerMovement(strafe: 1, forward: 1)
+        let corner = view.makeFrameInput()
+        check(hypot(corner.move_strafe, corner.move_forward) < 1.001, "a stick in its corner must not go faster than the chosen speed")
+        view.setControllerMovement(strafe: 0, forward: 0)
+
+        tap()
+        must(true, "after a tap")
+        let there: [(String, () -> Void, () -> Void)] = [
+            ("the backpack", game.hud.toggleInventoryFromExternalControl, game.hud.toggleInventoryFromExternalControl),
+            ("a barrel", { view.setChestPanel(open: true) }, { view.setChestPanel(open: false) }),
+            ("a pause", { game.setPaused(true) }, { game.setPaused(false) }),
+            ("the background", { game.handleSceneWillResignActive(); game.handleSceneDidEnterBackground() },
+             { game.handleSceneDidBecomeActive() }),
+        ]
+        for on in [true, false] {
+            for (name, open, close) in there {
+                open()
+                check(view.makeFrameInput().sprint == 0, "nobody may run during \(name)")
+                await pause(0.3)
+                close()
+                await pause(0.3)
+                must(on, "after \(name)")
+            }
+            tap()
+            must(!on, "after another tap")
+        }
+
+        // The left stick of a game controller is a button too.
+        tap()   // walking again
+        let pad = GCController.withExtendedGamepad()
+        game.configure(pad)
+        let press = pad.extendedGamepad?.leftThumbstickButton
+        func stick(_ down: Bool) { press.map { $0.pressedChangedHandler?($0, down ? 1 : 0, down) } }
+        stick(true); must(true, "after a press on the left stick")
+        stick(false); must(true, "after letting it go")
+        stick(true); stick(false); must(false, "after another press")
+        game.setPaused(true)
+        stick(true); stick(false)
+        game.setPaused(false)
+        must(false, "after a press during a pause")
+
+        tap()
+        root.showWorldMenu()
+        root.showGame(saveDir: worlds.appendingPathComponent("Speed 2"), fresh: true, seed: 24)
+        await pause(0.2)
+        check(speedButton(in: root.currentGame?.hud ?? UIView())?.configuration?.title == "WALK"
+              && root.currentGame?.gameView.makeFrameInput().sprint == 0, "the next game must start walking")
+        root.showWorldMenu()
+    }
+
     // ---- layouts -----------------------------------------------------------
 
     /// Whole, half and a third of the smallest and the largest iPad we support, an 11 inch and
@@ -386,7 +548,8 @@ enum PadChecks {
 
     private static func layouts(in window: UIWindow) async {
         let runs = screens.map { (TouchControlSize.large, $0, CGSize?.none) }
-            + [(.extraLarge, "play", nil), (.compact, "play", nil)]
+            + [(.extraLarge, "play", nil), (.compact, "play", nil),
+               (.extraLarge, "play", realWindowButtons), (.compact, "play", realWindowButtons)]
             + screens.map { (.large, $0, realWindowButtons) }
         for (touch, screen, buttons) in runs {
             do {
@@ -407,12 +570,29 @@ enum PadChecks {
                         // `fill` and `boom` happen there, so the player has to see where it is.
                         check(!over.covers(over.aim), "\(Int(size.width))x\(Int(size.height)): the crosshair is behind the panel")
                     }
+                    if screen == "play" { speedPlace(at: size, touch, in: window) }
                     picture(of: window, "\(screen)-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
                 }
                 (window.rootViewController as? BlockfallRootViewController)?.presentedViewController?.dismiss(animated: false)
                 await pause(0.1)
             }
         }
+    }
+
+    /// The switch is there with both words whole, near Jump, and clear of the middle where the player aims.
+    private static func speedPlace(at size: CGSize, _ touch: TouchControlSize, in window: UIWindow) {
+        guard let hud = (window.rootViewController as? BlockfallRootViewController)?.currentGame?.hud,
+              let button = speedButton(in: hud) else { check(false, "\(Int(size.width))x\(Int(size.height)): no switch"); return }
+        let frame = button.convert(button.bounds, to: window)
+        let aim = CGRect(x: window.bounds.midX - 18, y: window.bounds.midY - 18, width: 36, height: 36)
+        check(!frame.intersects(aim), "\(Int(size.width))x\(Int(size.height)): the switch covers the cross, \(frame)")
+        button.sendActions(for: .touchUpInside)
+        window.layoutIfNeeded()
+        for problem in problems(in: [hud], window: window) where problem.contains("RUN") {
+            check(false, "\(Int(size.width))x\(Int(size.height)): \(problem)")
+        }
+        picture(of: window, "running-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
+        button.sendActions(for: .touchUpInside)
     }
 
     /// Hold one screen at one size, for a picture from outside: --padshow play 590x820
@@ -488,6 +668,10 @@ enum PadChecks {
         case "play": return { [game.hud] }
         case "wake":
             fill(&state.quest_objective, "Put a torch where the gold sparks fly.")
+            village.present = 3
+            game.hud.setVillage(village)
+            refill()
+            check(!says("Tap ", in: game.hud), "no word about torches while there is a walk ahead")
             village.present = 2
             game.hud.setVillage(village)
             game.hud.setPeers([
@@ -600,7 +784,7 @@ enum PadChecks {
                 where !v.point(inside: CGPoint(x: middle.x + dx, y: middle.y + dy), with: nil) {
                     found.append("\(name) does not answer a finger \(dx), \(dy) from its middle")
                 }
-            } else if v is UIControl || v is VirtualJoystick, min(frame.width / parts, frame.height) < 44 {
+            } else if v is UIControl || v is VirtualJoystick, min(frame.width / parts, frame.height) < 43.99 {      // 44, however it is rounded
                 found.append("\(name) is too small to tap, \(frame.size)")
             }
             if v is IPadWorldMapView && frame.width < 180 { found.append("the map is too small, \(frame.size)") }
@@ -635,6 +819,103 @@ enum PadChecks {
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
         try? image.pngData()?.write(to: folder.appendingPathComponent(name + ".png"))
+    }
+}
+
+/// How long this iPad's graphics chip needs for each look, as one number to read out (#362).
+/// Only a debug build started with `--padtime` does this, as from Xcode, and nothing on the
+/// screen can. The looks take turns in every frame, which would flash badly, so a plain cover
+/// hides them from the first frame to the last. It has a world of its own and throws it away.
+@MainActor
+final class LookTimer: UIViewController {
+    let cover = UIView(), word = UILabel()
+    let world = FileManager.default.temporaryDirectory.appendingPathComponent("look-timer-\(UUID().uuidString)")
+    private(set) var slowest: Double?, frames = 0
+    private let rounds: Int, wholeWorld: Bool
+    private var renderer: Renderer?
+
+    init(rounds: Int = 150, wholeWorld: Bool = true) {
+        self.rounds = rounds; self.wholeWorld = wholeWorld
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        cover.frame = view.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.backgroundColor = UIColor(red: 0.16, green: 0.24, blue: 0.32, alpha: 1)
+        cover.isOpaque = true
+        word.frame = cover.bounds
+        word.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        word.text = "Measuring"
+        word.textColor = .white
+        word.font = .boldSystemFont(ofSize: 34)
+        word.textAlignment = .center
+        word.numberOfLines = 0
+        cover.addSubview(word)
+        view.addSubview(cover)
+        guard let device = MTLCreateSystemDefaultDevice() else { word.text = "This iPad does not support Metal."; return }
+        try? FileManager.default.createDirectory(at: world, withIntermediateDirectories: true)
+        let game = GameView(frame: view.bounds, device: device)
+        game.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        game.colorPixelFormat = .bgra8Unorm
+        game.isUserInteractionEnabled = false
+        view.insertSubview(game, belowSubview: cover)
+        let renderer = Renderer(view: game, device: device, saveDir: world.path, audio: nil, fresh: true, seed: 24)
+        renderer.setRenderDistance(16)
+        renderer.changesCalmly = false      // nobody sees it
+        game.delegate = renderer
+        self.renderer = renderer
+        Task { await measure(renderer, game) }
+    }
+
+    private func measure(_ renderer: Renderer, _ game: GameView) async {
+        // A thick forest by day, the hardest place we know, standing still.
+        renderer.adjustFrame = { f in
+            f.camera.time_of_day = 0.36
+            f.camera.sun_dir = bf_vec3(x: cos(0.72 * .pi) * 0.6, y: -sin(0.72 * .pi) - 0.25, z: 0.90)
+        }
+        func stand() { bf_debug_set_camera(renderer.engine, 934.5, 13, 32768 - 383.5, 2.450, -0.02) }
+        var radius: Int32 = 0, wanted: Int32 = 1, waiting: UInt32 = .max
+        let start = Date()
+        while wholeWorld ? (radius != wanted || waiting > 16) && Date().timeIntervalSince(start) < 180 : Date().timeIntervalSince(start) < 2 {
+            stand()
+            try? await Task.sleep(for: .milliseconds(100))
+            _ = bf_debug_stream_status(renderer.engine, &radius, &wanted, &waiting)
+        }
+        game.setPaused(true)
+        stand()
+        let looks = Look.choices
+        var ms = [[Double]](repeating: [], count: looks.count), frame = 0
+        renderer.look = looks[0].look
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            renderer.frameDrawn = { [self, rounds] cmd, _ in
+                let i = frame % looks.count, counts = frame >= 20 * looks.count, last = frame == (20 + rounds) * looks.count - 1
+                frame += 1
+                self.frames = frame
+                renderer.look = looks[frame % looks.count].look
+                if last { renderer.frameDrawn = nil }
+                cmd.addCompletedHandler { cmd in
+                    let took = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
+                    DispatchQueue.main.async {
+                        if counts { ms[i].append(took) }
+                        if last { done.resume() }
+                    }
+                }
+            }
+        }
+        game.isPaused = true
+        game.delegate = nil
+        renderer.shutdown()
+        self.renderer = nil
+        game.removeFromSuperview()
+        try? FileManager.default.removeItem(at: world)
+        func at(_ v: [Double], _ p: Double) -> Double { v.isEmpty ? 0 : v.sorted()[Int(Double(v.count - 1) * p)] }
+        let worst = ms.map { at($0, 0.95) }.max() ?? 0
+        let each = zip(looks, ms).map { String(format: "%@ %.1f", $0.name, at($1, 0.5)) }.joined(separator: "\n")
+        word.text = String(format: "%.1f\n\nMilliseconds for a frame in the slowest look.\nBelow 14 is smooth.\n\n%@", worst, each)
+        slowest = worst
     }
 }
 #endif

@@ -6,6 +6,17 @@ use kid::*;
 
 #[test]
 fn a_new_player_wakes_the_village_within_five_minutes() {
+    minutes(false);
+}
+
+/// The same with a child who forgets the marker again and again, runs off, clicks too early
+/// and aims at the sparks in the air.
+#[test]
+fn a_child_who_dawdles_and_misses_gets_there_too() {
+    minutes(true);
+}
+
+fn minutes(dawdles: bool) {
     let worlds: u64 = std::env::var("BF_WORLDS").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
     let next = std::sync::atomic::AtomicU64::new(1);
     let all = std::sync::Mutex::new(Vec::new());
@@ -17,7 +28,8 @@ fn a_new_player_wakes_the_village_within_five_minutes() {
                     break;
                 }
                 let seed = if i % 2 == 0 { i } else { i.wrapping_mul(0x9E37_79B9_7F4A_7C15) };
-                let mut kid = Kid::new_world(&format!("kid-{i}"), seed);
+                let mut kid = Kid::new_world(&format!("kid-{dawdles}-{i}"), seed);
+                kid.dawdles = dawdles;
                 let (first, mut torches) = (kid.quest().0, Vec::new());
                 while kid.quest().0 == first && kid.seconds < 900.0 {
                     let had = kid.torches();
@@ -37,6 +49,6 @@ fn a_new_player_wakes_the_village_within_five_minutes() {
     for (minutes, seed, torches) in &all {
         println!("world {seed}: {minutes:.1} minutes, torches at {torches:?} s");
     }
-    println!("{} worlds: fastest {:.1}, middle {:.1}, slowest {:.1} minutes", all.len(), all[0].0, all[all.len() / 2].0, all[all.len() - 1].0);
+    println!("{}{} worlds: fastest {:.1}, middle {:.1}, slowest {:.1} minutes", if dawdles { "dawdling, " } else { "" }, all.len(), all[0].0, all[all.len() / 2].0, all[all.len() - 1].0);
     assert!(all[all.len() - 1].0 < 5.0, "the slowest one needs {:.1} minutes", all[all.len() - 1].0);
 }

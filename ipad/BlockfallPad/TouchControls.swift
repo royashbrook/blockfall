@@ -232,6 +232,8 @@ final class TouchActionButton: UIButton {
         configuration?.baseBackgroundColor = tint.withAlphaComponent(0.82)
         configuration?.baseForegroundColor = .white
         configuration?.cornerStyle = .capsule
+        // The word fits on the smallest button too, as on an iPhone held sideways.
+        configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
         configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
             outgoing.font = .boldSystemFont(ofSize: 17)
@@ -255,5 +257,41 @@ final class TouchActionButton: UIButton {
     @objc private func released() {
         transform = .identity
         onHoldChanged?(false)
+    }
+}
+
+/// Says whether the player walks or runs, with a picture and a word. Each tap switches (#371).
+final class SpeedButton: UIButton {
+    init() {
+        super.init(frame: .zero)
+        accessibilityIdentifier = "speed"
+        show(running: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(running: Bool) {
+        var look = UIButton.Configuration.filled()
+        look.title = running ? "RUN" : "WALK"
+        look.image = UIImage(systemName: running ? "figure.run" : "figure.walk")
+        look.preferredSymbolConfigurationForImage = .init(pointSize: 20, weight: .bold)
+        look.imagePadding = 4
+        look.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        look.titleLineBreakMode = .byClipping
+        look.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = .boldSystemFont(ofSize: 15)
+            return outgoing
+        }
+        look.cornerStyle = .capsule
+        // Lit while running.
+        look.baseForegroundColor = running ? .black : .white
+        look.baseBackgroundColor = running ? UIColor(red: 0.98, green: 0.72, blue: 0.24, alpha: 0.95)
+                                           : UIColor(white: 0.08, alpha: 0.82)
+        look.background.strokeColor = .white.withAlphaComponent(0.72)
+        look.background.strokeWidth = 2
+        configuration = look
+        accessibilityLabel = running ? "Running" : "Walking"
+        accessibilityHint = running ? "Tap to walk" : "Tap to run"
     }
 }

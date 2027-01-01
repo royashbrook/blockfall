@@ -27,7 +27,9 @@ final class HUDView: UIView {
         let dist: Float
     }
 
-    weak var input: GameView?
+    weak var input: GameView? {
+        didSet { input?.onRunning = { [weak self] in self?.speedButton.show(running: $0) } }
+    }
     var onPause: (() -> Void)?
     var onMap: (() -> Void)?
     var onChestTake: ((Int) -> Void)?
@@ -43,6 +45,7 @@ final class HUDView: UIView {
         title: "▼",
         tint: UIColor(red: 0.42, green: 0.38, blue: 0.62, alpha: 1)
     )
+    private let speedButton = SpeedButton()
     private let statusLabel = HUDView.makeLabel(size: 15, alignment: .left, padded: true)
     private let questLabel = HUDView.makeLabel(size: 15, alignment: .center, padded: true)
     private let targetLabel = HUDView.makeLabel(size: 14, alignment: .center, padded: true)
@@ -80,6 +83,8 @@ final class HUDView: UIView {
     private lazy var joystickSide = joystick.widthAnchor.constraint(equalToConstant: 160)
     private lazy var jumpWidth = jumpButton.widthAnchor.constraint(equalToConstant: 104)
     private lazy var jumpHeight = jumpButton.heightAnchor.constraint(equalToConstant: 92)
+    private lazy var speedWidth = speedButton.widthAnchor.constraint(equalToConstant: 104)
+    private lazy var speedHeight = speedButton.heightAnchor.constraint(equalToConstant: 52)
     private lazy var downWidth = downButton.widthAnchor.constraint(equalToConstant: 86)
     private lazy var downHeight = downButton.heightAnchor.constraint(equalToConstant: 76)
     private lazy var hotbarWidth = hotbar.widthAnchor.constraint(equalToConstant: 510)
@@ -241,7 +246,7 @@ final class HUDView: UIView {
         guard wakingVillage, !inventoryVisible else { return "" }
         switch TorchStep(hotbar: hotbar, selected: selected) {
         case .place: return "Tap the ground to put down a torch"
-        case .hold: return "Tap your torches down here"
+        case .hold: return "Tap your torches at the bottom"
         case .make: return "Open PACK and make more torches"
         }
     }
@@ -270,6 +275,9 @@ final class HUDView: UIView {
     override func layoutSubviews() {
         fitWindow()
         super.layoutSubviews()
+        // Where there is no room for both, the quest makes way for the stick.
+        let quest = questLabel.convert(questLabel.bounds, to: self)
+        questLabel.alpha = quest.insetBy(dx: 0, dy: -2).intersects(joystick.frame) ? 0 : 1
     }
 
     /// Fit everything to the window. It can be any size from a third of an 11 inch iPad to a
@@ -296,6 +304,8 @@ final class HUDView: UIView {
         joystickSide.constant = 160 * scale
         jumpWidth.constant = 104 * scale
         jumpHeight.constant = 92 * scale
+        speedWidth.constant = max(88, 104 * scale)
+        speedHeight.constant = max(44, 52 * scale)
         downWidth.constant = 86 * scale
         downHeight.constant = 76 * scale
         // The stick goes above the hotbar when it does not fit beside it.
@@ -435,6 +445,10 @@ final class HUDView: UIView {
         jumpButton.onHoldChanged = { [weak self] held in self?.input?.setJumping(held) }
         addSubview(jumpButton)
 
+        speedButton.translatesAutoresizingMaskIntoConstraints = false
+        speedButton.addTarget(self, action: #selector(speedTapped), for: .touchUpInside)
+        addSubview(speedButton)
+
         downButton.translatesAutoresizingMaskIntoConstraints = false
         downButton.onHoldChanged = { [weak self] held in self?.input?.setDescending(held) }
         addSubview(downButton)
@@ -520,6 +534,10 @@ final class HUDView: UIView {
             jumpButton.bottomAnchor.constraint(equalTo: hotbar.topAnchor, constant: -16),
             jumpWidth,
             jumpHeight,
+            speedButton.trailingAnchor.constraint(equalTo: jumpButton.trailingAnchor),
+            speedButton.bottomAnchor.constraint(equalTo: jumpButton.topAnchor, constant: -8),
+            speedWidth,
+            speedHeight,
             downButton.trailingAnchor.constraint(equalTo: jumpButton.leadingAnchor, constant: -10),
             downButton.centerYAnchor.constraint(equalTo: jumpButton.centerYAnchor),
             downWidth,
@@ -740,6 +758,7 @@ final class HUDView: UIView {
 
     @objc private func pauseTapped() { onPause?() }
     @objc private func mapTapped() { onMap?() }
+    @objc private func speedTapped() { input?.switchSpeed() }
     @objc private func modeTapped() { input?.toggleMode() }
     @objc private func hotbarTapped(_ sender: UIButton) { input?.selectHotbar(sender.tag) }
 

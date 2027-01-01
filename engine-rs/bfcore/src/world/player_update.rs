@@ -1,6 +1,22 @@
 use super::*;
 
 impl<'c> World<'c> {
+    /// In Creative, and wherever the number fly is on.
+    fn is_flying(&self) -> bool {
+        self.mode == bf_game_mode::BF_MODE_CREATIVE || self.numbers.flying != 0
+    }
+
+    /// How fast the player goes, in blocks a second: walking and running, and both for whoever
+    /// flies. Nothing else says how fast (#371), and the four numbers are in numbers.rs (#368).
+    pub(super) fn player_speed(&self, run: bool) -> f32 {
+        match (self.is_flying(), run) {
+            (false, false) => self.numbers.walk_speed,
+            (false, true) => self.numbers.run_speed,
+            (true, false) => self.numbers.fly_speed,
+            (true, true) => self.numbers.fly_fast,
+        }
+    }
+
     pub(super) fn hurt_player(&mut self, dmg: f32) {
         if self.hurt_cd > 0.0 {
             return;
@@ -20,7 +36,7 @@ impl<'c> World<'c> {
         } else {
             self.spawn.y
         };
-        self.pos = V3::new(self.spawn.x, y, self.spawn.z);
+        self.pos = self.start_again_on_the_way().unwrap_or(V3::new(self.spawn.x, y, self.spawn.z));
         self.vy = 0.0;
         self.health = self.numbers.health_most;
         self.oxygen = 1.0;
@@ -123,6 +139,9 @@ impl<'c> World<'c> {
         self.apply_time_pin();
         self.hold_the_sun();
         self.spread_colour(dtf);
+        if let Some(places) = self.places_waiting.take() {
+            self.take_places(&places);
+        }
         self.follow_villages();
         self.aim_sparks();
         if self.hurt_cd > 0.0 {
@@ -175,19 +194,7 @@ impl<'c> World<'c> {
         let fwd = self.forward_dir();
         let flat = normalize(V3::new(fwd.x, 0.0, fwd.z));
         let right = normalize(cross(flat, V3::new(0.0, 1.0, 0.0)));
-        let flying = self.mode == bf_game_mode::BF_MODE_CREATIVE || self.numbers.flying != 0;
-        let base_spd = if flying {
-            self.numbers.fly_speed
-        } else {
-            self.numbers.walk_speed
-        };
-        // Creative sprint is a fast fly/run for building and exploring: roughly 5x the
-        // survival sprint speed (survival sprint stays at 8.5; 8.5 * 5 = 42.5).
-        let sprint_spd = if flying {
-            self.numbers.fly_fast
-        } else {
-            self.numbers.run_speed
-        };
+        let flying = self.is_flying();
         // #184 hyperspeed: creative-only 100x sprint for circumnavigating the torus
         // (and stress-testing streaming). Applies whether or not sprint is held so
         // the toggle alone is enough.
@@ -196,12 +203,7 @@ impl<'c> World<'c> {
         } else {
             1.0
         };
-        let speed = (if input.sprint != 0 {
-            sprint_spd
-        } else {
-            base_spd
-        }) * hyper
-            * dtf;
+        let speed = self.player_speed(input.sprint != 0) * hyper * dtf;
         let hmove = flat * (input.move_forward * speed) + right * (input.move_strafe * speed);
         if flying {
             self.pos = self.pos + hmove;

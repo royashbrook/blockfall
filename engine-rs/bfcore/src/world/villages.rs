@@ -926,7 +926,8 @@ impl<'c> World<'c> {
     pub(super) fn note_village_torch(&mut self, place: IVec3) -> bool {
         if self.asks_the_host() {
             // The host counts it when it hears of the torch, and says how many there are.
-            return worldgen::worldgen_settlement_near(place.x, place.z, wake::TORCH_REACH, self.seed).is_some();
+            return worldgen::worldgen_settlement_near(place.x, place.z, wake::TORCH_REACH, self.seed).is_some()
+                || self.sleeping_thing(place).is_some();
         }
         let (near, text) = self.count_village_torch(place);
         self.toast(&text);
@@ -935,7 +936,7 @@ impl<'c> World<'c> {
 
     pub(super) fn count_village_torch(&mut self, place: IVec3) -> (bool, String) {
         let Some((_typ, ax, az)) = worldgen::worldgen_settlement_near(place.x, place.z, wake::TORCH_REACH, self.seed) else {
-            return (false, String::new());
+            return self.wake_a_thing(place).map_or((false, String::new()), |text| (true, text.into()));
         };
         let at = (Self::wrap_block(place.x), Self::wrap_block(place.z));
         let state = self.village_state_mut(ax, az);
@@ -1197,7 +1198,7 @@ impl<'c> World<'c> {
     ) -> Option<(i32, i32, u8, i32, i32, i32, i32, u8)> {
         let mut best: Option<(i32, i32)> = None;
         let mut best_d2 = (radius as i64) * (radius as i64);
-        for &(ax, az) in self.villages.keys() {
+        for &(ax, az) in self.villages.iter().filter(|(&at, v)| !Self::is_a_thing(at, v)).map(|(at, _)| at) {
             let d2 = (Self::wrap_signed_block(ax - wx) as i64).pow(2)
                 + (Self::wrap_signed_block(az - wz) as i64).pow(2);
             if d2 <= best_d2 {

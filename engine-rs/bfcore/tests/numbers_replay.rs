@@ -21,6 +21,9 @@ enum Scene {
     CityNight,
     /// Building and flying.
     Flying,
+    /// The first village is awake, and the next one is the quest: waking a lamp on the way, dying
+    /// beside it, a night there, and the next thing.
+    TheWay,
 }
 
 fn act(w: &mut World, kind: bf_action_kind, i: i32) {
@@ -39,7 +42,7 @@ fn play(scene: Scene, seconds: usize, before: &dyn Fn(&mut World)) -> Vec<u64> {
     w.set_render_distance(6);
     w.debug_set_sync_streaming(true);
     match scene {
-        Scene::Village => w.new_world(4242),
+        Scene::Village | Scene::TheWay => w.new_world(4242),
         _ => w.init_world(4242),
     }
     if let Scene::CityNight = scene {
@@ -50,6 +53,14 @@ fn play(scene: Scene, seconds: usize, before: &dyn Fn(&mut World)) -> Vec<u64> {
         w.debug_give(sword, 1);
     }
     before(&mut w);
+    let mut way = Vec::new();
+    if let Scene::TheWay = scene {
+        let home = w.debug_first_village().unwrap();
+        w.debug_set_village_lights(home.0, home.1, 8);
+        (0..120).for_each(|_| w.update(&unsafe { std::mem::zeroed() }, 1.0 / 60.0));
+        way = w.debug_trail();
+        w.debug_set_camera(way[0].at.0 as f32 - 7.0, way[0].ground as f32 + 2.6, way[0].at.1 as f32, 1.5, -0.1);
+    }
 
     let mut prints = Vec::new();
     let mut f: bf_render_frame = unsafe { std::mem::zeroed() };
@@ -71,6 +82,14 @@ fn play(scene: Scene, seconds: usize, before: &dyn Fn(&mut World)) -> Vec<u64> {
             140 | 150 => act(&mut w, bf_action_kind::BF_ACT_PLACE, 0),
             170 | 180 | 190 => act(&mut w, bf_action_kind::BF_ACT_ATTACK, 0),
             200 => act(&mut w, bf_action_kind::BF_ACT_INTERACT, 0),
+            _ => {}
+        }
+        match (way.len(), n) {
+            (0, _) => {}
+            (_, 300) => w.debug_place_torch(way[0].at.0, way[0].ground + 1, way[0].at.1),
+            (_, 700) => w.debug_respawn_now(),
+            (_, 800) => w.debug_set_day_time(0.7),
+            (_, 2400) => w.debug_set_camera(way[1].at.0 as f32 - 7.0, way[1].ground as f32 + 2.6, way[1].at.1 as f32, 1.5, -0.1),
             _ => {}
         }
         w.update(&input, 1.0 / 60.0);
@@ -112,7 +131,7 @@ fn fingerprint(w: &mut World, f: &bf_render_frame) -> u64 {
     h.finish()
 }
 
-const SCENES: [Scene; 3] = [Scene::Village, Scene::CityNight, Scene::Flying];
+const SCENES: [Scene; 4] = [Scene::Village, Scene::CityNight, Scene::Flying, Scene::TheWay];
 
 /// Also when every number was changed, and set back to normal.
 #[test]

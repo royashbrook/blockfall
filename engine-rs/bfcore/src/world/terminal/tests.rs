@@ -198,8 +198,9 @@ fn check(name: &str) {
             p.wait(1.0);
             assert!(p.w.world_clock > before);
             has(&p.run("time 25"), "24 hours");
-            // And in a new world, where the sun waits for the first village.
+            // And in a new world, where the sun waits while the first village is to wake.
             p.w.first_village = Some((0, 0));
+            p.w.active_quest = p.w.first_quest();
             has(&p.run("time night"), "does not wait");
             p.wait(0.5);
             assert!((phase(p) - 0.75).abs() < 0.01);

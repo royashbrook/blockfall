@@ -249,7 +249,7 @@ fn a_world_with_a_damaged_file_opens_with_the_rest_and_keeps_a_copy() {
         let name = p.file_name().unwrap().to_str().unwrap().to_string();
         // The words for the player, and what this file holds of the list above.
         let (words, own) = match name.as_str() {
-            "world.meta" => ("colours", ""),
+            "world.meta" => ("colors", ""),
             "player.dat" => ("backpack", "the backpack"),
             "chests.dat" => ("barrels", ""),
             "villages.dat" => ("villages", "the village"),
@@ -288,7 +288,7 @@ fn a_world_with_a_damaged_file_opens_with_the_rest_and_keeps_a_copy() {
             let end = keep == Some(whole.len() - 1);
             let words = match name.as_str() {
                 "map.dat" if end => "traders",
-                "world.meta" if end => "time",
+                "world.meta" if end => "how this world began",
                 _ => words,
             };
             if !back.lost().iter().any(|l| l.contains(words)) || back.lost().len() != 1 {

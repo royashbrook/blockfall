@@ -27,7 +27,7 @@ use std::time::Instant;
 pub const NET_MAGIC: [u8; 4] = [b'B', b'F', b'N', b'W'];
 /// Goes up when anything on the wire changes, and when the world generator does: both
 /// players make the untouched land themselves.
-pub const NET_VERSION: u16 = 4;
+pub const NET_VERSION: u16 = 5;
 pub const NET_HEADER_SIZE: usize = 42;
 /// Only the header counts.
 pub const FLAG_ACK_ONLY: u8 = 0x01;

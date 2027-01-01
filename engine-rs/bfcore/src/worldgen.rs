@@ -18,6 +18,7 @@ include!("worldgen/underground.rs");
 include!("worldgen/decorations.rs");
 include!("worldgen/api.rs");
 include!("worldgen/start.rs");
+include!("worldgen/trail.rs");
 
 #[cfg(test)]
 include!("worldgen/tests.rs");

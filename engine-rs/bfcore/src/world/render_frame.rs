@@ -791,8 +791,11 @@ impl<'c> World<'c> {
             };
             Self::cstr_copy(&mut h.look_name, &nm);
         } else if self.has_target {
-            let bn = self.block_name(self.block_at(self.target));
-            Self::cstr_copy(&mut h.look_name, &Self::plain_name(&bn));
+            // The ground is just the ground.
+            let block = self.block_at(self.target);
+            if block != GRASS {
+                Self::cstr_copy(&mut h.look_name, &Self::plain_name(&self.block_name(block)));
+            }
         }
     }
 

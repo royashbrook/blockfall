@@ -338,6 +338,8 @@ numbers! {
         torch_speed: f32 = 8.0, "torch.speed", "how fast it does", "blocks a second", 0.0, 1e6;
         wave_speed: f32 = 0.55, "wave.speed", "how fast the color runs when a village wakes", "times a second", 0.0, 1e3;
         safe_near: i32 = 56, "safe.near", "how far around home and awake villages it is safe", "blocks", 0.0, 10000.0;
+        safe_things: i32 = 16, "safe.things", "the same around what you woke on the way, like a well", "blocks", 0.0, 10000.0;
+        sparks_reach: f32 = 48.0, "sparks.reach", "from how far a torch flies to the gold sparks", "blocks", 0.0, 1000.0;
         boss_far: i32 = 160, "boss.far", "how far from there bosses stay", "blocks", 0.0, 10000.0;
     }
 }

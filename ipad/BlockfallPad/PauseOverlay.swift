@@ -269,6 +269,10 @@ final class PauseOverlay: CardOverlay {
 final class GraphicsSettingsViewController: UIViewController {
     private weak var renderer: Renderer?
     private let onMinimapChanged: (Bool) -> Void
+    /// Switches that only Classic listens to. The other looks hide them.
+    private var classicOnly: [UIView] = []
+    private var lookControl: UISegmentedControl?
+    private let packButton = UIButton(type: .system), packNote = UILabel()
     private var headerTop = NSLayoutConstraint()
 
     init(renderer: Renderer, onMinimapChanged: @escaping (Bool) -> Void) {
@@ -328,6 +332,24 @@ final class GraphicsSettingsViewController: UIViewController {
         scroll.addSubview(content)
 
         guard let renderer else { return }
+        Packs.onListChanged = { [weak self] in self?.showPacks() }
+        Packs.refresh()
+        let now = Look.id(of: renderer.look), four = Packs.all.filter { !$0.isOwn }
+        lookControl = addChoice(to: content, title: "Look", detail: "How the world is painted", options: four.map(\.info.name),
+                                chosen: four.firstIndex { $0.id == now } ?? UISegmentedControl.noSegment) { [weak self] in
+            self?.choose(four[$0])
+        }.control
+        // ---- Packs of one's own (#369) ----
+        var packs = UIButton.Configuration.gray()
+        packs.baseForegroundColor = .white; packs.cornerStyle = .medium
+        packButton.configuration = packs
+        packButton.showsMenuAsPrimaryAction = true
+        packButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        content.addArrangedSubview(settingsRow([settingsLabel(title: "My packs", detail: "Copy a look and change it"), packButton], widthForOneLine: 600))
+        packNote.font = .preferredFont(forTextStyle: .footnote); packNote.textColor = .systemYellow; packNote.numberOfLines = 0
+        content.addArrangedSubview(packNote)
+        showPacks()
+        renderer.onPackChanged = { [weak self] in self?.showPacks() }
         addToggle(to: content, title: "Waving foliage", detail: "Animated leaves and grass", key: "gfxFoliage", initial: renderer.gfxFoliage) {
             renderer.gfxFoliage = $0
         }
@@ -343,9 +365,9 @@ final class GraphicsSettingsViewController: UIViewController {
         addToggle(to: content, title: "World shadows", detail: "Terrain and building shadows", key: "gfxShadows", initial: renderer.gfxShadows) {
             renderer.gfxShadows = $0
         }
-        addToggle(to: content, title: "Soft shadows", detail: "Softer edges (heavier)", key: "gfxSoftShadows", initial: renderer.gfxSoftShadows) {
+        classicOnly.append(addToggle(to: content, title: "Soft shadows", detail: "Softer edges (heavier)", key: "gfxSoftShadows", initial: renderer.gfxSoftShadows) {
             renderer.gfxSoftShadows = $0
-        }
+        })
         addToggle(to: content, title: "Character shadows", detail: "Shadows below people and creatures", key: "gfxCharShadows", initial: renderer.gfxCharShadows) {
             renderer.gfxCharShadows = $0
         }
@@ -384,10 +406,11 @@ final class GraphicsSettingsViewController: UIViewController {
             renderer.gfxCelOutlineStr = value
             UserDefaults.standard.set(Double(value), forKey: "gfxCelOutlineStr")
         }
-        addSlider(to: content, title: "Material shine", value: renderer.gfxPBRStr, range: 0...1, step: 0.05, suffix: "") { value in
+        classicOnly.append(addSlider(to: content, title: "Material shine", value: renderer.gfxPBRStr, range: 0...1, step: 0.05, suffix: "") { value in
             renderer.gfxPBRStr = value
             UserDefaults.standard.set(Double(value), forKey: "gfxPBRStr")
-        }
+        })
+        hideWhatDoesNothing()
 
         let safe = view.safeAreaLayoutGuide
         let width = scroll.widthAnchor.constraint(equalToConstant: 720)
@@ -415,6 +438,11 @@ final class GraphicsSettingsViewController: UIViewController {
         headerTop.constant = max(12, view.windowButtons.height + 4)
     }
 
+    private func hideWhatDoesNothing() {
+        classicOnly.forEach { $0.isHidden = renderer?.look != nil }
+    }
+
+    @discardableResult
     private func addToggle(
         to stack: UIStackView,
         title: String,
@@ -422,7 +450,7 @@ final class GraphicsSettingsViewController: UIViewController {
         key: String,
         initial: Bool,
         apply: @escaping (Bool) -> Void
-    ) {
+    ) -> UIView {
         let label = settingsLabel(title: title, detail: detail)
         let control = RoomySwitch()
         control.isOn = initial
@@ -433,8 +461,77 @@ final class GraphicsSettingsViewController: UIViewController {
         }, for: .valueChanged)
         let row = settingsRow([label, control])
         stack.addArrangedSubview(row)
+        return row
     }
 
+    @discardableResult
+    private func addChoice(
+        to stack: UIStackView,
+        title: String,
+        detail: String,
+        options: [String],
+        chosen: Int,
+        apply: @escaping (Int) -> Void
+    ) -> (label: UIView, control: UISegmentedControl) {
+        let control = UISegmentedControl(items: options)
+        control.selectedSegmentIndex = chosen
+        control.apportionsSegmentWidthsByContent = true
+        control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
+        control.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
+        control.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        control.addAction(UIAction { [weak control] _ in
+            guard let control else { return }
+            apply(control.selectedSegmentIndex)
+        }, for: .valueChanged)
+        let label = settingsLabel(title: title, detail: detail)
+        stack.addArrangedSubview(settingsRow([label, control], widthForOneLine: 600))
+        label.isUserInteractionEnabled = true
+        return (label, control)
+    }
+
+    private func choose(_ pack: Pack) {
+        UserDefaults.standard.set(pack.id, forKey: Look.key)
+        Packs.gone = nil
+        renderer?.look = pack.look
+        hideWhatDoesNothing()
+        showPacks()
+    }
+
+    /// The button with the player's packs, and what is wrong with the one that is on.
+    private func showPacks() {
+        let now = Look.id(of: renderer?.look), own = Packs.all.filter(\.isOwn)
+        lookControl?.selectedSegmentIndex = Packs.all.filter { !$0.isOwn }.firstIndex { $0.id == now } ?? UISegmentedControl.noSegment
+        packButton.configuration?.title = own.first { $0.id == now }?.info.name ?? (own.isEmpty ? "Make My Own…" : "Choose…")
+        var items: [UIMenuElement] = own.map { pack in UIAction(title: pack.info.name, state: pack.id == now ? .on : .off) { [weak self] _ in self?.choose(pack) } }
+        items.append(UIAction(title: "Make My Own…", image: UIImage(systemName: "plus")) { [weak self] _ in self?.askForName() })
+        if !own.isEmpty {
+            items.append(UIAction(title: "Show My Packs", image: UIImage(systemName: "folder")) { _ in
+                if let files = URL(string: "shareddocuments://" + (Packs.ownHome.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "")) { UIApplication.shared.open(files) }
+            })
+        }
+        packButton.menu = UIMenu(children: items)
+        let wrong = Packs.told(now)
+        packNote.text = wrong.joined(separator: "\n")
+        packNote.isHidden = wrong.isEmpty
+    }
+
+    /// A copy of the look that is on, under a name of its own. It is on right away, so the first change shows.
+    private func askForName() {
+        let now = Packs.of(renderer?.look)
+        let ask = UIAlertController(title: "Make your own pack", message: "It starts as a copy of \(now.info.name). Give it a name. You find it in the Files app, under On My iPad, Blockfall, Packs.", preferredStyle: .alert)
+        ask.addTextField { $0.text = "My \(now.info.name)"; $0.clearButtonMode = .whileEditing }
+        ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        ask.addAction(UIAlertAction(title: "Make It", style: .default) { [weak self, weak ask] _ in
+            do { self?.choose(try Packs.copy(now, named: ask?.textFields?.first?.text ?? "")) } catch {
+                let sorry = UIAlertController(title: "The pack could not be made", message: error.localizedDescription, preferredStyle: .alert)
+                sorry.addAction(UIAlertAction(title: "OK", style: .default))
+                self?.present(sorry, animated: true)
+            }
+        })
+        present(ask, animated: true)
+    }
+
+    @discardableResult
     private func addSlider(
         to stack: UIStackView,
         title: String,
@@ -443,7 +540,7 @@ final class GraphicsSettingsViewController: UIViewController {
         step: Float,
         suffix: String,
         apply: @escaping (Float) -> Void
-    ) {
+    ) -> UIView {
         let valueLabel = UILabel()
         valueLabel.textColor = UIColor.systemYellow
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
@@ -472,6 +569,7 @@ final class GraphicsSettingsViewController: UIViewController {
         let label = settingsLabel(title: title, detail: "")
         let row = settingsRow([label, slider, valueLabel], widthForOneLine: 600)
         stack.addArrangedSubview(row)
+        return row
     }
 
     private func settingsLabel(title: String, detail: String) -> UILabel {

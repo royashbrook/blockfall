@@ -363,6 +363,66 @@ private func theBrakeItself(_ device: MTLDevice) -> Bool {
 // ---- the terminal like a player uses it ------------------------------------------
 
 extension UITests {
+    /// Packs are how the game looks and the terminal is how it works. Neither reaches the other.
+    func theTerminalInEveryPack(_ device: MTLDevice) {
+        begin("the terminal in every pack")
+        // What is written there has its own paper, so it can be read over the brightest and the
+        // darkest picture that any pack can make: WCAG wants 4.5.
+        func light(_ c: NSColor, over game: CGFloat) -> CGFloat {
+            let part = { (v: CGFloat) -> CGFloat in
+                let s = v * c.alphaComponent + game * (1 - c.alphaComponent)
+                return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * part(c.redComponent) + 0.7152 * part(c.greenComponent) + 0.0722 * part(c.blueComponent)
+        }
+        for game in [0, 0.5, 1] as [CGFloat] {
+            let paper = light(TerminalView.paper, over: game)
+            for (name, ink) in [("an answer", TerminalView.said), ("a line", TerminalView.typed), ("a mistake", TerminalView.wrong), ("a note", TerminalView.note)] {
+                let contrast = (light(ink, over: 0) + 0.05) / (paper + 0.05)
+                check(contrast >= 4.5, "\(name) over a picture of \(game): a contrast of \(contrast)")
+            }
+        }
+
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let renderer = app.renderer, let terminal = renderer.terminal else { check(false, "no game"); return }
+        let before = renderer.look
+        defer { renderer.look = before }
+        func frames(until done: () -> Bool) -> Bool {
+            let start = CACurrentMediaTime()
+            while !done(), CACurrentMediaTime() - start < 30 { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.004)) }
+            return done()
+        }
+        func answer(_ line: String) -> String {
+            let n = terminal.lines.count
+            terminal.type(line)
+            _ = frames { terminal.lines.count > n + 1 && terminal.status.busy == 0 }
+            return terminal.lines.dropFirst(n).filter { $0.kind != .typed }.map(\.text).joined(separator: " ")
+        }
+        for pack in Packs.four {
+            renderer.look = pack.look
+            check(frames { Packs.shown.first == pack.id }, "\(pack.id) must come")
+            check(terminal.status.changed == 0 && answer("list changed").contains("Nothing is changed"), "\(pack.id) must not change a number")
+            check(answer("gravity").hasPrefix("gravity = 28 "), "\(pack.id): gravity is gravity")
+        }
+        // Nothing that can be typed is about packs, and no number is either.
+        let on = Look.id(of: renderer.look), marks = Packs.four.map { Packs.mark($0.folder) }
+        for line in ["pack classic", "look fresh-morning", "set look 1", "set pack classic", "gfxLook = classic", "set jump 30", "reset all", "color off 2", "undo"] { _ = answer(line) }
+        check(Look.id(of: renderer.look) == on && Packs.four.map { Packs.mark($0.folder) } == marks, "no command may touch a pack")
+        for word in ["pack", "look", "gfx"] {
+            check(!terminal.complete("set \(word)").contains("\(word)."), "no number may be called \(word)")
+        }
+        // A pack that somebody wrote numbers of the game into.
+        do {
+            let mine = try Packs.copy(Packs.four[1], named: "Numbers")
+            defer { try? FileManager.default.removeItem(at: mine.folder.url); Packs.lookAgain() }
+            try Data("gravity: 1\njump: 100\nhurt: 0\n".utf8).write(to: mine.folder.url.appendingPathComponent("movement.txt"))
+            renderer.look = mine.look
+            check(frames { !(Packs.problems[mine.id] ?? []).isEmpty }, "the pack must say that it does not know these words")
+            check(terminal.status.changed == 0 && answer("gravity").hasPrefix("gravity = 28 "), "and the game goes on with its own numbers")
+        } catch { check(false, "a pack of one's own: \(error)") }
+    }
+
     /// Opens with the key left of 1, types, and closes with Esc.
     func theTerminal(_ device: MTLDevice) {
         begin("the terminal")

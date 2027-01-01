@@ -9,6 +9,7 @@ extension EntityRenderer {
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+    \(Renderer.lookCommon)
 
     struct CVert     { packed_float3 pos; packed_float3 normal; };
     // #180 horizon curvature fields:
@@ -18,7 +19,11 @@ extension EntityRenderer {
     //             without shipping the full viewProj: VP*(w + (0,dy,0,0)) = mvp*p + dy*vpYCol.
     struct EUniforms { float4x4 mvp; float4 color; float4x4 model; float4 camPosH; float4 vpYCol; float4 originXZ; };
     struct EOut      { float4 position [[position]]; float3 color; float shade; float sat;
-                       float3 worldPos; float3 worldNrm; };
+                       float3 worldPos; float3 worldNrm;
+    #if BF_LOOK > 0
+                       float3 rel;       // from the camera
+    #endif
+    };
 
     // #116 shared character-shadow uniforms (mirror EntityShadowUniforms in Swift).
     struct EShadowU  { float4 sunDirTime; float4 voxOrigin; float4 voxDims; float4 params; };
@@ -110,6 +115,9 @@ extension EntityRenderer {
         o.shade    = shade;
         o.sat      = u.color.w;   // -1.0 = emissive
         o.worldPos = wp.xyz + u.camPosH.xyz;
+    #if BF_LOOK > 0
+        o.rel = wp.xyz;
+    #endif
         // World-space face normal (model has no non-uniform shear that would need the inverse
         // transpose for our purposes (rotation + uniform-ish squash), good enough for a back-face
         // sun gate). Used only to early-out faces that point away from the sun.
@@ -117,16 +125,19 @@ extension EntityRenderer {
         return o;
     }
 
-    fragment float4 efmain(EOut in [[stage_in]],
-                           constant EShadowU& es [[buffer(2)]],
-                           texture3d<uint, access::read> occ      [[texture(0)]],
-                           texture3d<uint, access::read> occCoarse [[texture(1)]]) {
+    // What the light and the look need besides the surface itself, for every fragment below.
+    #if BF_LOOK == 0
+    #define ENT_LIGHT constant EShadowU& es [[buffer(2)]], texture3d<uint, access::read> occ [[texture(0)]], \\
+                      texture3d<uint, access::read> occCoarse [[texture(1)]]
+    #define ENT_PASS es, occ, occCoarse
+    static float4 entLit(EOut in, float open, constant EShadowU& es, texture3d<uint, access::read> occ,
+                         texture3d<uint, access::read> occCoarse) {
         // Emissive path: sat < 0 → output HDR color unmodified (glows in bloom). Glowing eyes
         // never receive shadow (they emit), exactly like the terrain's emissive-block skip.
         if (in.sat < 0.0) {
             return float4(in.color, 1.0);
         }
-        float3 c = in.color * in.shade;
+        float3 c = in.color * in.shade * open;
         // Dim desaturation: mix toward luminance by (1 - sat).
         float l = dot(c, float3(0.299, 0.587, 0.114));
         c = mix(float3(l), c, clamp(in.sat, 0.0, 1.0));
@@ -154,6 +165,16 @@ extension EntityRenderer {
         }
         return float4(c, 1.0);
     }
+    #else
+    #define ENT_LIGHT constant EShadowU& es [[buffer(2)]], texture3d<uint, access::read> occ [[texture(0)]], \\
+                      texture3d<uint, access::read> occCoarse [[texture(1)]], constant LkTable& K [[buffer(7)]], \\
+                      constant float4& boxAt [[buffer(8)]], texture3d<float> box [[texture(7)]]
+    #define ENT_PASS es, occ, occCoarse, K, boxAt, box
+    \(Renderer.lookEntity)
+    #endif
+    fragment float4 efmain(EOut in [[stage_in]], ENT_LIGHT) { return entLit(in, 1.0, ENT_PASS); }
+
+    \(EntityRenderer.figureShaders)
 
     // =====================================================================================
     // #116 GROUND CONTACT-SHADOW PASS (CAST, Part 2)

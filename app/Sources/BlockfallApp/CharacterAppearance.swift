@@ -140,13 +140,13 @@ struct CharacterAppearance: Equatable {
     func valueName(_ t: Trait) -> String {
         switch t {
         case .skin:      return "Tone \(skin + 1)"
-        case .shirt:     return "Colour \(shirt + 1)"
-        case .hairColor: return "Colour \(hairColor + 1)"
+        case .shirt:     return "Color \(shirt + 1)"
+        case .hairColor: return "Color \(hairColor + 1)"
         case .hairStyle: return CharacterAppearance.hairStyleNames[hairStyle % CharacterAppearance.hairStyleNames.count]
         case .nose:      return CharacterAppearance.noseNames[nose % CharacterAppearance.noseNames.count]
         case .mouth:     return CharacterAppearance.mouthNames[mouth % CharacterAppearance.mouthNames.count]
         case .eyeStyle:  return CharacterAppearance.eyeStyleNames[eyeStyle % CharacterAppearance.eyeStyleNames.count]
-        case .eyeColor:  return "Colour \(eyeColor + 1)"
+        case .eyeColor:  return "Color \(eyeColor + 1)"
         case .headShape: return CharacterAppearance.headShapeNames[headShape % CharacterAppearance.headShapeNames.count]
         case .bodyShape: return CharacterAppearance.bodyShapeNames[bodyShape % CharacterAppearance.bodyShapeNames.count]
         }

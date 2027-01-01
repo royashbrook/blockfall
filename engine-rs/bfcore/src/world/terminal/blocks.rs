@@ -189,6 +189,13 @@ impl<'c> World<'c> {
         let Some(mut big) = self.terminal.big.take() else { return true };
         while let Some(at) = big.chunks.pop() {
             let cc = Self::canon_chunk(at);
+            // Land on the way to the next village can only be made once a worker has found out
+            // what stands there. That can take seconds, and only a save waits for it.
+            if patience < std::time::Duration::MAX && self.trail.reaches(cc) && !self.store.is_resident(cc) && self.the_way().is_none() {
+                big.chunks.push(at);
+                self.terminal.big = Some(big);
+                return false;
+            }
             if let Some((old, new, changed)) = self.change_chunk(&mut big, at) {
                 big.changed += changed;
                 if matches!(big.work, Work::Paint { .. }) {

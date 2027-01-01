@@ -1325,8 +1325,7 @@ pub unsafe extern "C" fn bf_village_query(e: bf_engine, out: *mut bf_village_vie
         e.world.village_view_nearest()
     {
         view.anchor = bf_ivec3 { x: ax, y: 0, z: az };
-        // One thing at a time (#364): while villages have to wake, that is on the screen.
-        view.present = if e.world.waking_is_the_quest() { 2 } else { 1 };
+        view.present = 1;
         view.tier = tier;
         view.wood_cells = wood_cells.max(0) as u32;
         view.wood_total = wood_total.max(0) as u32;
@@ -1345,6 +1344,11 @@ pub unsafe extern "C" fn bf_village_query(e: bf_engine, out: *mut bf_village_vie
         };
         let n = want.len().min(15);
         view.want[..n].copy_from_slice(&want[..n]);
+    }
+    // One thing at a time (#364): while villages have to wake, that is on the screen.
+    match e.world.wake_step() {
+        0 => {}
+        step => view.present = step,
     }
     bf_result::BF_OK
 }
@@ -1494,6 +1498,26 @@ pub unsafe extern "C" fn bf_set_difficulty(e: bf_engine, difficulty: i32) {
     if e.world_ready {
         e.world.set_difficulty(difficulty);
     }
+}
+
+/// Light around a place, for what is not part of the land (#362). A pure read.
+#[no_mangle]
+pub unsafe extern "C" fn bf_light_box(e: bf_engine, origin: bf_ivec3, out: *mut u8, cap: u32) -> bf_result {
+    let Some(e) = engine_ref(e) else {
+        set_err("null engine");
+        return bf_result::BF_ERR_BAD_ARG;
+    };
+    if out.is_null() || (cap as usize) < crate::world::LIGHT_BOX_BYTES {
+        set_err("light box: no room");
+        return bf_result::BF_ERR_BAD_ARG;
+    }
+    if !e.world_ready {
+        return bf_result::BF_ERR_NOT_READY;
+    }
+    // SAFETY: the caller gives `cap` writable bytes at `out`, checked against the size above.
+    let out = std::slice::from_raw_parts_mut(out, cap as usize);
+    e.world.fill_light_box(IVec3 { x: origin.x, y: origin.y, z: origin.z }, out);
+    bf_result::BF_OK
 }
 
 // ---------------------------------------------------------------------------

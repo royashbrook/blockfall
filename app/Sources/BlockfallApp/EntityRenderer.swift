@@ -138,7 +138,11 @@ enum EntityPartShape: String {
 }
 
 final class EntityRenderer {
-    private let pipeline:   MTLRenderPipelineState
+    struct Shaders { let boxes, figures, outline: MTLRenderPipelineState }
+    /// Classic and the other looks, each made when it is first needed (see Renderer.ready).
+    var classicPipeline, lookPipeline: Shaders?
+    let figures: Figures
+    let cast: Cast
     private let cubeVB:     MTLBuffer
     let cubeIB:     MTLBuffer
     let indexCount: Int
@@ -217,6 +221,9 @@ final class EntityRenderer {
         var gaitSpeed:  Float   // smoothed ground speed (blocks/sec) for cadence
     }
     private var hist: [UInt64: EntityHist] = [:]
+    /// Counted from the start of the game: on a Mac that has been on for days, seconds since then no
+    /// longer fit a Float and everybody would move in jerks.
+    private static let began = CACurrentMediaTime()
     private var lastPrune: Float = 0
     /// Wall-clock time of the previous encode, to turn position deltas into speed.
     private var lastEncodeT: Float = -1
@@ -396,16 +403,28 @@ final class EntityRenderer {
     }
 
     // -----------------------------------------------------------------------
-    init(device: MTLDevice, colorFormat: MTLPixelFormat) {
+    /// Whose colours and light to use (#362). The encoder must have its table.
+    var look = Look.saved()
+
+    /// Takes most of a second at the first start, so never on the way of a frame.
+    static func shaders(_ device: MTLDevice, painted: Bool, colorFormat: MTLPixelFormat) -> (MTLLibrary, Shaders) {
         let lib: MTLLibrary
-        do { lib = try device.makeLibrary(source: EntityRenderer.shaderSource, options: nil) }
+        do { lib = try device.makeLibrary(source: EntityRenderer.shaderSource, options: Look.options(for: painted ? Look.plain : nil)) }
         catch { fatalError("entity shader compile failed: \(error)") }
         let pd = MTLRenderPipelineDescriptor()
         pd.vertexFunction   = lib.makeFunction(name: "evmain")
         pd.fragmentFunction = lib.makeFunction(name: "efmain")
         pd.colorAttachments[0].pixelFormat = colorFormat
         pd.depthAttachmentPixelFormat      = .depth32Float
-        pipeline = try! device.makeRenderPipelineState(descriptor: pd)
+        return (lib, Shaders(boxes: try! device.makeRenderPipelineState(descriptor: pd), figures: Figures.shaders(device, lib, colorFormat: colorFormat),
+                             outline: Figures.shaders(device, lib, colorFormat: colorFormat, outline: true)))
+    }
+
+    init(device: MTLDevice, colorFormat: MTLPixelFormat) {
+        let (lib, first) = EntityRenderer.shaders(device, painted: look != nil, colorFormat: colorFormat)
+        if look == nil { classicPipeline = first } else { lookPipeline = first }
+        figures = Figures(device)
+        cast = Cast(figures)
 
         // Unit cube centered at origin: 24 verts (pos.xyz + normal.xyz), 36 indices.
         var verts: [Float] = []
@@ -531,11 +550,13 @@ final class EntityRenderer {
         let camRel = SIMD3<Float>(camPosH.x, camPosH.y, camPosH.z)
         let vpRel = viewProj * EntityRenderer.trans(camRel)
 
-        enc.setRenderPipelineState(pipeline)
+        let shaders = (look == nil ? classicPipeline : lookPipeline)!
+        enc.setRenderPipelineState(shaders.boxes)
         // Restore opaque write-enabled depth: the ground-shadow pass above leaves a no-write state
         // bound, which would let face parts show through the head from behind (#116 regression).
         enc.setDepthStencilState(bodyDepth)
         enc.setVertexBuffer(cubeVB, offset: 0, index: 0)
+        enc.setCullMode(.back)      // whatever was drawn before may have left it another way
         boundPartShape = .box
         // Bind shadow uniforms + occupancy once for all cubes this encode (RECEIVE pass, Part 1).
         var su = curShadow
@@ -543,7 +564,7 @@ final class EntityRenderer {
         if let o = curOcc       { enc.setFragmentTexture(o, index: 0) }
         if let oc = curOccCoarse { enc.setFragmentTexture(oc, index: 1) }
 
-        let t = animationTime ?? Float(CACurrentMediaTime())
+        let t = animationTime ?? Float(CACurrentMediaTime() - EntityRenderer.began)
         let deterministicHarness = animationTime != nil
 
         // Periodically prune stale history so the dictionary can't grow without
@@ -725,6 +746,7 @@ final class EntityRenderer {
                 }
             }
 
+            if cast.play(e, at: posRel, phase: phase, hash: phaseHash, squash: squash, in: self) { continue }
             switch e.kind {
             case 0:  drawKind0(enc: enc, viewProj: vpRel, e: e, pos: posRel, phase: phase, hash: phaseHash, squash: squash)
             case 1:  drawKind1(enc: enc, viewProj: vpRel, e: e, pos: posRel, phase: phase, hash: phaseHash, squash: squash)
@@ -783,6 +805,10 @@ final class EntityRenderer {
             curEntityMoving = false
             curPlayerAppearance = nil
         }
+        enc.setDepthStencilState(bodyDepth)
+        let done = figures.draw(enc, viewProj: vpRel, camPosH: camPosH, with: shaders, stuff: Packs.of(look).stuff)
+        lastBodyPartDraws += done.calls
+        lastBodyTriangles += done.triangles
     }
 
 

@@ -28,6 +28,7 @@ Open the DMG, drag Blockfall to Applications, then launch it normally.
 | Action | Control |
 | --- | --- |
 | Move / look | WASD / mouse |
+| Walk or run | R switches, or hold Ctrl to run |
 | Jump / descend | Space / Shift |
 | Mine / place | Hold left click / right click |
 | Hotbar | 1–6 |

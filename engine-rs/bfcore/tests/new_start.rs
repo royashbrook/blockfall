@@ -95,8 +95,41 @@ fn problems(seed: u64) -> Vec<String> {
     }
     let (dx, dz) = (round(ax, bx) as f32, round(az, bz) as f32);
     let off = (dx.atan2(dz) - yaw + 9.42478).rem_euclid(6.28319) - 3.14159;
-    if off.abs() > 0.3 {
+    if off.abs() > 0.9 {
         bad.push(format!("looks {off:.1} away from the village"));
+    }
+    // What the eyes see, a fan of rays: something of the village, and nothing in the face.
+    let (px, py, pz, yaw) = w.get_player();
+    let (mut houses, mut close, mut rays) = (0, 0, 0);
+    for (v, h) in (-14..=14).step_by(2).flat_map(|v| (-22..=22).step_by(2).map(move |h| (v, h))) {
+        let (a, p) = (yaw + h as f32 * 0.035, -0.25 + v as f32 * 0.035);
+        rays += 1;
+        for s in 1..300 {
+            let s = s as f32 * 0.25;
+            let at = |v: f32| v.floor() as i32;
+            let (x, y, z) = (at(px + a.sin() * p.cos() * s) & 32767, at(py + p.sin() * s), at(pz + a.cos() * p.cos() * s) & 32767);
+            if w.debug_collide_solid(x, y, z) {
+                let up = y > worldgen_surface_height(x, z, seed);
+                houses += i32::from(up && ![21, 22, 49].contains(&w.debug_block_at(x, y, z)));
+                close += i32::from(up && s < 2.5);
+                break;
+            }
+        }
+    }
+    if houses * 100 < rays {
+        bad.push(format!("sees nothing of the village: {houses} of {rays} looks"));
+    }
+    if close * 4 > rays {
+        bad.push("something right in the face".into());
+    }
+    // The middle of the picture is free for the first steps: no trunk or rock across the village.
+    for (a, s) in (-4..=4).flat_map(|h| (4..=14).map(move |s| (yaw + h as f32 * 0.1, s as f32 * 0.25))) {
+        let (x, z) = (((px + a.sin() * s).floor() as i32) & 32767, ((pz + a.cos() * s).floor() as i32) & 32767);
+        let top = worldgen_surface_height(x, z, seed);
+        if (1..=3).any(|up| w.debug_collide_solid(x, top + up, z)) {
+            bad.push(format!("something stands {s} blocks ahead"));
+            break;
+        }
     }
     // Trees, water and a path close by.
     let mut near = [false; 3];
@@ -123,8 +156,11 @@ fn problems(seed: u64) -> Vec<String> {
     // And the way in can be walked, without a jump off anything or a wall to climb.
     let mut input: bf_frame_input = unsafe { std::mem::zeroed() };
     input.move_forward = 1.0;
-    for _ in 0..200 {
+    for _ in 0..400 {
         let before = w.get_player();
+        // Straight to the middle, wherever the player looks at first.
+        let to = (round(ax, before.0 as i32) as f32).atan2(round(az, before.2 as i32) as f32);
+        input.look_yaw_delta = (to - before.3 + 9.42478).rem_euclid(6.28319) - 3.14159;
         w.update(&input, 0.05);
         let now = w.get_player();
         input.jump = u8::from((now.0 - before.0).hypot(now.2 - before.2) < 0.1);

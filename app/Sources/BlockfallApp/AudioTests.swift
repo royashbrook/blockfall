@@ -120,8 +120,8 @@ final class AudioTests {
     /// #364 a note for each of seven torches, each higher than the last, and a tune with the 8th.
     private func wakingAVillage() {
         let tunes = GameAudio(offline: true).makeWakeTunes()
-        check(tunes.count == 8, "seven notes and a tune, not \(tunes.count)")
-        guard tunes.count == 8 else { return }
+        check(tunes.count == 9, "seven notes, a tune and a short one, not \(tunes.count)")
+        guard tunes.count == 9 else { return }
         var pitch: [Int] = []
         for (i, tune) in tunes.enumerated() {
             guard let samples = tune.floatChannelData?[0] else { continue }
@@ -135,6 +135,8 @@ final class AudioTests {
         check(pitch == pitch.sorted() && Set(pitch).count == 7, "every note must be higher: \(pitch)")
         let seconds = Double(tunes[7].frameLength) / 44_100
         check(seconds > 3 && seconds < 8, "the tune takes \(seconds) seconds")
+        let short = Double(tunes[8].frameLength) / 44_100
+        check(short > 0.6 && short < 1.6, "the short one takes \(short) seconds")
         print("audiotest: waking a village, \(seconds) seconds of music")
     }
 

@@ -28,7 +28,6 @@ fn world(gen: Option<TerrainGen>) -> W {
     w
 }
 
-/// A meadow, 80 blocks wide, with the grass at 7 and the player in the air above it.
 /// With the normal number it is the old sum, to the last bit.
 #[test]
 fn a_monster_reaches_as_far_as_ever() {
@@ -41,6 +40,7 @@ fn a_monster_reaches_as_far_as_ever() {
     assert!(World::in_reach(&far, 9.9, 10.2) && !World::in_reach(&far, 9.9, 10.4));
 }
 
+/// A meadow, 80 blocks wide, with the grass at 7 and the player in the air above it.
 pub(super) fn flat() -> W {
     let mut w = world(None);
     w.generate_test_world();
@@ -200,6 +200,7 @@ fn what_it_does(name: &str) -> (f64, fn() -> W, Look, Ordering) {
         "game.speed" => (8.0, flat, |w| { run(w, &idle(), 1.0); w.world_clock }, Greater),
         "sun.waits" => (0.0, flat, |w| {
             w.first_village = Some((0, 0));
+            w.active_quest = w.first_quest(); // to wake it
             w.world_clock = World::clock_for_phase(0.7);
             w.hold_the_sun();
             w.world_clock
@@ -476,6 +477,15 @@ fn what_it_does(name: &str) -> (f64, fn() -> W, Look, Ordering) {
             f64::from(w.colour_at(22.5, 0.5))
         }, Greater),
         "safe.near" => (5.0, flat, |w| f64::from(u8::from(w.is_safe(1030, 1000))), Less),
+        "safe.things" => (5.0, flat, |w| {
+            w.villages.insert((200, 200), VillageState { lights: 1, torches: vec![(200, 200)], ..VillageState::default() });
+            f64::from(u8::from(w.is_safe(210, 200)))
+        }, Less),
+        "sparks.reach" => (5.0, flat, |w| {
+            (w.pos, w.yaw, w.pitch) = (V3::new(8.5, 9.6, 8.5), 0.0, 0.0);
+            w.sparks_at = Some(IVec3 { x: 8, y: 8, z: 30 });
+            f64::from(u8::from(w.sparks_in_view().is_some()))
+        }, Less),
         "boss.far" => (5.0, flat, |w| { w.pos = V3::new(1030.0, 9.0, 1000.0); f64::from(u8::from(w.boss_may_come())) }, Greater),
         _ => panic!("nothing here shows what the number {name} does"),
     }
