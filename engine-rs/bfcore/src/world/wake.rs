@@ -23,6 +23,11 @@ const WAVE_EDGE: f32 = 6.0;
 /// Whoever is farther from a village than this does not see its wave.
 const WAVE_SEEN: i32 = 256;
 const CHEER_SECONDS: f32 = 16.0;
+/// How high the sparks rise, from how far a torch can be put there, and from how close the
+/// screen says how to do that.
+const SPARKS_HIGH: f32 = 5.0;
+const SPARKS_REACH: f32 = 48.0;
+const SPARKS_NEAR: f32 = 32.0;
 /// Until the first village is awake the sun stops here, in the afternoon.
 const LATEST_PHASE: f32 = 0.40;
 /// The arc of the quests that only a world that begins grey has.
@@ -339,10 +344,6 @@ impl<'c> World<'c> {
 
     // ---- what to do next -----------------------------------------------------
 
-    pub(crate) fn waking_is_the_quest(&self) -> bool {
-        self.village_to_wake().is_some()
-    }
-
     /// The village the player is to wake now, while that is what the quest asks.
     pub(super) fn village_to_wake(&self) -> Option<(i32, i32)> {
         let quest = self.extra?.quests().get(self.active_quest).filter(|q| q.arc == WAKE_ARC && !self.all_quests_done)?;
@@ -433,6 +434,79 @@ impl<'c> World<'c> {
         self.sparks_at = next(true).or_else(|| next(false));
     }
 
+    /// Where a torch goes that is aimed at the sparks themselves, however high: to the ground
+    /// below them. Not through a wall or a hill.
+    pub(super) fn sparks_in_view(&self) -> Option<IVec3> {
+        let p = self.sparks_at?;
+        let there = self.block_at(p);
+        if there != AIR && !Self::is_plant(there) {
+            return None;
+        }
+        let d = self.interaction_dir();
+        let (x, z) = (Self::wrap_signed_f(p.x as f32 + 0.5 - self.pos.x), Self::wrap_signed_f(p.z as f32 + 0.5 - self.pos.z));
+        // Where the view comes closest to them.
+        let t = (x * d.x + z * d.z) / (d.x * d.x + d.z * d.z).max(1e-6);
+        let up = self.pos.y + d.y * t - p.y as f32;
+        let beside = (d.x * t - x).hypot(d.z * t - z);
+        if !(0.0..=SPARKS_REACH).contains(&t) || beside > 1.0 + t * 0.03 || !(-0.5..=SPARKS_HIGH + 1.0).contains(&up) {
+            return None;
+        }
+        let wall = |c: IVec3| {
+            let to = |a: i32, b: f32| Self::wrap_signed_f(a as f32 + 0.5 - b);
+            to(c.x, self.pos.x) * d.x + (c.y as f32 + 0.5 - self.pos.y) * d.y + to(c.z, self.pos.z) * d.z
+        };
+        (!self.has_target || wall(self.target) > t - 1.5).then_some(p)
+    }
+
+    /// What to say instead when a torch that a sleeping village still needs is about to go where
+    /// it does not help. Nobody runs out of torches that way. Whoever has more than that can put
+    /// them anywhere, and so can everyone once the villages are awake.
+    pub(super) fn keep_this_torch(&self, place: IVec3) -> Option<&'static str> {
+        let village = self.village_to_wake().filter(|_| self.mode == bf_game_mode::BF_MODE_SURVIVAL)?;
+        if self.torch_helps(place) {
+            return None;
+        }
+        let lights = self.villages.get(&village).map_or(0, |v| v.lights);
+        let needed = i32::from(Self::VILLAGE_WARD_LIGHTS.saturating_sub(lights));
+        let have = self.inv.as_ref().map_or(0, |inv| i32::from(inv.count_item(self.item_id_by_name("torch"))));
+        (have <= needed).then_some(if self.sparks_at.is_some() {
+            "Not there! Put your torch where the gold sparks fly."
+        } else {
+            "Keep your torches for the next village!"
+        })
+    }
+
+    /// Does a torch at this place bring back colour?
+    fn torch_helps(&self, place: IVec3) -> bool {
+        let near = worldgen::worldgen_settlement_near(place.x, place.z, TORCH_REACH, self.seed);
+        near.is_some_and(|(_, ax, az)| !self.is_awake((Self::wrap_block(ax), Self::wrap_block(az))))
+    }
+
+    /// A torch does not go into the player. Whoever stands in the sparks puts it beside them.
+    pub(super) fn beside_the_player(&self, place: IVec3) -> Option<IVec3> {
+        let d = self.interaction_dir();
+        let mut around = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+        let ahead = |&(x, z): &(i32, i32)| -(x as f32 * d.x + z as f32 * d.z) / (x as f32).hypot(z as f32);
+        around.sort_by(|a, b| ahead(a).total_cmp(&ahead(b)));
+        around.into_iter().flat_map(|(x, z)| [0, 1, -1].map(|y| Self::canon_block(IVec3 { x: place.x + x, y: place.y + y, z: place.z + z }))).find(|&p| {
+            let here = self.block_at(p);
+            (here == AIR || Self::is_plant(here)) && Self::solid_block(self.block_at(IVec3 { y: p.y - 1, ..p })) && !self.voxel_in_player_box(p)
+        })
+    }
+
+    /// 0: the quest is another one. 2: the next torch goes to sparks close by. 3: they are
+    /// still a walk away.
+    pub(crate) fn wake_step(&self) -> u8 {
+        let near = |p: IVec3| {
+            Self::wrap_signed_f(p.x as f32 - self.pos.x).hypot(Self::wrap_signed_f(p.z as f32 - self.pos.z)) < SPARKS_NEAR
+        };
+        match self.village_to_wake() {
+            None => 0,
+            Some(_) if self.sparks_at.is_some_and(near) => 2,
+            Some(_) => 3,
+        }
+    }
+
     /// The gold marker: at the sparks, or from far away at the village, loaded or not.
     pub(super) fn fill_wake_target(&self, out: &mut bf_quest_target) -> bool {
         let Some(village) = self.village_to_wake() else { return false };
@@ -465,7 +539,7 @@ impl<'c> World<'c> {
                 let up = (t * 0.45 + i as f32 / 14.0).fract();
                 let turn = i as f32 * 2.4 + t * 1.6;
                 let wide = 0.45 * (1.0 - up * 0.6);
-                let at = V3::new(p.x as f32 + 0.5 + turn.cos() * wide, p.y as f32 + up * 5.0, p.z as f32 + 0.5 + turn.sin() * wide);
+                let at = V3::new(p.x as f32 + 0.5 + turn.cos() * wide, p.y as f32 + up * SPARKS_HIGH, p.z as f32 + 0.5 + turn.sin() * wide);
                 bits.push((at, gold, 0.17 * (1.0 - up * 0.7)));
             }
         } else if let Some(v) = self.village_to_wake() {

@@ -39,6 +39,7 @@ final class UITests: NSObject {
             onePress(device)
             readingStopsTheClock(device)
             wholeMessages()
+            theHintFits()
             whatVillagersSay()
             pauseMenu(device)
             characterEditor(device)
@@ -554,6 +555,21 @@ final class UITests: NSObject {
             let short = ink(30), long = ink(Int(BF_MESSAGE_BYTES) - 1)
             // Four times the letters. The frame around them is gold too, so a little less.
             check(short > 100 && Double(long) > Double(short) * 2.8, "\(Int(w)), text \(scale): \(long) dots for 127 letters, \(short) for 30")
+        }
+    }
+
+    /// #364: how to put down a torch is there where one goes, and not on the way to the next village.
+    private func theHintFits() {
+        begin("the hint fits")
+        let hud = HUDView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        var state = bf_hud_state(), village = bf_village_view()
+        state.hotbar.1 = bf_hud_slot(item: 24, count: 8, durability: 0xFFFF, _pad: 0)
+        for (present, slot, step) in [(2, 1, TorchStep.place), (2, 0, .hold(slot: 1)), (3, 1, nil), (1, 1, nil)] as [(UInt8, UInt8, TorchStep?)] {
+            village.present = present
+            state.selected_slot = slot
+            hud.setVillage(village)
+            hud.update(from: state)
+            check(hud.torchStep == step, "\(present), slot \(slot): \(String(describing: hud.torchStep))")
         }
     }
 

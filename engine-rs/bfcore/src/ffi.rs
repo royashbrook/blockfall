@@ -1320,8 +1320,7 @@ pub unsafe extern "C" fn bf_village_query(e: bf_engine, out: *mut bf_village_vie
         e.world.village_view_nearest()
     {
         view.anchor = bf_ivec3 { x: ax, y: 0, z: az };
-        // One thing at a time (#364): while villages have to wake, that is on the screen.
-        view.present = if e.world.waking_is_the_quest() { 2 } else { 1 };
+        view.present = 1;
         view.tier = tier;
         view.wood_cells = wood_cells.max(0) as u32;
         view.wood_total = wood_total.max(0) as u32;
@@ -1340,6 +1339,11 @@ pub unsafe extern "C" fn bf_village_query(e: bf_engine, out: *mut bf_village_vie
         };
         let n = want.len().min(15);
         view.want[..n].copy_from_slice(&want[..n]);
+    }
+    // One thing at a time (#364): while villages have to wake, that is on the screen.
+    match e.world.wake_step() {
+        0 => {}
+        step => view.present = step,
     }
     bf_result::BF_OK
 }

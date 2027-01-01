@@ -241,7 +241,7 @@ final class HUDView: UIView {
         guard wakingVillage, !inventoryVisible else { return "" }
         switch TorchStep(hotbar: hotbar, selected: selected) {
         case .place: return "Tap the ground to put down a torch"
-        case .hold: return "Tap your torches down here"
+        case .hold: return "Tap your torches at the bottom"
         case .make: return "Open PACK and make more torches"
         }
     }

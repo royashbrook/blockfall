@@ -125,3 +125,183 @@ fn a_new_world_is_made_in_no_time() {
     assert!(new < old * 2 + 200, "five new worlds {new} ms, beside a city {old} ms");
 }
 
+// ---- torches ----------------------------------------------------------------------
+
+/// From the start in every direction, near and far: a torch counts, or it stays in hand.
+#[test]
+fn no_torch_is_ever_wasted() {
+    let (mut kept, mut said) = (0, String::new());
+    for seed in LOST_A_TORCH {
+        let g = survival("wasted", seed);
+        let v = village(&g);
+        let (x, y, z, _) = g.w().get_player();
+        for turn in 0..36 {
+            for down in [-12, -8, -5, -3, -1, 1] {
+                hold(&g, "torch", 1);
+                g.w().debug_set_village_lights(v.0, v.1, 0);
+                g.w().debug_set_camera(x, y, z, turn as f32 * 0.1745, down as f32 / 57.3);
+                g.w().update(&idle(), 0.001);
+                click(&g, bf_action_kind::BF_ACT_PLACE);
+                let at = format!("seed {seed}, turned {turn}0, {down} up");
+                assert_eq!(torches(&g), i32::from(lights(&g) == 0), "{at}: a torch is gone for nothing");
+                if torches(&g) == 1 && g.w().debug_ach_toast().contains("sparks") {
+                    kept += 1;
+                    said = g.w().debug_ach_toast().into();
+                }
+                if torches(&g) == 0 { clean_up(&g); }
+            }
+        }
+        end(g);
+    }
+    assert!(kept > 0, "it must say why the torch stays");
+    assert_eq!(said, "Not there! Put your torch where the gold sparks fly.");
+}
+
+/// The new torches are for the next village, not for the way there. Whoever makes more has
+/// them for anything.
+#[test]
+fn the_torches_for_the_next_village_last() {
+    let g = survival("next", SEED);
+    let v = village(&g);
+    wake(&g);
+    let (x, z) = ((v.0 + 90) & 32767, v.1);
+    let put = |n: i32| {
+        g.w().debug_set_camera(x as f32 + 0.5, worldgen_surface_height(x, z, SEED) as f32 + 4.0, z as f32 + 0.5 + n as f32, 0.0, -1.5);
+        g.w().update(&idle(), 0.001);
+        click(&g, bf_action_kind::BF_ACT_PLACE);
+    };
+    hold(&g, "torch", 8);
+    put(0);
+    assert_eq!(torches(&g), 8, "it says {}", g.w().debug_ach_toast());
+    assert!(g.w().debug_ach_toast().contains("Put your torch where") || g.w().debug_ach_toast().contains("for the next village"));
+    hold(&g, "torch", 10);
+    for n in 0..4 { put(n * 2); }
+    assert_eq!(torches(&g), 8, "two were left over");
+    end(g);
+}
+
+/// Whoever aims at the sparks gets the torch under them, however high they aim.
+#[test]
+fn aiming_at_the_sparks_is_enough() {
+    let (mut hit, mut all) = (0, 0);
+    for seed in [24, 36071, 4242, SEED] {
+        let g = survival("aim", seed);
+        let v = village(&g);
+        for away in [0.0, 1.0, 4.0, 7.0, 12.0f32] {
+            for up in 0..=4 {
+                // From the middle of the village, where no house is in between.
+                let (mx, my, mz, _) = marker(&g).unwrap();
+                let (sx, sz) = (v.0 as f32, v.1 as f32);
+                let len = (sx - mx).hypot(sz - mz);
+                let (x, z) = (mx + (sx - mx) / len * away, mz + (sz - mz) / len * away);
+                let y = worldgen_surface_height(x.floor() as i32 & 32767, z.floor() as i32 & 32767, seed) as f32 + 2.62;
+                let pitch = if away < 0.5 { -1.5 } else { (my + up as f32 + 0.3 - y).atan2(away) };
+                hold(&g, "torch", 8);
+                g.w().debug_set_village_lights(v.0, v.1, 0);
+                g.w().debug_set_camera(x, y, z, (mx - x).atan2(mz - z), pitch);
+                g.w().update(&idle(), 0.001);
+                let stuck = g.w().debug_player_collides();
+                click(&g, bf_action_kind::BF_ACT_INTERACT);
+                let counted = lights(&g) == 1;
+                assert_eq!(torches(&g), if counted { 7 } else { 8 }, "seed {seed}, {away} away, {up} up");
+                assert!(stuck || !g.w().debug_player_collides(), "a torch went into the player");
+                all += 1;
+                hit += i32::from(counted);
+                clean_up(&g); // or the next one finds something there
+            }
+        }
+        end(g);
+    }
+    assert!(hit * 10 >= all * 9, "{hit} of {all} clicks at the sparks put a torch down");
+}
+
+/// It goes where the player points, also when something grows there. A flower does not go on
+/// a flower, and is not used up either.
+#[test]
+fn plants_make_way_for_a_torch() {
+    let g = survival("plants", SEED);
+    let (px, _, pz, _) = g.w().get_player();
+    let (x, z) = (px as i32 + 3, pz as i32);
+    let y = worldgen_surface_height(x, z, SEED) + 1;
+    let put = |name: &str, on: &str| {
+        hold(&g, name, 5);
+        g.w().debug_edit(x, y, z, g.w().block_id_by_name(on));
+        for d in 1..4 { g.w().debug_edit(x, y + d, z, 0); }
+        g.w().debug_set_camera(x as f32 + 0.5, y as f32 + 4.0, z as f32 + 0.5, 0.0, -1.55);
+        g.w().update(&idle(), 0.001);
+        click(&g, bf_action_kind::BF_ACT_PLACE);
+        let left = g.w().debug_item_count(g.w().debug_item_id(name));
+        (left, g.w().debug_block_at(x, y, z), g.w().debug_block_at(x, y + 1, z))
+    };
+    for plant in ["tall_grass_block", "flower_red", "pebble"] {
+        assert_eq!(put("torch", plant), (4, g.w().block_id_by_name("torch"), 0), "a torch on {plant}");
+    }
+    let yellow = g.w().block_id_by_name("flower_yellow");
+    assert_eq!(put("flower_red", "flower_yellow"), (5, yellow, 0), "a flower on a flower");
+    end(g);
+}
+
+/// A friend who stands between the player and the ground does not swallow the click.
+#[test]
+fn a_friendly_animal_is_not_in_the_way() {
+    let g = survival("friend", SEED);
+    let w = g.w();
+    // At the first sparks: from there a torch counts in every direction.
+    let (x, y, z, _) = marker(&g).unwrap();
+    let y = y - 1.0;
+    let mut done = 0;
+    let look = || frame(&g, |f, _| text(&f.hud.look_name));
+    for down in [0.32f32, 0.27, 0.22, 0.17] {
+        w.debug_clear_creatures();
+        hold(&g, "torch", 8);
+        w.debug_set_camera(x, y + 2.62, z, std::f32::consts::FRAC_PI_2, -down);
+        w.update(&idle(), 0.001);
+        if look().is_empty() { continue; } // only sky there
+        w.debug_clear_creatures();
+        w.debug_spawn_named("river_fox"); // five steps ahead
+        // The first click makes a friend, the next one puts the torch down.
+        w.update(&idle(), 0.001);
+        if !look().to_lowercase().contains("fox") { continue; }
+        click(&g, bf_action_kind::BF_ACT_INTERACT);
+        w.update(&idle(), 0.001);
+        if torches(&g) != 8 || !look().to_lowercase().contains("fox") { continue; }
+        let v = village(&g);
+        w.debug_set_village_lights(v.0, v.1, 0);
+        click(&g, bf_action_kind::BF_ACT_INTERACT);
+        assert_eq!((torches(&g), lights(&g)), (7, 1), "the friend swallowed the click");
+        done += 1;
+    }
+    assert!(done > 0, "control: a fox in view");
+    end(g);
+}
+
+// ---- what the screen says ----------------------------------------------------------
+
+/// The hint for a torch is there where a torch goes, and not on the long way.
+#[test]
+fn the_hint_fits_the_moment() {
+    let g = survival("hint", SEED);
+    let (mx, my, mz, label) = marker(&g).unwrap();
+    assert_eq!(label, "Torch");
+    g.w().debug_set_camera(mx + 6.5, my + 2.0, mz + 0.5, 0.0, 0.0);
+    play(&g, 0.2);
+    assert_eq!(step(&g), 2, "beside the sparks");
+    wake(&g);
+    assert_eq!(step(&g), 3, "the next village is far away");
+    let v = village(&g);
+    let (nx, nz) = worldgen_village_near(v.0, v.1, 4000, SEED, |at| at == v).unwrap();
+    g.w().debug_set_camera(nx as f32 + 12.5, worldgen_surface_height(nx, nz, SEED) as f32 + 8.0, nz as f32 + 0.5, 0.0, 0.0);
+    play(&g, 6.0);
+    let (_, ax, az) = worldgen_settlement_near(nx, nz, 160, SEED).unwrap();
+    for n in 0..8 {
+        assert_eq!(step(&g), 2, "torch {n} in the next one");
+        g.w().debug_place_torch(ax - 20 + n * 6, worldgen_surface_height(ax - 20 + n * 6, az + 12, SEED) + 1, az + 12);
+        play(&g, 0.1);
+        if let Some((x, y, z, _)) = marker(&g) { g.w().debug_set_camera(x + 4.5, y + 3.0, z + 0.5, 0.0, 0.0); }
+        play(&g, 0.1);
+    }
+    play(&g, 14.0);
+    assert!(step(&g) < 2, "after that the village itself is on the screen, and other quests");
+    end(g);
+}
+

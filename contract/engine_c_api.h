@@ -706,8 +706,9 @@ BF_API void bf_chest_close(bf_engine e);
  * ------------------------------------------------------------------------ */
 typedef struct bf_village_view {
     bf_ivec3 anchor;          /* settlement anchor: x in .x, z in .z, .y = 0   */
-    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0), 2 = in range, */
-                              /* but the quest is to wake one: don't show this now (v32) */
+    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0). Not to be   */
+                              /* shown while the quest is to wake one (v32): 2 = the next */
+                              /* torch goes somewhere close by, 3 = it is a walk away     */
     uint8_t  tier;            /* 0 none, 1 wood, 2 stone, 3 iron (complete)    */
     uint8_t  lights;          /* nearby torches counted toward the 8-light ward */
     uint8_t  ward_active;     /* 1 once the ward has restored the settlement    */

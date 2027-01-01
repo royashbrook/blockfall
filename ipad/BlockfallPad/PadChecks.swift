@@ -417,6 +417,10 @@ enum PadChecks {
         case "play": return { [game.hud] }
         case "wake":
             fill(&state.quest_objective, "Put a torch where the gold sparks fly.")
+            village.present = 3
+            game.hud.setVillage(village)
+            refill()
+            check(!says("Tap ", in: game.hud), "no word about torches while there is a walk ahead")
             village.present = 2
             game.hud.setVillage(village)
             game.hud.setPeers([

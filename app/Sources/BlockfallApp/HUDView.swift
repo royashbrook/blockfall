@@ -130,7 +130,7 @@ final class HUDView: NSView {
         if changed { needsDisplay = true }
     }
 
-    /// #364 what to press next, while there is a village to wake.
+    /// #364 what to press next, while the next torch goes somewhere close by.
     var torchStep: TorchStep? {
         guard villageView?.present == 2 else { return nil }
         let items = withUnsafeBytes(of: hud.hotbar) { $0.bindMemory(to: bf_hud_slot.self).map(\.item) }
@@ -897,12 +897,16 @@ final class HUDView: NSView {
         // While a village is to be woken these say which buttons that takes, bigger (#364).
         if let step = torchStep {
             ghAttrs = hintAttrsFor(fs(16))
-            guideHint = "Walk: W A S D     Look: move the mouse"
+            guideHint = "Walk: W A S D    Jump: Space    Look: mouse"
             switch step {
             case .place: questHint = "Put down a torch: right mouse button"
             case .hold(let slot): questHint = "Hold your torches: press \(slot + 1)"
             case .make: questHint = "Make more torches: press E"
             }
+        } else if villageView?.present == 3 {
+            ghAttrs = hintAttrsFor(fs(16))
+            guideHint = "Walk: W A S D     Jump: Space"
+            questHint = "Go to the gold marker"
         }
         // #194: bottom-LEFT so they never sit under the corner minimap (#187).
         let qhSz = (questHint as NSString).size(withAttributes: ghAttrs)
