@@ -152,12 +152,12 @@ impl<'c> World<'c> {
             // old saves still load and new saves resume at the exact world time.
             buf.extend_from_slice(b"BFTM");
             buf.extend_from_slice(&self.world_clock.to_le_bytes());
-            // #364: this world began grey, in this village.
-            if let Some((x, z)) = self.first_village {
-                buf.extend_from_slice(b"BFGV");
-                buf.extend_from_slice(&x.to_le_bytes());
-                buf.extend_from_slice(&z.to_le_bytes());
-            }
+            // #364: this world began grey, in this village. Or it did not, and says so, so that
+            // a missing end of the file is noticed.
+            let (x, z) = self.first_village.unwrap_or(BEGAN_IN_COLOUR);
+            buf.extend_from_slice(b"BFGV");
+            buf.extend_from_slice(&x.to_le_bytes());
+            buf.extend_from_slice(&z.to_le_bytes());
             files.push(("world.meta".into(), buf));
         }
         {
@@ -302,18 +302,25 @@ impl<'c> World<'c> {
             }
         }
         let colours = r.whole();
+        let (mut clock_read, mut began) = (false, None);
         // #263: BFTM is an optional trailer. Saves written before it simply keep
         // the fresh-world clock, while corrupt/non-finite clocks are ignored.
         if r.trailer(b"BFTM") {
             if let Some(clock) = r.f64().filter(|clock| clock.is_finite() && *clock >= 0.0) {
                 self.world_clock = clock;
             }
+            clock_read = r.whole();
             if r.trailer(b"BFGV") {
-                self.first_village = r.i32().zip(r.i32());
+                began = r.i32().zip(r.i32());
             }
         }
+        self.begin_at(began.filter(|&at| at != BEGAN_IN_COLOUR));
         if !r.whole() {
-            let held = if colours { "the time of day" } else { "the colours you brought back" };
+            let held = match (colours, clock_read) {
+                (false, _) => "the colors you brought back",
+                (_, false) => "the time of day",
+                _ => HOW_IT_BEGAN,
+            };
             self.note_damage("world.meta", Some(meta), held);
         }
         let mut quest_loaded = false;
@@ -462,6 +469,10 @@ impl<'c> World<'c> {
                 self.note_damage("player.dat", pl, "your backpack, your quests and where you were");
             }
         }
+        let quest = self.extra.and_then(|x| x.quests().get(self.active_quest));
+        if began.is_none() || (self.first_village.is_none() && quest.is_some_and(|q| q.arc == wake::WAKE_ARC)) {
+            self.find_out_how_it_began(meta, saved_spawn, files.get("villages.dat"));
+        }
         self.spawn = saved_spawn.unwrap_or_else(|| {
             let start = self.first_village.and_then(|_| worldgen::worldgen_start_place(self.seed));
             let (x, z) = start.map_or_else(|| Self::home_column(self.seed), |s| s.at);
@@ -537,7 +548,11 @@ impl<'c> World<'c> {
                 self.note_damage("chests.dat", Some(b), "what was in your barrels");
             }
         }
-        if let Some(b) = files.get("villages.dat") {
+        let villages = files.get("villages.dat");
+        if villages.is_none() && self.first_village.is_some() {
+            self.note_damage("villages.dat", None, FOR_THE_VILLAGES); // such a world always has it
+        }
+        if let Some(b) = villages {
             let mut cr = ByteReader::new(b);
             let magic = cr.take(4);
             let known = magic == Some(b"BFVL") || magic == Some(b"BFV2") || magic == Some(b"BFV3");
@@ -580,9 +595,10 @@ impl<'c> World<'c> {
                 }
             }
             if !known || !cr.whole() {
-                self.note_damage("villages.dat", Some(b), "what you did for the villages");
+                self.note_damage("villages.dat", Some(b), FOR_THE_VILLAGES);
             }
         }
+        self.the_first_one_is_awake(quest_loaded);
         let wards: Vec<(i32, i32)> = self
             .villages
             .iter()
@@ -644,10 +660,52 @@ impl<'c> World<'c> {
         Ok(())
     }
 
+    /// world.meta does not say how this world began: it is from before #364, or an older game
+    /// has saved it since, or the end of the file is gone. A quest that only a world that began
+    /// grey has gives it away, and so does a home at the edge of that village.
+    fn find_out_how_it_began(&mut self, meta: &Vec<u8>, home: Option<V3>, villages: Option<&Vec<u8>>) {
+        let quests = self.extra.map(|x| x.quests()).unwrap_or_default();
+        let waking = quests.get(self.active_quest).is_some_and(|q| q.arc == wake::WAKE_ARC);
+        let home = home.map(|p| (Self::ifloor(p.x), Self::ifloor(p.z)));
+        let in_a_village = home.and_then(|(x, z)| worldgen::worldgen_settlement_near(x, z, wake::TORCH_REACH, self.seed));
+        if waking || in_a_village.is_some_and(|(typ, ..)| !worldgen::worldgen_is_city(typ)) {
+            let start = worldgen::worldgen_start_place(self.seed).filter(|s| {
+                let near = |a: i32, b: i32| Self::wrap_signed_block(a - b).abs() <= 8;
+                waking || home.is_some_and(|(x, z)| near(x, s.at.0) && near(z, s.at.1))
+            });
+            self.begin_at(start.map(|s| s.village));
+        }
+        if waking && self.first_village.is_none() {
+            self.start_quest(self.first_quest()); // a quest that nothing here can finish
+        }
+        // An older game leaves the end off both files. This one does that to neither.
+        let by_this_game = villages.is_some_and(|b| b.windows(4).any(|w| w == b"BFTO"));
+        if self.first_village.is_some() && by_this_game && self.lost.is_empty() {
+            self.note_damage("world.meta", Some(meta), HOW_IT_BEGAN);
+        }
+    }
+
+    /// Once the first village was awake it stays awake, also when villages.dat is gone or cut
+    /// short: the quest after it tells, or else the colour of its land.
+    fn the_first_one_is_awake(&mut self, quest_loaded: bool) {
+        let Some(at) = self.first_village else { return };
+        let past = quest_loaded && (self.all_quests_done || self.active_quest != self.first_quest());
+        let land = self.region_sat(Self::to_chunk(IVec3 { x: at.0, y: 0, z: at.1 })) >= 1.0;
+        if past || (land && self.lost.contains(&FOR_THE_VILLAGES)) {
+            let village = self.villages.entry(at).or_default();
+            village.lights = village.lights.max(Self::VILLAGE_WARD_LIGHTS);
+        }
+    }
+
     fn chunk_file(cc: ChunkCoord) -> String {
         format!("c_{}_{}_{}.chunk", cc.x, cc.y, cc.z)
     }
 }
+
+/// In place of the first village, in a world that began in colour.
+const BEGAN_IN_COLOUR: (i32, i32) = (i32::MIN, i32::MIN);
+const HOW_IT_BEGAN: &str = "how this world began";
+const FOR_THE_VILLAGES: &str = "what you did for the villages";
 
 /// Reads save files. When a file ends too early or is not the expected kind, nothing more
 /// comes out of it, so a loader can go on with defaults and ask `whole` once at the end.

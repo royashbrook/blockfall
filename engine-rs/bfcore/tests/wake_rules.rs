@@ -305,3 +305,69 @@ fn the_hint_fits_the_moment() {
     end(g);
 }
 
+// ---- saves that lost something --------------------------------------------------------
+
+/// However much of the end of world.meta is gone: there is a way on, the night comes when it
+/// should, and the player hears of it.
+#[test]
+fn a_world_that_lost_how_it_began() {
+    let g = survival("began", SEED);
+    let v = village(&g);
+    for awake in [false, true] {
+        if awake { wake(&g); } else { for n in 0..3 { torch(&g, n); } }
+        play(&g, 1.0);
+        assert_eq!(g.save(), bf_result::BF_OK);
+        let quest = g.w().debug_active_quest();
+        for cut in [1, 4, 8, 11, 12] {
+            let b = changed(&g, "began-cut", "world.meta", |b| Some(b[..b.len() - cut].to_vec()));
+            let what = format!("awake {awake}, {cut} bytes gone");
+            assert_eq!(b.w().debug_first_village(), Some(v), "{what}");
+            assert_eq!(b.w().debug_active_quest(), quest, "{what}");
+            assert!(b.w().lost().contains(&"how this world began"), "{what}: {:?}", b.w().lost());
+            assert!(marker(&b).is_some(), "{what}: a marker");
+            if !awake {
+                for n in 3..8 { torch(&b, n); }
+                play(&b, 14.0);
+                assert_eq!(b.w().debug_active_quest(), 202, "{what}: the village can be woken");
+            }
+            end(b);
+        }
+        // An older game has saved it. Nothing is broken then, and there is a way on.
+        let older = |b: Vec<u8>, tag: &[u8; 4]| b[..b.windows(4).rposition(|w| w == tag).unwrap_or(b.len())].to_vec();
+        let b = changed(&g, "began-old", "world.meta", |b| Some(older(b, b"BFGV")));
+        assert_eq!(b.save(), bf_result::BF_OK);
+        end(b);
+        let dir = scratch("began-older");
+        let b = changed(&g, "began-older", "villages.dat", |b| Some(older(b, b"BFTO")));
+        b.close();
+        let meta = format!("{dir}/world.meta");
+        std::fs::write(&meta, older(std::fs::read(format!("{}/world.meta", g.dir)).unwrap(), b"BFGV")).unwrap();
+        std::fs::write(format!("{dir}/villages.dat"), older(std::fs::read(format!("{}/villages.dat", g.dir)).unwrap(), b"BFTO")).unwrap();
+        let _ = std::fs::remove_file(format!("{dir}/save.journal"));
+        let b = reopen(&dir);
+        assert!(b.w().lost().is_empty(), "an older game breaks nothing: {:?}", b.w().lost());
+        assert_eq!((b.w().debug_first_village(), b.w().debug_active_quest()), (Some(v), quest));
+        end(b);
+    }
+    end(g);
+}
+
+/// villages.dat is gone, or cut short, after the first village woke: it is awake still.
+#[test]
+fn an_awake_village_stays_awake() {
+    let g = survival("stays", SEED);
+    wake(&g);
+    assert_eq!(g.save(), bf_result::BF_OK);
+    for (name, cut) in [("gone", None), ("empty", Some(0)), ("cut", Some(9))] {
+        let b = changed(&g, "stays-cut", "villages.dat", |b| cut.map(|n| b[..n].to_vec()));
+        assert_eq!(lights(&b), 8, "{name}");
+        assert!(b.w().lost().contains(&"what you did for the villages"), "{name}: {:?}", b.w().lost());
+        b.w().debug_set_day_time(0.39);
+        for _ in 0..3_000 { b.w().update(&idle(), 0.1); }
+        let phase = b.w().debug_day_time();
+        assert!(!(0.38..=0.41).contains(&phase), "{name}: the sun stands still at {phase}");
+        end(b);
+    }
+    end(g);
+}
+

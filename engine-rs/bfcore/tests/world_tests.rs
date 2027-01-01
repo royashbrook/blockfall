@@ -1113,12 +1113,11 @@ fn save_load_preserves_world_clock_and_accepts_legacy_meta() {
         loaded.debug_day_time()
     );
 
-    // #263: removing the optional BFTM trailer recreates the old world.meta
-    // layout. It must still load, with the legacy fresh-world clock fallback.
+    // #263: removing the optional BFTM trailer, and what comes after it, recreates the old
+    // world.meta layout. It must still load, with the legacy fresh-world clock fallback.
     let meta_path = format!("{dir}/world.meta");
     let mut legacy_meta = std::fs::read(&meta_path).expect("read new world.meta");
-    let trailer = legacy_meta.len() - 12;
-    assert_eq!(&legacy_meta[trailer..trailer + 4], b"BFTM");
+    let trailer = legacy_meta.windows(4).rposition(|w| w == b"BFTM").expect("the trailer");
     legacy_meta.truncate(trailer);
     std::fs::write(&meta_path, legacy_meta).expect("write legacy world.meta");
 

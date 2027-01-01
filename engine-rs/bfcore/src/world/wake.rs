@@ -324,7 +324,7 @@ impl<'c> World<'c> {
 
     /// No night before the first village is awake: the sun waits.
     pub(super) fn hold_the_sun(&mut self) {
-        let waiting = self.first_village.is_some_and(|at| !self.is_awake(at));
+        let waiting = self.first_village.is_some_and(|at| !self.is_awake(at)) && self.active_quest == self.first_quest();
         if waiting && self.time_mode == 0 {
             self.world_clock = self.world_clock.min(Self::clock_for_phase(LATEST_PHASE));
         }
