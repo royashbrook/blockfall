@@ -1,0 +1,4 @@
+format: 1
+name: Picture Book
+made by: Blockfall
+pixels: soft

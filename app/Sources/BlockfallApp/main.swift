@@ -84,6 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var bloomSlider: NSSlider?   // #205 greyed when Bloom is toggled off
     private var difficultyButtons: [NSButton] = []
     private var lookButtons: [NSButton] = []
+    /// Which pack each of them stands for. The list may change before the menu is built again.
+    private var lookIDs: [String] = []
+    private let packNote = NSTextField(wrappingLabelWithString: "")
     private var uncappedDrawTimer: DispatchSourceTimer?
     private var pauseRebuildPending = false
     /// Only in an app that says where its updates are. A test copy has none and never asks.
@@ -591,19 +594,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         diffRow.spacing = 10; diffRow.alignment = bigText ? .leading : .centerY
 
         // ---- Look (#362): how the world is painted, live + persisted. The player's, not the world's. ----
+        Packs.onListChanged = { [weak self] in self?.rebuildPauseOverlayDeferred() }
+        Packs.refresh()
         let lookTitle = NSTextField(labelWithString: "Look")
         lookTitle.font = .boldSystemFont(ofSize: mfs(18)); lookTitle.textColor = .white
+        lookIDs = Look.choices.map(\.id)
         lookButtons = Look.choices.enumerated().map { i, choice in
             choiceButton(choice.name, tag: i, width: 150, #selector(lookChanged(_:)))
         }
         styleLookButtons()
-        let perRow = policy.twoOptionColumns || menuScale <= 1.2 ? 2 : 1
+        // With big text two of them side by side would push the sliders beside them out of the window.
+        let perRow = menuScale <= 1.2 ? 2 : 1
         let lookRows = stride(from: 0, to: lookButtons.count, by: perRow).map { i in
             NSStackView(views: Array(lookButtons[i..<min(i + perRow, lookButtons.count)]))
         }
         for row in lookRows { row.orientation = .horizontal; row.spacing = 10 }
         let lookStack = NSStackView(views: lookRows)
         lookStack.orientation = .vertical; lookStack.spacing = 8; lookStack.alignment = .leading
+        // ---- Packs of one's own (#369) ----
+        let packRow = NSStackView(views: [choiceButton("Make My Own…", tag: -1, width: 150, #selector(makeMyOwn)), choiceButton("Show My Packs", tag: -1, width: 150, #selector(showPacks))])
+        packRow.orientation = perRow == 2 ? .horizontal : .vertical; packRow.spacing = perRow == 2 ? 10 : 8; packRow.alignment = perRow == 2 ? .centerY : .leading
+        style(packRow.arrangedSubviews.compactMap { $0 as? NSButton }, ["Make My Own…", "Show My Packs"], chosen: -2)
+        packRow.arrangedSubviews.last?.isHidden = !FileManager.default.fileExists(atPath: Packs.ownHome.path)
+        lookStack.addArrangedSubview(packRow)
+        packNote.font = .systemFont(ofSize: mfs(13)); packNote.textColor = NSColor(calibratedRed: 1, green: 0.86, blue: 0.5, alpha: 1)
+        packNote.preferredMaxLayoutWidth = mfs(perRow == 2 ? 310 : 150)
+        lookStack.addArrangedSubview(packNote)
+        showPackProblems()
+        renderer?.onPackChanged = { [weak self] in self?.showPackProblems() }
 
         // ---- Audio toggles (#3: music + ambience on/off, live + persisted) ----
         let auTitle = NSTextField(labelWithString: "Audio")
@@ -1032,10 +1050,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         style(difficultyButtons, ["Easy", "Normal", "Hard"], chosen: Int(renderer?.difficulty ?? 1))
     }
     @objc private func lookChanged(_ b: NSButton) {   // #362
-        let choice = Look.choices[b.tag]
+        guard let choice = Look.choices.first(where: { $0.id == lookIDs[b.tag] }) else { Packs.refresh(); return }
+        Packs.gone = nil
         UserDefaults.standard.set(choice.id, forKey: Look.key)
         renderer?.look = choice.look
-        styleLookButtons()
+        showPackProblems()
         if window.isVisible { stepAside() }
     }
     private var menuReturns: DispatchWorkItem?
@@ -1050,9 +1069,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuReturns = back
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: back)
     }
+    /// What is wrong with the pack that is on, in the words of PackText. Nothing if nothing is.
+    private func showPackProblems() {
+        let all = Packs.told(Look.id(of: renderer?.look))
+        packNote.stringValue = all.joined(separator: "\n")
+        packNote.isHidden = all.isEmpty
+        styleLookButtons()          // the pack that is on may be another one by now
+    }
+    /// Copies the pack that is on under a name of its own, switches to the copy and shows its folder.
+    @objc private func makeMyOwn() {
+        let now = Packs.of(renderer?.look)
+        let alert = NSAlert()
+        alert.messageText = "Make your own pack"
+        alert.informativeText = "It starts as a copy of \(now.info.name). Give it a name."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = "My \(now.info.name)"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Make It"); alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        makePack(from: now, named: field.stringValue)
+        NSWorkspace.shared.activateFileViewerSelecting([Packs.of(renderer?.look).folder.url.appendingPathComponent("READ ME.txt")])
+    }
+    func makePack(from pack: Pack, named name: String) {
+        do {
+            let made = try Packs.copy(pack, named: name)
+            UserDefaults.standard.set(made.id, forKey: Look.key)
+            renderer?.look = made.look
+            rebuildPauseOverlayDeferred()
+        } catch {
+            let sorry = NSAlert()
+            sorry.messageText = "The pack could not be made"
+            sorry.informativeText = error.localizedDescription
+            sorry.runModal()
+        }
+    }
+    @objc private func showPacks() { NSWorkspace.shared.open(Packs.ownHome) }
     private func styleLookButtons() {
         let id = Look.id(of: renderer?.look)
-        style(lookButtons, Look.choices.map(\.name), chosen: Look.choices.firstIndex { $0.id == id } ?? 0)
+        let names = lookIDs.map { id in Look.choices.first { $0.id == id }?.name ?? "" }
+        style(lookButtons, names, chosen: lookIDs.firstIndex(of: id) ?? 0)
     }
     private func choiceButton(_ title: String, tag: Int, width: CGFloat, _ action: Selector) -> NSButton {
         let b = NSButton(title: title, target: self, action: action)
@@ -1497,7 +1553,12 @@ if CommandLine.arguments.contains("--dialogueprobe") {
 if CommandLine.arguments.contains("--insideouttest") { exit(runInsideOutTest() ? 0 : 1) }     // #362
 if CommandLine.arguments.contains("--planttest") { exit(runPlantTest() ? 0 : 1) }     // #362
 if CommandLine.arguments.contains("--lookwiretest") { exit(runLookWireTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--packtest") { exit(runPackTest() ? 0 : 1) }     // #369
+if CommandLine.arguments.contains("--shapetest") { exit(runShapeTest() ? 0 : 1) }     // #369
+if let i = CommandLine.arguments.firstIndex(of: "--packplay") { exit(runPackPlay(folder: i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : nil) ? 0 : 1) }
+if let i = CommandLine.arguments.firstIndex(of: "--bakeclassic"), i + 1 < CommandLine.arguments.count { exit(runBakeClassic(folder: CommandLine.arguments[i + 1]) ? 0 : 1) }
 if CommandLine.arguments.contains("--flashtest") { exit(runFlashTest() ? 0 : 1) }     // #362
+if CommandLine.arguments.contains("--stripetest") { exit(runStripeTest() ? 0 : 1) }     // #369
 if CommandLine.arguments.contains("--washouttest") {
     let ok = runWashoutTest()
     exit(ok ? 0 : 1)
@@ -1603,6 +1664,10 @@ if let idx = CommandLine.arguments.firstIndex(of: "--shot"), idx + 1 < CommandLi
 // --looks <folder>: pictures of the same places in every look (#362).
 if let idx = CommandLine.arguments.firstIndex(of: "--looks"), idx + 1 < CommandLine.arguments.count {
     exit(runLookStudy(folder: CommandLine.arguments[idx + 1]) ? 0 : 1)
+}
+// --people <folder>: people and animals in every look, from near and far (#362).
+if let idx = CommandLine.arguments.firstIndex(of: "--people"), idx + 1 < CommandLine.arguments.count {
+    exit(runPeopleStudy(folder: CommandLine.arguments[idx + 1]) ? 0 : 1)
 }
 // --portrait <path>: headless render of the editor portrait across a few appearance
 // variants, so the look can be checked without the desktop UI (#71).

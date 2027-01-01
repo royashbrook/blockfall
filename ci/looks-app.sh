@@ -24,6 +24,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 cp "$BUILT" "$APP/Contents/MacOS/Blockfall Looks"
 ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
 cp -R "$ROOT/content" "$APP/Contents/Resources/content"
+cp -R "$ROOT/packs" "$APP/Contents/Resources/packs"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE.txt"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 cat > "$APP/Contents/Info.plist" <<PLIST

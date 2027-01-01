@@ -406,26 +406,28 @@ struct ScenePipelines {
 /// corner at the first one that is the same, so the shader and the picture stay as they are.
 struct PlantCorners {
     let buffer: MTLBuffer
-    private let offsets: [Int]
+    private let offsets: [Int], counts: [Int]
 
-    init(_ device: MTLDevice) {
-        var numbers: [UInt16] = [], offsets: [Int] = []
-        for row in 0..<Renderer.propRowCount {
+    /// `shapes`: of every part of every model. `each`: corners of one part.
+    init(_ device: MTLDevice, shapes: [[Int]], each all: [Int]) {
+        var numbers: [UInt16] = [], offsets: [Int] = [], counts: [Int] = []
+        for row in shapes.indices {
             offsets.append(numbers.count * 2)
-            let each = Renderer.propRowVertsPerShape[row], shape = Renderer.propPartShape(Renderer.propTypeRows[row])
+            let each = all[row]
+            counts.append(shapes[row].count * each)
             var first: [[Int]: Int] = [:]
-            for v in 0..<Renderer.propRowVertexCounts[row] {
-                let key = [v / each] + PlantCorners.corner(v % each, shape: Int(shape + 0.5), of: each)
+            for v in 0..<shapes[row].count * each {
+                let key = [v / each] + PlantCorners.corner(v % each, shape: shapes[row][v / each], of: each)
                 numbers.append(UInt16(first[key] ?? v))
                 first[key] = first[key] ?? v
             }
         }
-        self.offsets = offsets
+        self.offsets = offsets; self.counts = counts
         buffer = device.makeBuffer(bytes: numbers, length: numbers.count * 2, options: .storageModeShared)!
     }
 
     func draw(_ enc: MTLRenderCommandEncoder, row: Int, count: Int) {
-        enc.drawIndexedPrimitives(type: .triangle, indexCount: Renderer.propRowVertexCounts[row], indexType: .uint16,
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: counts[row], indexType: .uint16,
                                   indexBuffer: buffer, indexBufferOffset: offsets[row], instanceCount: count)
     }
 
@@ -433,7 +435,7 @@ struct PlantCorners {
     private static func corner(_ v: Int, shape: Int, of each: Int) -> [Int] {
         let quad = v / 6, x = [0, 1, 1, 0, 1, 0][v % 6], y = [0, 0, 1, 0, 1, 1][v % 6]
         if shape == 0 { return [0, quad, [0, 1, 2, 0, 2, 3][v % 6]] }
-        let around = shape == 1 && each >= 144 ? 8 : 6, up = shape == 1 ? (around == 8 ? 3 : 2) : 1
+        let around = shape != 1 || each < 144 ? 6 : 8, up = shape != 1 ? 1 : each < 144 ? 2 : each < 192 ? 3 : 4
         if v < around * up * 6 { return [1, quad % around + x, quad / around + y] }
         let lid = (v - around * up * 6) / 3, c = (v - around * up * 6) % 3
         return [2, lid / around, c == 0 ? -1 : lid % around + c - 1]

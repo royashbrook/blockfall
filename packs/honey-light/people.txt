@@ -1,0 +1,14 @@
+# Honey Light: what people and animals are made of
+# Change what stands behind a colon and save. The game shows it right away.
+made of: felt                           # what everybody is made of
+eyes: beads                             # painted eyes, shiny beads, or drops of ink
+grain: 75%                              # how much you see of it: fibres of felt, or the grain of paper
+thread: #F3E6C8                         # the colour of stitches in felt, and of the cut edge of paper
+ink outline: 0%                         # a line of ink around everybody, thicker and thinner by hand
+cut edge: 0%                            # a white edge of torn paper around everybody
+colour strength: 100%                   # how strong the colours of clothes and fur are
+pattern size: 100%                      # how big stripes, dots and checks are
+shine: 0%                               # a clean light on hair and shoes
+body width: 106%                        # narrow or wide
+body depth: 108%                        # from the front to the back, small is flat
+head size: 100%                         # the head, against the body
