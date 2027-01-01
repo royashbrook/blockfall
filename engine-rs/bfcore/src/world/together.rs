@@ -333,16 +333,30 @@ impl<'c> World<'c> {
     }
 
     pub(crate) fn take_places(&mut self, bytes: &[u8]) {
+        self.places_waiting = None;
         let mut r = ByteReader::new(bytes);
         let mut villages = HashMap::new();
         for _ in 0..r.u32().unwrap_or(0).min(MOST_VILLAGES as u32) {
             let (Some(x), Some(z), Some(wood_cells), Some(progress)) = (r.i32(), r.i32(), r.i32(), r.i32()) else { return };
             let (Some(tier), Some(lights), Some(fortified)) = (r.u8(), r.u8(), r.u8()) else { return };
             let Some(torches) = Self::read_torches(&mut r) else { return };
-            if self.is_village(x, z) || self.is_on_the_trail((x, z)) {
-                let (tier, torches) = (tier.min(3), Self::torches_around((x, z), &torches));
-                villages.insert((x, z), VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0, torches });
+            let (tier, torches) = (tier.min(3), Self::torches_around((x, z), &torches));
+            let state = VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0, torches };
+            let on_the_way = || Self::is_a_thing((x, z), &state) && self.trail.reaches(Self::to_chunk(IVec3 { x, y: 0, z }));
+            if !self.is_village(x, z) {
+                if !on_the_way() {
+                    continue;
+                }
+                let Some(way) = self.the_way() else {
+                    // Once a worker has found the way we know whether there is such a thing.
+                    self.places_waiting = Some(bytes.to_vec());
+                    return;
+                };
+                if !way.iter().any(|stop| stop.at == (x, z)) {
+                    continue;
+                }
             }
+            villages.insert((x, z), state);
         }
         let Some(count) = r.u32() else { return };
         let mut found = Vec::new();
@@ -424,6 +438,33 @@ mod tests {
             assert_eq!(back.get(at.0, at.1, at.2), ch.get(at.0, at.1, at.2), "{at:?}");
         }
         assert!(flat(0, 0, 0).len() < 100, "a chunk of one kind is small");
+    }
+
+    /// A guest hears of a thing that was woken on the way. Whether there is such a thing takes up
+    /// to seconds to find out, so that waits for a worker, and the news is not lost.
+    #[test]
+    fn a_guest_never_waits_for_the_way() {
+        let mut w = World::new(Some(TerrainGen::new()));
+        w.new_world(24);
+        let stop = worldgen::worldgen_trail(w.first_village.unwrap(), w.next_village.flatten().unwrap(), 24)[0];
+        let told = |at: (i32, i32)| {
+            let mut b = 1u32.to_le_bytes().to_vec();
+            [at.0, at.1, 0, 0].iter().for_each(|n| b.extend_from_slice(&n.to_le_bytes()));
+            b.extend_from_slice(&[0, 1, 0, 1, 0, 0]); // one torch, right there
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b
+        };
+        w.take_places(&told(stop.at));
+        assert!(w.trail.stops_if_known().is_none() && w.villages.is_empty(), "not worked out here");
+        let began = std::time::Instant::now();
+        while w.villages.is_empty() {
+            assert!(began.elapsed().as_secs() < 120, "the news got lost");
+            w.update(&unsafe { std::mem::zeroed() }, 0.016);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(w.villages[&stop.at].torches, [stop.at]);
+        w.take_places(&told((stop.at.0 + 1, stop.at.1)));
+        assert!(w.villages.is_empty() && w.places_waiting.is_none(), "there is no such thing");
     }
 
     /// Whatever a host sends, a guest's game goes on and does not fill up.

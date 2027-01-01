@@ -105,6 +105,9 @@ impl<'c> World<'c> {
         self.apply_time_pin();
         self.hold_the_sun();
         self.spread_colour(dtf);
+        if let Some(places) = self.places_waiting.take() {
+            self.take_places(&places);
+        }
         self.follow_villages();
         self.aim_sparks();
         if self.hurt_cd > 0.0 {

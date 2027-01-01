@@ -102,6 +102,15 @@ fn everyone_sees_what_was_woken_on_the_way() {
         // Whoever is far away hears of the blocks as well.
         p.until(20.0, "and awake for everyone", |p| p.games.iter().all(|g| g.w().debug_block_at(x, y, z) == awake));
     }
+    // And for who comes later, whose game does not know the way yet when it hears of this.
+    let late = Game::new_world(&scratch("way-late"), 5);
+    let port = p.wifi[0].host();
+    p.wifi.push(Wifi::new(port, 9));
+    assert_eq!(late.join(p.wifi[2].port), bf_result::BF_OK);
+    p.games.push(late);
+    for s in [trail[0], trail[1]] {
+        p.until(60.0, "its colour for who comes later", |p| p.games[3].w().debug_colour_at(s.middle.0 as f32, s.middle.1 as f32) > 0.95);
+    }
     p.end();
 }
 

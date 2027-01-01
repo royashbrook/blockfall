@@ -246,15 +246,32 @@ impl<'c> World<'c> {
             }
             let scale = c.scale;
             self.creatures[i].cheer = CHEER_SECONDS;
-            let door = doors.by_ref().find_map(|(x, z)| {
-                let feet = self.floor_below(x, worldgen::worldgen_surface_height(x, z, self.seed) + 4, z);
-                let at = V3::new(x as f32 + 0.5, feet as f32, z as f32 + 0.5);
-                (feet != NO_FLOOR && !self.creature_body_blocked(at.x, feet, at.z, scale)).then_some(at)
-            });
-            if let Some(at) = door {
+            // Whoever finds no door stays where they are, but on the ground.
+            let door = doors.by_ref().find_map(|(x, z)| self.ground_to_stand_on(x, z, scale));
+            let now = self.creatures[i].pos;
+            if let Some(at) = door.or_else(|| self.ground_to_stand_on(Self::ifloor(now.x), Self::ifloor(now.z), scale)) {
                 self.creatures[i].pos = at;
             }
         }
+    }
+
+    /// The nearest place for a villager on the land itself or one step above it, like a path or a
+    /// doorstep, and never on a roof, whatever reaches over it.
+    fn ground_to_stand_on(&self, x: i32, z: i32, scale: f32) -> Option<V3> {
+        const R: i32 = 7;
+        let mut spots: Vec<(i32, i32)> = (-R..=R).flat_map(|dz| (-R..=R).map(move |dx| (dx, dz))).collect();
+        spots.sort_by_key(|(dx, dz)| dx * dx + dz * dz);
+        spots.into_iter().find_map(|(dx, dz)| {
+            let (x, z) = (Self::wrap_block(x + dx), Self::wrap_block(z + dz));
+            let land = worldgen::worldgen_surface_height(x, z, self.seed);
+            let at = |y: i32| self.block_at(IVec3 { x, y, z });
+            let feet = [land + 1, land + 2, land].into_iter().find(|&feet| {
+                let dry = at(feet - 1) != WATER && at(feet) != WATER;
+                let room = !self.collide_solid(x, feet, z) && !self.collide_solid(x, feet + 1, z);
+                dry && room && self.collide_solid(x, feet - 1, z) && !self.creature_body_blocked(x as f32 + 0.5, feet, z as f32 + 0.5, scale)
+            })?;
+            Some(V3::new(x as f32 + 0.5, feet as f32, z as f32 + 0.5))
+        })
     }
 
     /// In a world that begins grey nobody is out in a grey village.
@@ -275,12 +292,7 @@ impl<'c> World<'c> {
         // Hardly any land is there yet. Each chunk that is needed is made once.
         let made = std::cell::RefCell::new(HashMap::new());
         let blocked = |dx: i32, y: i32, dz: i32| {
-            let at = IVec3 { x: Self::wrap_block(x + dx), y, z: Self::wrap_block(z + dz) };
-            let cc = Self::to_chunk(at);
-            let mut made = made.borrow_mut();
-            let chunk: &Option<PaletteChunk> = made.entry(cc).or_insert_with(|| self.gen_chunk(cc));
-            let [bx, by, bz] = [at.x, at.y, at.z].map(|v| Self::mod16(v) as usize);
-            chunk.as_ref().is_some_and(|ch| Self::in_the_way(ch.get(bx, by, bz)))
+            Self::in_the_way(self.block_made_once(&made, IVec3 { x: Self::wrap_block(x + dx), y, z: Self::wrap_block(z + dz) }))
         };
         // Nothing lies across the view, like a trunk.
         let clear_ahead = |dx: i32, dz: i32| {
@@ -357,32 +369,68 @@ impl<'c> World<'c> {
 
     /// What was woken on the way is kept like a village with one torch, so it is saved, seen by
     /// everyone and has its patch of colour like one.
-    pub(super) fn is_on_the_trail(&self, at: (i32, i32)) -> bool {
-        self.trail.stops().iter().any(|stop| stop.at == at)
+    pub(super) fn is_a_thing(at: (i32, i32), v: &VillageState) -> bool {
+        v.lights == 1 && v.torches == [at]
+    }
+
+    /// The things on the way, for what happens in every frame. It can take seconds to find them,
+    /// so until a worker has done that it is None and the picture goes on.
+    pub(super) fn the_way(&self) -> Option<&[worldgen::TrailStop]> {
+        if self.sync_stream {
+            return Some(self.trail.stops());
+        }
+        let known = self.trail.stops_if_known();
+        if let (None, Some(pool)) = (known, self.pool.as_ref()) {
+            if !self.trail.asked.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let trail = self.trail.clone();
+                pool.submit(move || {
+                    trail.stops();
+                });
+            }
+        }
+        known
     }
 
     fn woken_things(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        self.villages.iter().filter(|(&at, v)| v.lights == 1 && v.torches == [at]).map(|(&at, _)| at)
+        self.villages.iter().filter(|(&at, v)| Self::is_a_thing(at, v)).map(|(&at, _)| at)
     }
 
     /// Whoever dies on the way to the next village starts again at the last thing they woke, if
-    /// that is nearer than home.
+    /// that is nearer than home and there is room.
     pub(super) fn start_again_on_the_way(&self) -> Option<V3> {
         let away = |x: f32, z: f32| Self::wrap_signed_f(x - self.pos.x).hypot(Self::wrap_signed_f(z - self.pos.z));
         let things = self.woken_things().filter(|_| self.village_to_wake().is_some());
         let (far, at) = things.map(|at| (away(at.0 as f32, at.1 as f32), at)).min_by(|a, b| a.0.total_cmp(&b.0))?;
         let stop = self.trail.stops().iter().find(|s| s.at == at && far < away(self.spawn.x, self.spawn.z))?;
-        Some(self.open_ground_near(at, stop.ground))
+        self.open_ground_near(at, stop.ground)
     }
 
-    /// Two steps beside the torch there, on the ground.
-    fn open_ground_near(&self, at: (i32, i32), ground: i32) -> V3 {
-        let free = |&(dx, dz): &(i32, i32)| {
-            (1..=3).all(|y| !Self::in_the_way(self.block_anywhere(IVec3 { x: Self::wrap_block(at.0 + dx), y: ground + y, z: Self::wrap_block(at.1 + dz) })))
-        };
-        let steps = [(2, 0), (-2, 0), (0, 2), (0, -2), (2, 2), (-2, 2), (2, -2), (-2, -2)];
-        let (dx, dz) = steps.into_iter().find(free).unwrap_or((0, 0));
-        V3::new(Self::wrap_block(at.0 + dx) as f32 + 0.5, ground as f32 + 3.2, Self::wrap_block(at.1 + dz) as f32 + 0.5)
+    /// A few steps beside the torch there, on firm, dry ground with room to stand. None when the
+    /// player has built it all over, dug it away or put it under water.
+    fn open_ground_near(&self, at: (i32, i32), ground: i32) -> Option<V3> {
+        const R: i32 = 6;
+        let made = std::cell::RefCell::new(HashMap::new());
+        let block = |dx: i32, y: i32, dz: i32| self.block_made_once(&made, IVec3 { x: Self::wrap_block(at.0 + dx), y: ground + y, z: Self::wrap_block(at.1 + dz) });
+        let mut steps: Vec<(i32, i32)> = (-R..=R).flat_map(|dz| (-R..=R).map(move |dx| (dx, dz))).filter(|(dx, dz)| dx.abs().max(dz.abs()) >= 2).collect();
+        steps.sort_by_key(|(dx, dz)| dx * dx + dz * dz);
+        let (dx, dz) = steps.into_iter().find(|&(dx, dz)| {
+            let free = |b: BlockId| b != WATER && !Self::in_the_way(b);
+            Self::in_the_way(block(dx, 0, dz)) && (1..=3).all(|y| free(block(dx, y, dz)))
+        })?;
+        Some(V3::new(Self::wrap_block(at.0 + dx) as f32 + 0.5, ground as f32 + 3.2, Self::wrap_block(at.1 + dz) as f32 + 0.5))
+    }
+
+    /// A block, loaded or not. Each chunk that is not there is made once for as long as `made`
+    /// lives.
+    fn block_made_once(&self, made: &std::cell::RefCell<HashMap<ChunkCoord, Option<PaletteChunk>>>, at: IVec3) -> BlockId {
+        let cc = Self::to_chunk(at);
+        if self.store.is_resident(cc) {
+            return self.block_at(at);
+        }
+        let mut made = made.borrow_mut();
+        let chunk = made.entry(cc).or_insert_with(|| self.gen_chunk(cc));
+        let [x, y, z] = [at.x, at.y, at.z].map(|v| Self::mod16(v) as usize);
+        chunk.as_ref().map_or(AIR, |ch| ch.get(x, y, z))
     }
 
     fn still_sleeps(&self, stop: &worldgen::TrailStop) -> bool {
@@ -391,6 +439,10 @@ impl<'c> World<'c> {
 
     /// What a torch at this place wakes on the way.
     pub(super) fn sleeping_thing(&self, place: IVec3) -> Option<&worldgen::TrailStop> {
+        // Nothing stands near the village a world begins at, so a torch there never waits.
+        if !self.trail.reaches(Self::to_chunk(place)) {
+            return None;
+        }
         let near = |a: i32, b: i32| Self::wrap_signed_block(a - b).abs() <= 8;
         self.trail.stops().iter().find(|stop| near(stop.at.0, place.x) && near(stop.at.1, place.z) && self.still_sleeps(stop))
     }
@@ -428,7 +480,7 @@ impl<'c> World<'c> {
         let here = along(self.pos.x, self.pos.z);
         // Beside the way, or on the way to another village than the first one after home, it
         // still is no detour as long as it lies ahead.
-        self.trail.stops().iter().find(|stop| {
+        self.the_way()?.iter().find(|stop| {
             let there = along(stop.at.0 as f32, stop.at.1 as f32);
             self.still_sleeps(stop) && there > here - 40.0 && there < way.0.hypot(way.1)
         })
@@ -744,6 +796,10 @@ impl<'c> World<'c> {
 
     pub fn debug_first_village(&self) -> Option<(i32, i32)> {
         self.first_village
+    }
+    /// Has anybody worked out the way to the next village yet?
+    pub fn debug_way_known(&self) -> bool {
+        self.trail.stops_if_known().is_some()
     }
     pub fn debug_trail(&self) -> Vec<worldgen::TrailStop> {
         self.trail.stops().to_vec()

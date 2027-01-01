@@ -37,11 +37,18 @@ const TRAIL_CLEAR: i32 = 84;
 pub struct Trail {
     ends: Option<((i32, i32), (i32, i32), u64)>,
     stops: std::sync::OnceLock<Vec<TrailStop>>,
+    /// A worker has been asked for it.
+    pub asked: std::sync::atomic::AtomicBool,
 }
 
 impl Trail {
     pub fn new(from: (i32, i32), to: (i32, i32), seed: u64) -> Self {
-        Trail { ends: Some((from, to, seed)), stops: Default::default() }
+        Trail { ends: Some((from, to, seed)), ..Default::default() }
+    }
+
+    /// Without working anything out.
+    pub fn stops_if_known(&self) -> Option<&[TrailStop]> {
+        if self.ends.is_none() { Some(&[]) } else { self.stops.get().map(|s| s.as_slice()) }
     }
 
     pub fn stops(&self) -> &[TrailStop] {
@@ -49,7 +56,7 @@ impl Trail {
     }
 
     /// Could something stand in this chunk?
-    fn reaches(&self, cc: ChunkCoord) -> bool {
+    pub fn reaches(&self, cc: ChunkCoord) -> bool {
         let Some((from, to, _)) = self.ends else { return false };
         let signed = |v: i32| (v + WORLD_PERIOD / 2).rem_euclid(WORLD_PERIOD) - WORLD_PERIOD / 2;
         let from_here = |p: (i32, i32)| (signed(cc.x * K_CHUNK_DIM + 8 - p.0) as f32, signed(cc.z * K_CHUNK_DIM + 8 - p.1) as f32);

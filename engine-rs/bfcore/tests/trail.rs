@@ -2,6 +2,7 @@
 mod kid;
 mod party;
 use bfcore::abi::*;
+use bfcore::world::{BRICK, WATER};
 use bfcore::worldgen::*;
 use kid::*;
 use party::*;
@@ -112,6 +113,165 @@ fn whoever_dies_on_the_way_starts_again_there() {
     let dir = g.dir.clone();
     g.close();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The player has built at the torch where they would start again. They never come back inside a
+/// wall or under water: a few steps farther on, and when there is no room at all, at home.
+#[test]
+fn whoever_built_there_starts_again_where_there_is_room() {
+    let idle: bf_frame_input = unsafe { std::mem::zeroed() };
+    // What, how far around, from where to where above the ground, and whether that leaves room.
+    let cases = [("a low hut", 3, 3, 3, BRICK, true), ("a block of bricks", 4, 1, 8, BRICK, true), ("a pond", 4, -6, 0, WATER, true),
+        ("low rooms everywhere", 9, 3, 3, BRICK, false), ("bricks everywhere", 9, 1, 6, BRICK, false), ("a lake", 9, 1, 6, WATER, false), ("a deep lake", 9, -12, 0, WATER, false)];
+    for (what, r, low, high, block, room) in cases {
+        let g = Game::open(&scratch("trail-hut"), bf_game_mode::BF_MODE_SURVIVAL, 4);
+        assert_eq!(unsafe { bfcore::ffi::bf_world_new(g.e, 24) }, bf_result::BF_OK);
+        let w = g.w();
+        w.debug_set_sync_streaming(true);
+        let v = w.debug_first_village().unwrap();
+        let (hx, _, hz) = g.home();
+        for n in 0..8 { w.debug_place_torch(v.0 - 20 + n * 6, worldgen_surface_height(v.0, v.1, 24) + 1, v.1 + if n % 2 == 0 { 12 } else { -12 }); }
+        for _ in 0..280 { w.update(&idle, 0.05); }
+        let s = w.debug_trail()[1];
+        w.debug_set_camera(s.at.0 as f32 + 0.5, s.ground as f32 + 20.0, s.at.1 as f32 + 0.5, 0.0, 0.0);
+        for _ in 0..40 { w.update(&idle, 0.05); }
+        w.debug_place_torch(s.at.0, s.ground + 1, s.at.1);
+        for (x, z) in (-r..=r).flat_map(|z| (-r..=r).map(move |x| (x, z))) {
+            for y in low..=high { if (x, y, z) != (0, 1, 0) { w.debug_edit((s.at.0 + x) & 32767, s.ground + y, (s.at.1 + z) & 32767, block); } }
+        }
+        w.debug_set_camera(s.at.0 as f32 + 30.0, -45.0, s.at.1 as f32, 0.0, 0.0);
+        w.update(&idle, 0.05);
+        for wait in [1, 100] {
+            for _ in 0..wait { w.update(&idle, 0.05); }
+            let (x, y, z, _) = w.get_player();
+            let far = |to: (i32, i32)| signed(x as i32, to.0).hypot(signed(z as i32, to.1));
+            assert!(!w.debug_player_collides(), "{what}: inside a wall");
+            assert!((0..3).all(|d| w.debug_block_at(x as i32, y as i32 - d, z as i32) != WATER), "{what}: in the water");
+            assert!(if room { far(s.at) < 10.0 } else { far((hx, hz)) < 10.0 }, "{what}: {} from the torch, {} from home", far(s.at), far((hx, hz)));
+        }
+        let dir = g.dir.clone();
+        g.close();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Somebody has built at a lamp, a well, a tree or a bridge before it wakes. Not one block of
+/// theirs changes, and what is missing stays missing.
+#[test]
+fn what_somebody_built_there_stays() {
+    let g = Game::open(&scratch("trail-built"), bf_game_mode::BF_MODE_SURVIVAL, 4);
+    assert_eq!(unsafe { bfcore::ffi::bf_world_new(g.e, 24) }, bf_result::BF_OK);
+    let w = g.w();
+    w.debug_set_sync_streaming(true);
+    for s in w.debug_trail() {
+        w.debug_set_camera(s.at.0 as f32 + 0.5, s.ground as f32 + 20.0, s.at.1 as f32 + 0.5, 0.0, 0.0);
+        for _ in 0..60 { w.update(&unsafe { std::mem::zeroed() }, 0.05); }
+        let blocks = s.blocks(24);
+        let here = |at: (i32, i32, i32)| g.w().debug_block_at(at.0, at.1, at.2);
+        for (i, (at, _, _)) in blocks.iter().enumerate() {
+            match i % 3 { 0 => w.debug_edit(at.0, at.1, at.2, BRICK), 1 => w.debug_edit(at.0, at.1, at.2, 0), _ => {} }
+        }
+        let was: Vec<u16> = blocks.iter().map(|b| here(b.0)).collect();
+        w.debug_place_torch(s.at.0, s.ground + 1, s.at.1);
+        assert_eq!(w.debug_village_lights(s.at.0, s.at.1), 1);
+        for ((at, awake, asleep), was) in blocks.into_iter().zip(was) {
+            assert_eq!(here(at), if was == asleep { awake } else { was }, "{:?}: {at:?} was {was}", s.thing);
+        }
+    }
+    let dir = g.dir.clone();
+    g.close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A column where a cave would open, and it does.
+fn a_hole(w: &bfcore::world::World, x: i32, z: i32, seed: u64) -> bool {
+    let top = worldgen_surface_height(x, z, seed);
+    (0..2).all(|d| !w.debug_collide_solid(x, top - d, z))
+}
+
+/// The game itself makes land on other threads. That land has no holes either: not in the first
+/// village, not on the way, not in the next village. And it is the land one makes alone.
+#[test]
+fn land_made_by_the_workers_has_no_holes() {
+    let mut filled = [0; 3];
+    for seed in [24u64, 42, 1001] {
+        let mut g = Game::open(&scratch(&format!("trail-work-{seed}")), bf_game_mode::BF_MODE_CREATIVE, 6);
+        assert_eq!(unsafe { bfcore::ffi::bf_world_new(g.e, seed) }, bf_result::BF_OK);
+        let from = g.w().debug_first_village().unwrap();
+        let to = [1000, 2000, 4000].into_iter().find_map(|r| worldgen_village_near(from.0, from.1, r, seed, |at| at == from)).unwrap();
+        let trail = g.w().debug_trail();
+        let halfway = |a: (i32, i32), b: (i32, i32)| ((a.0 + signed(b.0, a.0) as i32 / 2) & 32767, (a.1 + signed(b.1, a.1) as i32 / 2) & 32767);
+        let middles: Vec<(i32, i32)> = [from].into_iter().chain(trail.iter().map(|s| s.middle)).collect();
+        let places = [(0, from), (2, to)].into_iter().chain(middles.windows(2).take(4).map(|p| (1, halfway(p[0], p[1]))));
+        for (kind, at) in places {
+            g.w().debug_set_camera(at.0 as f32 + 0.5, worldgen_surface_height(at.0, at.1, seed) as f32 + 3.0, at.1 as f32 + 0.5, 0.0, 0.0);
+            let reach = if kind == 1 { 20 } else { 60 };
+            let columns: Vec<(i32, i32)> = (-reach..=reach).flat_map(|z| (-reach..=reach).map(move |x| ((at.0 + x) & 32767, (at.1 + z) & 32767))).collect();
+            // Deep below the player, land far away is left out on purpose.
+            let there = |g: &Game| -> Vec<(i32, i32)> {
+                let there = g.w().debug_resident();
+                let here = |x: i32, z: i32| [0, 1].iter().all(|d| there.contains_key(&(x >> 4, (worldgen_surface_height(x, z, seed) - d) >> 4, z >> 4)));
+                columns.iter().copied().filter(|&(x, z)| here(x, z)).collect()
+            };
+            let began = std::time::Instant::now();
+            while there(&g).len() * 10 < columns.len() * 9 {
+                assert!(began.elapsed().as_secs() < 240, "seed {seed}: the land at {at:?} does not come");
+                for _ in 0..30 { g.frame(); std::thread::sleep(std::time::Duration::from_millis(2)); }
+            }
+            for (x, z) in there(&g).into_iter().filter(|&(x, z)| worldgen_cave_entrance_depth(x, z, seed) > 1) {
+                filled[kind] += 1;
+                assert!(!a_hole(g.w(), x, z, seed), "seed {seed}: a hole {} {} from {at:?}, kind {kind}", signed(x, at.0), signed(z, at.1));
+            }
+            let edited = g.w().debug_edited();
+            for (cc, bytes) in g.w().debug_resident().into_iter().filter(|(cc, _)| !edited.contains_key(cc)).step_by(7) {
+                assert!(g.w().debug_generate(cc.0, cc.1, cc.2) == Some(bytes), "seed {seed}: {cc:?} is another chunk when made alone");
+            }
+        }
+        let dir = g.dir.clone();
+        g.close();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    println!("filled columns in the first village, on the way, in the next one: {filled:?}");
+    assert!(filled.iter().all(|&n| n > 0), "there was something to fill everywhere: {filled:?}");
+}
+
+/// Where the first village ends and the way begins, no strip is left with open holes: in chunks
+/// so near that they don't ask for the way, everything towards the next village is filled.
+#[test]
+fn no_strip_of_holes_between_the_village_and_the_way() {
+    let worlds: Vec<u64> = (1..=200u64).map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+    let (next, looked) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let bad = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| while let Some(&seed) = worlds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+        let Some(from) = worldgen_start_place(seed).map(|p| p.village) else { continue };
+        let Some(to) = [1000, 2000, 4000].into_iter().find_map(|r| worldgen_village_near(from.0, from.1, r, seed, |at| at == from)) else { continue };
+        let (dx, dz) = (signed(to.0, from.0), signed(to.1, from.1));
+        let mut game = None;
+        for (x, z) in (-68i32..=68).flat_map(|z| (-68i32..=68).map(move |x| (x, z))).filter(|(x, z)| x.abs().max(z.abs()) > 62) {
+            let (gx, gz) = ((from.0 + x) & 32767, (from.1 + z) & 32767);
+            let chunk = signed((gx & !15) + 8, from.0).hypot(signed((gz & !15) + 8, from.1));
+            let ahead = x as f32 * dx + z as f32 * dz > 0.0;
+            let beside = (x as f32 * dz - z as f32 * dx).abs() / dx.hypot(dz);
+            if chunk >= 60.0 || !ahead || beside > 46.0 || worldgen_cave_entrance_depth(gx, gz, seed) < 2 { continue; }
+            let g = game.get_or_insert_with(|| {
+                let g = Game::open(&scratch(&format!("trail-strip-{seed}")), bf_game_mode::BF_MODE_SURVIVAL, 4);
+                assert_eq!(unsafe { bfcore::ffi::bf_world_new(g.e, seed) }, bf_result::BF_OK);
+                g
+            });
+            let top = worldgen_surface_height(gx, gz, seed);
+            for y in [top - 1, top] { g.w().debug_generate_chunk_at(gx, y, gz); }
+            looked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if a_hole(g.w(), gx, gz, seed) { bad.lock().unwrap().push((seed, x, z)); }
+        }
+        if let Some(g) = game {
+            let dir = g.dir.clone();
+            g.close();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }); });
+    let (bad, looked) = (bad.into_inner().unwrap(), looked.into_inner());
+    println!("{looked} columns with a cave under them at the edge of {} villages", worlds.len());
+    assert!(looked > 50 && bad.is_empty(), "{} of {looked} are open: {:?}", bad.len(), &bad[..bad.len().min(9)]);
 }
 
 /// Quit and come back: what was woken stays awake. A world from before has no such things.

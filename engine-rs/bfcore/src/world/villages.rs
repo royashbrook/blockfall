@@ -1177,7 +1177,7 @@ impl<'c> World<'c> {
     ) -> Option<(i32, i32, u8, i32, i32, i32, i32, u8)> {
         let mut best: Option<(i32, i32)> = None;
         let mut best_d2 = (radius as i64) * (radius as i64);
-        for &(ax, az) in self.villages.keys().filter(|&&at| !self.is_on_the_trail(at)) {
+        for &(ax, az) in self.villages.iter().filter(|(&at, v)| !Self::is_a_thing(at, v)).map(|(at, _)| at) {
             let d2 = (Self::wrap_signed_block(ax - wx) as i64).pow(2)
                 + (Self::wrap_signed_block(az - wz) as i64).pow(2);
             if d2 <= best_d2 {

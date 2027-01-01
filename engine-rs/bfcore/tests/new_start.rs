@@ -122,6 +122,15 @@ fn problems(seed: u64) -> Vec<String> {
     if close * 4 > rays {
         bad.push("something right in the face".into());
     }
+    // The middle of the picture is free for the first steps: no trunk or rock across the village.
+    for (a, s) in (-4..=4).flat_map(|h| (4..=14).map(move |s| (yaw + h as f32 * 0.1, s as f32 * 0.25))) {
+        let (x, z) = (((px + a.sin() * s).floor() as i32) & 32767, ((pz + a.cos() * s).floor() as i32) & 32767);
+        let top = worldgen_surface_height(x, z, seed);
+        if (1..=3).any(|up| w.debug_collide_solid(x, top + up, z)) {
+            bad.push(format!("something stands {s} blocks ahead"));
+            break;
+        }
+    }
     // Trees, water and a path close by.
     let mut near = [false; 3];
     let mut around: Vec<(i32, i32)> = (-7..=7).flat_map(|z| (-7..=7).map(move |x| (x, z))).collect();

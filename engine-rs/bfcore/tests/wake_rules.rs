@@ -4,6 +4,7 @@ mod kid;
 mod party;
 use bfcore::abi::*;
 use bfcore::ffi::*;
+use bfcore::world::World;
 use bfcore::worldgen::*;
 use kid::text;
 use party::*;
@@ -123,6 +124,43 @@ fn a_new_world_is_made_in_no_time() {
     }
     println!("five new worlds {new} ms, beside a city {old} ms");
     assert!(new < old * 2 + 200, "five new worlds {new} ms, beside a city {old} ms");
+}
+
+/// Finding the way to the next village takes up to seconds. Whoever opens a world again waits for
+/// none of it: a worker does that, and until then the picture goes on.
+#[test]
+fn opening_a_world_waits_for_nothing() {
+    for seed in [24, SEED] {
+        let g = survival("open", seed);
+        wake(&g);
+        let s = g.w().debug_trail()[0];
+        g.w().debug_place_torch(s.at.0, s.ground + 1, s.at.1);
+        play(&g, 1.0);
+        assert_eq!(g.save(), bf_result::BF_OK);
+        let dir = g.dir.clone();
+        g.close();
+        let mut g = Game::open(&dir, bf_game_mode::BF_MODE_SURVIVAL, 8);
+        assert_eq!(unsafe { bf_world_load(g.e) }, bf_result::BF_OK);
+        // What the app asks for in every frame: the box of the village, the marker, the picture.
+        let t = std::time::Instant::now();
+        unsafe { let mut v: bf_village_view = std::mem::zeroed(); bf_village_query(g.e, &mut v); }
+        marker(&g);
+        assert!(!g.w().debug_way_known(), "seed {seed}: worked out before the first frame, {:?}", t.elapsed());
+        g.w().update(&idle(), 0.016);
+        println!("seed {seed}: the first frame took {:?}", t.elapsed());
+        assert!(!g.w().debug_way_known(), "seed {seed}: worked out in the first frame, {:?}", t.elapsed());
+        g.worst = Default::default();
+        let began = std::time::Instant::now();
+        while !g.w().debug_way_known() {
+            assert!(began.elapsed().as_secs() < 120, "seed {seed}: nobody looks for the way");
+            g.frame();
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        println!("seed {seed}: a worker knew the way after {:?}, the worst frame until then {:?}", began.elapsed(), g.worst);
+        for _ in 0..5 { g.frame(); }
+        assert!(matches!(marker(&g).unwrap().3.as_str(), "Lamp" | "Well" | "Tree" | "Bridge" | "Torch"), "then the marker shows the next thing");
+        end(g);
+    }
 }
 
 // ---- torches ----------------------------------------------------------------------
@@ -445,6 +483,67 @@ fn an_awake_village_stays_awake() {
         end(b);
     }
     end(g);
+}
+
+/// Is the floor under these feet a roof? Then it is high above the land, with a room or nothing
+/// under it. Whoever hops or steps over something is not on one.
+fn on_a_roof(w: &World, p: bf_vec3, seed: u64) -> bool {
+    let (x, z) = (p.x.floor() as i32 & 32767, p.z.floor() as i32 & 32767);
+    let land = worldgen_surface_height(x, z, seed);
+    let feet = (land..=(p.y + 0.01).floor() as i32).rev().find(|&y| w.debug_collide_solid(x, y - 1, z)).unwrap_or(land);
+    feet > land + 2 && (land + 1..feet - 1).any(|y| !w.debug_collide_solid(x, y, z))
+}
+
+/// The villagers come out of their doors onto the ground, and nobody is on a roof then or later.
+#[test]
+fn nobody_comes_out_on_a_roof() {
+    let worlds: u64 = std::env::var("BF_WORLDS").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+    let next = std::sync::atomic::AtomicU64::new(1);
+    let all = std::sync::Mutex::new((0, 0, 0, Vec::new(), Vec::new()));
+    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if i > worlds { break; }
+        let seed = if i % 3 == 0 { 5000 + i * 11 } else { i.wrapping_mul(0x9E37_79B9_7F4A_7C15) };
+        let g = survival(&format!("roof-{i}"), seed);
+        let v = village(&g);
+        for n in 0..8 { torch(&g, n); }
+        let look = |later: bool| frame(&g, |_, e| {
+            let mut bad = Vec::new();
+            let mut high = 0;
+            for p in e.iter().filter(|e| e.kind == 20).map(|e| e.position) {
+                let (x, z) = (p.x.floor() as i32 & 32767, p.z.floor() as i32 & 32767);
+                let up = p.y - worldgen_surface_height(x, z, seed) as f32 - 1.0;
+                high += i32::from(up > 1.6);
+                let roof = on_a_roof(g.w(), p, seed);
+                if roof || (!later && up > 1.6) { bad.push((seed, x - v.0, (up * 10.0) as i32, z - v.1, g.w().debug_block_at(x, p.y as i32 - 1, z))); }
+            }
+            (bad, high)
+        });
+        let at_once = look(false);
+        let people = g.w().debug_villager_count();
+        play(&g, 25.0);
+        let mut later = look(true);
+        // And whoever is there after opening the world again.
+        assert_eq!(g.save(), bf_result::BF_OK);
+        let dir = g.dir.clone();
+        g.close();
+        let g = reopen(&dir);
+        play(&g, 6.0);
+        let people = people.min(g.w().debug_villager_count());
+        later.0.extend(frame(&g, |_, e| e.iter().filter(|e| e.kind == 20).map(|e| e.position).filter_map(|p| {
+            on_a_roof(g.w(), p, seed).then_some((seed, p.x as i32 - v.0, (p.y * 10.0) as i32, p.z as i32 - v.1, 0))
+        }).collect::<Vec<_>>()));
+        let mut all = all.lock().unwrap();
+        all.0 += people;
+        all.1 += i32::from(people == 0);
+        all.2 += later.1;
+        all.3.extend(at_once.0);
+        all.4.extend(later.0);
+        end(g);
+    }); });
+    let (people, nobody, high, at_once, later) = all.into_inner().unwrap();
+    println!("{people} villagers in {worlds} worlds; on a roof at once {at_once:?}, after 25 seconds {later:?}; {high} then stand higher than the land, like in a house on a slope");
+    assert!(nobody == 0 && at_once.is_empty() && later.is_empty(), "{nobody} empty villages, {} on a roof at once, {} later", at_once.len(), later.len());
 }
 
 // ---- worlds from before -----------------------------------------------------------------

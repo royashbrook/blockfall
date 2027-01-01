@@ -68,7 +68,8 @@ pub fn worldgen_start_place(seed: u64) -> Option<StartPlace> {
 
 /// So far around the first village there is no hole to fall into: the houses, the start place
 /// and all between them.
-const FILLED: i32 = 64;
+/// Farther out the way to the next village has its own, see Trail::reaches.
+const FILLED: i32 = 68;
 
 /// Land has the opening of a cave every few steps, also between the houses of a village. In the
 /// first one nobody falls into a hole they can't climb out of. This is part of making a chunk

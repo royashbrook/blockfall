@@ -665,6 +665,7 @@ pub struct World<'c> {
     sparkle: f32,                             // seconds, for how the sparks move
     sparks_at: Option<IVec3>,                 // the place for the next torch
     host_told: bool,                          // as a guest: we know the host's villages
+    places_waiting: Option<Vec<u8>>,          // what the host told, until we know the way (#364)
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,
