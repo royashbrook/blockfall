@@ -431,7 +431,6 @@ impl<'c> World<'c> {
     /// A new world (#364): at the edge of a small grey village, with torches in hand.
     pub fn new_world(&mut self, seed: u64) {
         self.make_world(seed, true);
-        self.fill_holes();
         self.hand_over_torches();
     }
 
@@ -476,7 +475,7 @@ impl<'c> World<'c> {
         // dry-land fallbacks retained for defensive compatibility.
         // #364: a new world begins at a grey village instead.
         let start = begins_grey.then(|| worldgen::worldgen_start_place(seed)).flatten();
-        self.first_village = start.map(|s| s.village);
+        self.begin_at(start.map(|s| s.village));
         let (sx, sz) = start.map_or_else(|| Self::home_column(seed), |s| s.at);
         // #256: the effective-complete HOME city owns a paved route from the
         // first generated frame; no synthetic raw tier is needed or persisted.
@@ -514,7 +513,7 @@ impl<'c> World<'c> {
         // Eye 3.2 above the surface so the feet clear the top block.
         self.pos = V3::new(sx as f32 + 0.5, surface as f32 + 3.2, sz as f32 + 0.5);
         if start.is_some() {
-            self.pos = self.open_ground(sx, sz);
+            self.pos = self.open_ground(sx, sz, start.map_or(0.0, |s| s.yaw));
         }
         self.spawn = self.pos;
         // #197: face NORTH on spawn (yaw pi => forward is -z; north is -z / map up),

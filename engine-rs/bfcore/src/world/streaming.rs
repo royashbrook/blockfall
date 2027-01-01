@@ -318,7 +318,7 @@ impl<'c> World<'c> {
         }
         self.pending_gen_results.append(&mut later);
 
-        let seed = self.seed;
+        let (seed, village) = (self.seed, self.first_village);
         while !self.gen_queue.is_empty() && self.gen_inflight.len() < gen_inflight {
             let cc = self.gen_queue.pop().unwrap();
             if self.store.is_resident(cc) || self.gen_inflight.contains(&cc) {
@@ -337,6 +337,9 @@ impl<'c> World<'c> {
                 g.seed(seed);
                 let mut ch = PaletteChunk::new(cc, 0);
                 g.generate(cc, &mut ch);
+                if let Some(village) = village {
+                    worldgen::worldgen_fill_holes(village, cc, &mut ch, seed);
+                }
                 let _ = tx.send(GenResult { cc, chunk: ch });
             };
             self.pool.as_ref().unwrap().submit(job);
