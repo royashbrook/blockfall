@@ -223,8 +223,8 @@ fn back_to_normal_needs_no_save() {
     run(&mut g, "reset all");
     assert_eq!(g.w().numbers_changed(), 0, "{}", said(&g));
     // Closed like this, without a save: nothing of it is on at the next start.
+    writable(&dir, true); // a full disk lets you delete things, a folder like this does not
     g.close();
-    writable(&dir, true);
     let mut g = Game::load(&dir);
     assert_eq!((g.w().numbers_changed(), g.w().numbers_offered()), (0, 3), "{}", said(&g));
     // They can be put back too. Whatever happens then, the folder says that they are off.

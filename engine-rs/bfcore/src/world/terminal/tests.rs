@@ -797,6 +797,42 @@ fn undo_is_in_the_save_after_a_failed_one() {
     }
 }
 
+/// Another folder gets the steps too, and a step that was taken back is gone from the save.
+#[test]
+fn the_undo_in_the_save_is_the_one_in_the_game() {
+    let p = &mut place();
+    let steps = |dir: &str| {
+        let mut back = flat();
+        assert!(back.load(dir));
+        back.terminal.undos.len()
+    };
+    p.run("fill 3 glass");
+    assert!(p.w.save(&p.dir));
+    let other = format!("{}-other", p.dir);
+    assert!(p.w.save(&other));
+    assert_eq!((steps(&p.dir), steps(&other)), (1, 1));
+    let _ = std::fs::remove_dir_all(&other);
+    p.run("undo");
+    assert!(p.w.save(&p.dir));
+    assert_eq!(steps(&p.dir), 0);
+}
+
+/// A village goes back to sleep, and the one beside it, that woke since, keeps its colour.
+#[test]
+fn undo_leaves_the_colour_of_the_next_village() {
+    let p = &mut at_a_village();
+    let at = p.w.first_village.unwrap();
+    let wide = KREGION_CHUNKS * KCHUNK_DIM;
+    let colour = |p: &Place, dx: i32| p.w.region_sat(World::to_chunk(IVec3 { x: at.0 + dx * wide, y: 0, z: at.1 }));
+    p.run("village wake");
+    p.wait(8.0);
+    assert!((-1..=1).all(|dx| colour(p, dx) == 1.0), "control");
+    p.w.villages.insert((World::wrap_block(at.0 + wide), at.1), VillageState { lights: 8, ..VillageState::default() });
+    p.run("undo");
+    assert!(!p.w.is_awake(at) && colour(p, -1) < 0.1);
+    assert!(colour(p, 0) == 1.0 && colour(p, 1) == 1.0, "these belong to the other one too");
+}
+
 /// Numbers put back while the disk was full are written down as soon as there is room again.
 #[test]
 fn numbers_are_written_down_when_there_is_room_again() {
