@@ -1007,9 +1007,10 @@ final class HUDView: NSView {
         let barH: CGFloat = 8
         let w = max(max(tSz.width, hSz.width), wSz.width) + pad * 2
         let h = tSz.height + hSz.height + wSz.height + barH + 20
-        let bx = b.midX - w / 2
-        let by: CGFloat = 92   // sit just above the hotbar
-        let box = NSRect(x: bx, y: by, width: w, height: h)
+        // Above the bar, the name of what is in hand, the hearts and the air bubbles. Where big
+        // texts leave no room between those and what the crosshair points at: on the left.
+        var box = NSRect(x: b.midX - w / 2, y: 24 + (48 + 34 + 36) * hudScale, width: w, height: h)
+        if box.maxY > b.midY - 34 * hudScale { box.origin = NSPoint(x: 12, y: b.midY - h / 2) }
         NSColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 0.82).setFill()
         NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10).fill()
         NSColor(red: 0.96, green: 0.86, blue: 0.40, alpha: 0.7).setStroke()

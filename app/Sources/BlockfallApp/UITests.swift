@@ -40,6 +40,7 @@ final class UITests: NSObject {
             readingStopsTheClock(device)
             wholeMessages()
             theHintFits()
+            theVillageBoxCoversNothing()
             whatVillagersSay()
             pauseMenu(device)
             characterEditor(device)
@@ -570,6 +571,49 @@ final class UITests: NSObject {
             hud.setVillage(village)
             hud.update(from: state)
             check(hud.torchStep == step, "\(present), slot \(slot): \(String(describing: hud.torchStep))")
+        }
+    }
+
+    /// #364: with the village box on the screen there is as much to see of the hearts, the bubbles,
+    /// the name of what is in hand and the name of what one looks at as without it.
+    private func theVillageBoxCoversNothing() {
+        begin("the village box")
+        for (w, h, scale) in [(1200, 750, 1.0), (1280, 800, 1.0), (900, 600, 1.0), (1280, 800, 1.5), (1280, 800, 2.0)] as [(CGFloat, CGFloat, CGFloat)] {
+            func drawn(_ present: UInt8) -> NSBitmapImageRep? {
+                let hud = HUDView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+                hud.hudScale = scale
+                var state = bf_hud_state(), village = bf_village_view()
+                state.mode = BF_MODE_SURVIVAL
+                state.health = 20
+                state.oxygen = 0.9
+                state.hotbar.0 = bf_hud_slot(item: 24, count: 8, durability: 0xFFFF, _pad: 0)
+                withUnsafeMutableBytes(of: &state.look_name) { raw in for (i, c) in "Pip the Woodcutter".utf8.enumerated() { raw[i] = c } }
+                village.present = present
+                village.wood_total = 64
+                withUnsafeMutableBytes(of: &village.want) { raw in for (i, c) in "wood".utf8.enumerated() { raw[i] = c } }
+                hud.setVillage(village)
+                hud.update(from: state)
+                guard let rep = hud.bitmapImageRepForCachingDisplay(in: hud.bounds) else { return nil }
+                hud.cacheDisplay(in: hud.bounds, to: rep)
+                if present == 1 { shot(hud, NSSize(width: w, height: h), "village-box-\(Int(w))-\(scale)") }
+                return rep
+            }
+            guard let with = drawn(1), let without = drawn(0) else { check(false, "no picture"); continue }
+            let dots = CGFloat(with.pixelsWide) / w
+            /// Is this part, counted from the bottom like the view, the same in both?
+            func same(_ area: NSRect) -> Bool {
+                for y in stride(from: area.minY, to: area.maxY, by: 2) {
+                    for x in stride(from: area.minX, to: area.maxX, by: 2) {
+                        let (px, py) = (Int(x * dots), Int((h - 1 - y) * dots))
+                        if with.colorAt(x: px, y: py) != without.colorAt(x: px, y: py) { return false }
+                    }
+                }
+                return true
+            }
+            let name = "\(Int(w)), text \(scale)"
+            check(same(NSRect(x: w / 2 - 240 * scale, y: 24, width: 480 * scale, height: (48 + 34 + 34) * scale)), "\(name): it covers the hearts or the name above the bar")
+            check(same(NSRect(x: w / 2 - 90 * scale, y: h / 2 - 30 * scale, width: 180 * scale, height: 50 * scale)), "\(name): it covers the crosshair or the name under it")
+            check(!same(NSRect(x: 0, y: 0, width: w, height: h)), "\(name): control: the box is there")
         }
     }
 

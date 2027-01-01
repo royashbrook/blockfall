@@ -241,6 +241,23 @@ fn plants_make_way_for_a_torch() {
     end(g);
 }
 
+/// What a child reads under the crosshair are words, and nothing for the grass they walk on.
+#[test]
+fn things_have_names_and_grass_has_none() {
+    let g = survival("names", SEED);
+    let (x, _, z, _) = marker(&g).unwrap();
+    let (bx, bz) = (x as i32 & 32767, z as i32 & 32767);
+    let y = worldgen_surface_height(bx, bz, SEED) + 1;
+    g.w().debug_clear_creatures();
+    for (block, name) in [("tall_grass_block", "Tall grass"), ("flower_yellow", "Yellow flower"), ("grass", ""), ("oak_log", "Oak log")] {
+        g.w().debug_edit(bx, y, bz, g.w().block_id_by_name(block));
+        g.w().debug_set_camera(bx as f32 + 0.5, y as f32 + 4.0, bz as f32 + 0.5, 0.0, -1.55);
+        g.w().update(&idle(), 0.001);
+        assert_eq!(frame(&g, |f, _| text(&f.hud.look_name)), name);
+    }
+    end(g);
+}
+
 /// A friend who stands between the player and the ground does not swallow the click.
 #[test]
 fn a_friendly_animal_is_not_in_the_way() {
@@ -255,9 +272,6 @@ fn a_friendly_animal_is_not_in_the_way() {
         w.debug_clear_creatures();
         hold(&g, "torch", 8);
         w.debug_set_camera(x, y + 2.62, z, std::f32::consts::FRAC_PI_2, -down);
-        w.update(&idle(), 0.001);
-        if look().is_empty() { continue; } // only sky there
-        w.debug_clear_creatures();
         w.debug_spawn_named("river_fox"); // five steps ahead
         // The first click makes a friend, the next one puts the torch down.
         w.update(&idle(), 0.001);
