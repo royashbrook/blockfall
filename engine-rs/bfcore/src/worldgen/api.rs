@@ -277,6 +277,11 @@ pub fn worldgen_is_cave_entrance(wx: i32, wz: i32, seed: u64) -> bool {
     is_cave_entrance(wx, wz, seed)
 }
 
+/// How deep the opening of a cave is here, 0 for none.
+pub fn worldgen_cave_entrance_depth(wx: i32, wz: i32, seed: u64) -> i32 {
+    cave_entrance_depth(wx, wz, seed)
+}
+
 pub fn worldgen_dominant_biome(wx: i32, wz: i32, seed: u64) -> i32 {
     voronoi_biome(wx, wz, seed) as i32
 }

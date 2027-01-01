@@ -9,7 +9,7 @@
     "id": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "title": { "type": "string", "maxLength": 63 },
     "giver_npc": { "type": "string" },
-    "arc": { "type": "string", "enum": ["restore_color", "side", "procedural"],
+    "arc": { "type": "string", "enum": ["wake", "restore_color", "side", "procedural"],
              "default": "side" },
     "template": { "type": "string",
       "enum": ["fetch", "build", "light_beacon", "befriend", "explore"],
@@ -23,7 +23,7 @@
           "trigger": { "type": "string",
             "enum": ["mine_block", "place_block", "craft_item", "collect_item",
                      "light_beacon", "befriend_creature", "calm_boss",
-                     "reach_location", "restore_region"] },
+                     "reach_location", "restore_region", "find_village", "wake_village"] },
           "target": { "type": "string", "description": "block/item/creature/region name" },
           "count": { "type": "integer", "minimum": 1 },
           "objective_text": { "type": "string", "maxLength": 95 }

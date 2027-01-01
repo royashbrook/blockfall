@@ -38,6 +38,7 @@ use std::mem::ManuallyDrop;
 
 use crate::abi::*;
 use crate::content::{ContentExtra, ContentRegistry};
+use crate::session::Ended;
 use crate::types::IVec3;
 use crate::world::World;
 use crate::worldgen::TerrainGen;
@@ -123,6 +124,9 @@ struct Engine {
     session: Option<crate::session::NetSession>,
     net_outbox: NetQueue,
     net_inbox: NetQueue,
+    net_pumped: std::time::Instant, // the last time; a paused game goes on hearing others
+    net_ended: Option<Ended>,       // how the last visit to a friend ended
+    net_other_version: bool,        // someone can't play with us because of theirs
     player_appearance: bf_player_appearance,
 }
 
@@ -131,6 +135,7 @@ type NetQueue = std::rc::Rc<RefCell<Vec<(u16, crate::net::NetChannel, Vec<u8>)>>
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        teardown_net(self); // the others hear it at once
         // The app may quit or delete the folder next.
         let _ = self.world.finish_saving();
         // Drop the World (and the 'static borrows it holds) BEFORE the boxes it
@@ -234,6 +239,9 @@ pub unsafe extern "C" fn bf_engine_create(
         session: None,
         net_outbox: std::rc::Rc::new(RefCell::new(Vec::new())),
         net_inbox: std::rc::Rc::new(RefCell::new(Vec::new())),
+        net_pumped: std::time::Instant::now(),
+        net_ended: None,
+        net_other_version: false,
         player_appearance: bf_player_appearance::default(),
     });
     let raw = Box::into_raw(engine);
@@ -319,9 +327,10 @@ pub unsafe extern "C" fn bf_world_new(e: bf_engine, seed: u64) -> bf_result {
         1337
     };
     e.cfg.world_seed = s;
+    teardown_net(e); // whoever is here was in the other world
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
-    e.world.init_world(s);
+    e.world.new_world(s);
     world_is_ready(e);
     bf_result::BF_OK
 }
@@ -391,6 +400,9 @@ pub unsafe extern "C" fn bf_world_let_go(e: bf_engine) {
     if e.left.is_none() {
         e.left = Some(folder_state(&cstr_or(e.cfg.save_dir, "")));
     }
+    if let Some(transport) = e.transport.as_mut() {
+        transport.close();
+    }
     e.folder = None;
 }
 
@@ -401,9 +413,15 @@ pub unsafe extern "C" fn bf_world_take_back(e: bf_engine) -> bf_result {
         return bf_result::BF_ERR_BAD_ARG;
     };
     // Once it was not ours to take back, it stays that way, also when the other one is gone.
-    if e.left.is_some() && (!e.world_ready || open_elsewhere(e)) {
+    let was_away = e.left.is_some();
+    if was_away && (!e.world_ready || open_elsewhere(e)) {
         e.world_ready = false;
+        teardown_net(e);
         return bf_result::BF_ERR_BUSY;
+    }
+    // A guest asks to be let in again at once, instead of waiting for the silence.
+    if let Some(session) = e.session.as_mut().filter(|_| was_away) {
+        session.on_link_lost(&mut e.world);
     }
     bf_result::BF_OK
 }
@@ -420,6 +438,7 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
     let dir = cstr_or(e.cfg.save_dir, "");
     e.world
         .set_render_distance(e.cfg.render_distance_chunks as i32);
+    teardown_net(e); // whoever is here was in the other world
     // Until this works there is no world, so nothing can be saved over the files.
     e.world_ready = false;
     e.left = None; // what is there now is what gets loaded
@@ -438,7 +457,7 @@ pub unsafe extern "C" fn bf_world_load(e: bf_engine) -> bf_result {
             } else {
                 1337
             };
-            e.world.init_world(seed);
+            e.world.new_world(seed);
         }
         Err(err) => {
             set_err(&err.to_string());
@@ -549,44 +568,53 @@ pub unsafe extern "C" fn bf_frame_begin(
         }
     }
 
-    // NET: pump the transport + session each frame (mirrors the C++
-    // `transport->poll(); session->update(dt)`). The two are decoupled via the
-    // shared inbox/outbox queues (see the Engine struct docs):
-    //   1. poll() drains sockets -> net_inbox (via the recv_cb).
-    //   2. drain net_inbox -> session.on_payload(&mut world).
-    //   3. session.update() drains local edits + emits snapshots -> net_outbox.
-    //   4. drain net_outbox -> transport.send (which flushes to the socket).
-    if e.transport.is_some() {
-        // Borrow the transport only for the poll, then release it so we can also
-        // touch e.session/e.world below (disjoint borrows of the Engine).
-        if let Some(transport) = e.transport.as_mut() {
-            transport.poll();
-        }
+    pump_net(e);
+    bf_result::BF_OK
+}
 
-        // Deliver received payloads to the session (needs &mut world).
-        let inbound: Vec<(u16, crate::net::NetChannel, Vec<u8>)> = {
-            let mut ib = e.net_inbox.borrow_mut();
-            std::mem::take(&mut *ib)
-        };
-        if let Some(session) = e.session.as_mut() {
-            for (peer, ch, payload) in inbound {
-                session.on_payload(peer, ch, &payload, &mut e.world);
-            }
-            session.update(real_dt, &mut e.world);
-        }
-
-        // Drain anything the session queued (edits, snapshots, welcomes) out.
-        let outbound: Vec<(u16, crate::net::NetChannel, Vec<u8>)> = {
-            let mut ob = e.net_outbox.borrow_mut();
-            std::mem::take(&mut *ob)
-        };
-        if let Some(transport) = e.transport.as_mut() {
-            for (peer, ch, payload) in outbound {
-                transport.send(ch, &payload, peer as u32);
-            }
+/// Once a frame, also while the game is paused. The transport and the session only know the
+/// two queues between them, see the Engine struct.
+fn pump_net(e: &mut Engine) {
+    let (Some(transport), Some(session)) = (e.transport.as_mut(), e.session.as_mut()) else { return };
+    // After a long stop (another app was busy, the window was dragged) what the others sent
+    // meanwhile is still waiting here. They were not silent all that time.
+    let dt = e.net_pumped.elapsed().as_secs_f64().min(0.5);
+    e.net_pumped = std::time::Instant::now();
+    transport.poll();
+    for (peer, ch, payload) in std::mem::take(&mut *e.net_inbox.borrow_mut()) {
+        session.on_payload(peer, ch, &payload, &mut e.world);
+    }
+    if transport.other_version().is_some() != e.net_other_version {
+        e.net_other_version = !e.net_other_version;
+        if e.net_other_version {
+            session.on_other_version(&mut e.world);
         }
     }
-    bf_result::BF_OK
+    for peer in transport.take_dropped() {
+        session.on_peer_leave(peer as u16, &mut e.world);
+        session.on_link_lost(&mut e.world);
+    }
+    if transport.take_link_lost() {
+        session.on_link_lost(&mut e.world);
+    }
+    session.update(dt, &mut e.world);
+    // Whoever asks again does so on a new link, but not while this one leads somewhere.
+    if session.take_relink() && !transport.is_answering() {
+        transport.reconnect();
+    }
+    for (peer, ch, payload) in std::mem::take(&mut *e.net_outbox.borrow_mut()) {
+        transport.send(ch, &payload, u32::from(peer));
+    }
+    for peer in session.take_gone() {
+        transport.drop_peer(u32::from(peer));
+    }
+    if transport.is_host() {
+        transport.sort_out(|peer| session.is_here(peer as u16));
+    }
+    if let Some(why) = session.ended() {
+        teardown_net(e);
+        e.net_ended = Some(why);
+    }
 }
 
 #[no_mangle]
@@ -689,6 +717,21 @@ pub unsafe extern "C" fn bf_entity_appearances(
     bf_result::BF_OK
 }
 
+/// #364 (v32): the circles of colour near the player, the nearest first. Returns how many
+/// were written. The draw items and entities of the frame have their colour already; only
+/// what draws the ground between the corners of a chunk needs these.
+#[no_mangle]
+pub unsafe extern "C" fn bf_colour_circles(e: bf_engine, out: *mut bf_colour_circle, cap: u32) -> u32 {
+    let Some(e) = engine_ref(e).filter(|e| e.world_ready && !out.is_null()) else { return 0 };
+    let circles = e.world.colour_circles();
+    let n = circles.len().min(cap as usize);
+    for (i, &[x, z, full, radius]) in circles[..n].iter().enumerate() {
+        // SAFETY: the caller guarantees room for `cap` circles.
+        unsafe { *out.add(i) = bf_colour_circle { x, z, full, radius } };
+    }
+    n as u32
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn bf_frame_end(e: bf_engine) {
     if let Some(e) = engine_mut(e) {
@@ -747,6 +790,13 @@ pub unsafe extern "C" fn bf_side_quest_talk(e: bf_engine, quest_id: u32) -> u8 {
     } else {
         0
     }
+}
+
+/// #364 (v32): a side quest: 0 nobody asked yet, 1 the player is on it, 2 they have all of it
+/// and can come back, 3 done.
+#[no_mangle]
+pub unsafe extern "C" fn bf_side_quest_state(e: bf_engine, quest_id: u32) -> u8 {
+    engine_ref(e).filter(|e| e.world_ready).map_or(0, |e| e.world.side_quest_state(quest_id))
 }
 
 // ---------------------------------------------------------------------------
@@ -878,23 +928,32 @@ fn wire_net(e: &mut Engine, role: crate::session::NetRole) {
     // Funnel local edits (NOT remote ones) into the session's replication queue.
     session.install_edit_callback(&mut e.world);
 
+    e.net_pumped = std::time::Instant::now();
     e.transport = Some(transport);
     e.session = Some(session);
 }
 
-/// Tear down any active co-op session: stop the transport, drop both halves,
-/// clear the queues, and remove the World edit callback so single-player edits
-/// no longer queue. Mirrors bf_net_stop in engine_stub.cpp.
+/// Tear down any active co-op session: say goodbye, stop the transport, drop both
+/// halves, clear the queues, and remove the World callbacks so single-player edits
+/// no longer queue.
 fn teardown_net(e: &mut Engine) {
-    if let Some(t) = e.transport.as_mut() {
-        t.stop();
+    if let (Some(session), Some(transport)) = (e.session.as_mut(), e.transport.as_mut()) {
+        if session.ended().is_none() {
+            session.say_goodbye();
+        }
+        for (peer, ch, payload) in std::mem::take(&mut *e.net_outbox.borrow_mut()) {
+            transport.send(ch, &payload, u32::from(peer));
+        }
+        session.leave(&mut e.world);
     }
+    e.net_ended = None;
+    e.net_other_version = false;
     e.session = None;
     e.transport = None;
     e.net_inbox.borrow_mut().clear();
     e.net_outbox.borrow_mut().clear();
     // Drop the edit callback the session installed (no closure, no replication).
-    e.world.clear_edit_callback();
+    e.world.clear_news_callback();
 }
 
 #[no_mangle]
@@ -903,6 +962,15 @@ pub unsafe extern "C" fn bf_net_host_start(e: bf_engine, port: u16) -> bf_result
         Some(e) => e,
         None => return bf_result::BF_ERR_BAD_ARG,
     };
+    let hosting = e.transport.as_ref().is_some_and(|t| t.is_host());
+    if hosting {
+        return bf_result::BF_OK; // whoever is here stays
+    }
+    if e.world.is_guest() {
+        set_err("this is the world of a friend");
+        return bf_result::BF_ERR_NET;
+    }
+    teardown_net(e);
     wire_net(e, crate::session::NetRole::Host);
     let ok = e.transport.as_mut().unwrap().start_host(port);
     if !ok {
@@ -927,6 +995,20 @@ pub unsafe extern "C" fn bf_net_client_connect(
         Some(e) => e,
         None => return bf_result::BF_ERR_BAD_ARG,
     };
+    if let (Some(session), Some(transport)) = (e.session.as_mut(), e.transport.as_mut()) {
+        if transport.is_host() && session.peer_count() > 0 {
+            set_err("others are in this world");
+            return bf_result::BF_ERR_NET;
+        }
+        if session.joined() {
+            if session.lost() {
+                transport.set_host(&host_str, port);
+                session.ask_again_now();
+            }
+            return bf_result::BF_OK;
+        }
+    }
+    teardown_net(e);
     wire_net(e, crate::session::NetRole::Client);
     let ok = e.transport.as_mut().unwrap().connect(&host_str, port);
     if !ok {
@@ -962,9 +1044,34 @@ pub unsafe extern "C" fn bf_net_stop(e: bf_engine) -> bf_result {
 #[no_mangle]
 pub extern "C" fn bf_net_peer_count(e: bf_engine) -> u32 {
     match engine_ref(e) {
-        Some(e) => e.transport.as_ref().map(|t| t.peer_count()).unwrap_or(0),
+        Some(e) => e.session.as_ref().map_or(0, |s| s.peer_count()),
         None => 0,
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_net_status_get(e: bf_engine, out: *mut bf_net_status) {
+    use bf_net_state::*;
+    let (Some(e), Some(out)) = (engine_ref(e), out.as_mut()) else { return };
+    let Some(s) = &e.session else {
+        let state = match e.net_ended {
+            None => BF_NET_OFF,
+            Some(Ended::HostLeft) => BF_NET_HOST_LEFT,
+            Some(Ended::NoAnswer) => BF_NET_NO_ANSWER,
+            Some(Ended::StayedHome) => BF_NET_STAYED_HOME,
+            Some(Ended::OtherWorld) => BF_NET_OTHER_WORLD,
+            Some(Ended::OtherVersion) => BF_NET_OTHER_VERSION,
+        };
+        *out = bf_net_status { state, others: 0, arrived: 0.0, other_version: 0 };
+        return;
+    };
+    let state = match (e.transport.as_ref().is_some_and(|t| t.is_host()), s.joined()) {
+        (true, _) => BF_NET_HOSTING,
+        _ if s.lost() => BF_NET_LOST,
+        (false, true) => BF_NET_JOINED,
+        (false, false) => BF_NET_ASKING,
+    };
+    *out = bf_net_status { state, others: s.peer_count(), arrived: s.arrived(), other_version: e.net_other_version.into() };
 }
 
 #[no_mangle]
@@ -1233,6 +1340,11 @@ pub unsafe extern "C" fn bf_village_query(e: bf_engine, out: *mut bf_village_vie
         let n = want.len().min(15);
         view.want[..n].copy_from_slice(&want[..n]);
     }
+    // One thing at a time (#364): while villages have to wake, that is on the screen.
+    match e.world.wake_step() {
+        0 => {}
+        step => view.present = step,
+    }
     bf_result::BF_OK
 }
 
@@ -1450,6 +1562,12 @@ pub unsafe extern "C" fn bf_debug_stream_status(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// The world itself, for tests that go through the real calls. Not part of the C API.
+#[doc(hidden)]
+pub unsafe fn world_of_engine<'a>(e: bf_engine) -> &'a mut World<'static> {
+    &mut engine_mut(e).expect("an engine").world
+}
 
 /// Borrow the Engine immutably from a `bf_engine`. None if null.
 fn engine_ref<'a>(e: bf_engine) -> Option<&'a Engine> {

@@ -427,6 +427,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let e = engine else { return }
         _ = bf_side_quest_talk(e, questId)
     }
+    func questState(_ id: Int) -> Int { engine.map { Int(bf_side_quest_state($0, UInt32(id))) } ?? 0 }
+    /// 0 to 3, and 4 when it is a fortress. 0 when there is no village.
+    var villageTier: Int {
+        var v = bf_village_view()
+        guard let e = engine, bf_village_query(e, &v) == BF_OK, v.present != 0 else { return 0 }
+        return v.tier == 3 && v.want.0 == 0 ? 4 : Int(v.tier)   // nothing left to want
+    }
     func inventoryCount(item: UInt16) -> Int {
         guard let h = lastHudState else { return 0 }
         var n = 0
@@ -473,7 +480,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // Progress fraction (0..1) for a bar: resident chunk draws / threshold.
     private(set) var loadProgress: Float = 0
 
-    private let saveDir: String
+    let saveDir: String
     private let freshWorld: Bool       // true = start a brand-new world (ignore any save)
     private let worldSeed: UInt64
 
@@ -1128,6 +1135,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         alloc.free_ = freeTrampoline
         _ = bf_set_gpu_allocator(e, &alloc)
         bf_set_event_callback(e, eventTrampoline, Unmanaged.passUnretained(self).toOpaque())
+        together = PlayTogether(engine: e)
         // A brand-new world starts fresh (ignore any stale save in this folder);
         // an existing world loads its save.
         if freshWorld {
@@ -1152,6 +1160,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // #238: difficulty is engine-runtime-only; re-apply this world's saved pick.
         bf_set_difficulty(e, difficulty)
+        // In every run loop mode: an open menu or question must not cut the others off.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.playOnUnseen() }
+        RunLoop.main.add(timer, forMode: .common)
+        unseenFrames = timer
     }
 
     // #238 difficulty (0 easy = no bad guys, 1 normal, 2 hard), persisted PER
@@ -1166,24 +1178,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let e = engine { bf_set_difficulty(e, d) }
     }
 
-    private let discovery = NetDiscovery()
-    private let coopPort: Int32 = 27355
-
-    func startHost() {
-        guard let e = engine else { return }
-        _ = bf_net_host_start(e, UInt16(coopPort))
-        discovery.publish(port: coopPort)
-    }
-    func joinLAN() {
-        discovery.onHostFound = { [weak self] ip, port in
-            DispatchQueue.main.async {
-                guard let self = self, let e = self.engine else { return }
-                ip.withCString { _ = bf_net_client_connect(e, $0, port) }
-                NSLog("Blockfall: joining \(ip):\(port)")
-            }
-        }
-        discovery.browse()
-    }
+    /// There as long as the engine is.
+    private(set) var together: PlayTogether?
 
     var onDialogue: ((Int) -> Void)?   // #82 villager dialogue hook (npc_id), wired by the app
     func handleEvent(_ ev: bf_event) {
@@ -1213,18 +1209,48 @@ final class Renderer: NSObject, MTKViewDelegate {
             ambientBirdSystem.disturb(at: SIMD3<Float>(Float(ev.pos.x), Float(ev.pos.y), Float(ev.pos.z)))
         case 9: audio?.play(.hurt)         // player took damage
         case 20: onDialogue?(Int(ev.j))    // #82 right-clicked a villager: open dialogue (npc_id = j)
+        case 21:                           // #364 a village wakes, the last torch is at pos
+            audio?.playTorch(8)
+            ambientBirdSystem.flyUp(from: SIMD3<Float>(Float(ev.pos.x), Float(ev.pos.y), Float(ev.pos.z)))
+        case 22: audio?.playTorch(Int(ev.j))   // #364 the j-th torch brings colour back, 9: on the way
         default: break
         }
     }
 
     func spawnBreakParticles(_ pos: bf_ivec3, blockId: Int = 0) { particles.spawn(at: pos, blockId: blockId) }
 
+
+    /// The clock stands: the player is alone, and paused or reads a panel (#364).
+    var worldWaits: Bool { (gameView.map { $0.worldIsPaused || $0.isReading } ?? false) && !othersConnected }
+
     /// Someone else is in this world, as its host or as a guest.
     var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
     private var hadOthers = false
     var onAloneAgain: (() -> Void)?
+    private var unseenFrames: Timer?
+    private var stayAwake: NSObjectProtocol?
+    /// macOS and iPadOS ask for no frames while the window can't be seen. Alone, that is a
+    /// fine rest: nothing may happen to a player who does not look. Only with others in it
+    /// does the world go on, for them. And whoever knocks meanwhile must be heard.
+    private func playOnUnseen() {
+        guard let e = engine else { return }
+        let state = together?.status.state ?? BF_NET_OFF
+        let together = state != BF_NET_OFF && state.rawValue < BF_NET_HOST_LEFT.rawValue
+        if together != (stayAwake != nil) {
+            if let old = stayAwake { ProcessInfo.processInfo.endActivity(old) }
+            stayAwake = together ? ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "Playing together") : nil
+        }
+        let now = CACurrentMediaTime()
+        guard together, now - lastTime > 0.1 else { return }
+        var input = bf_frame_input()
+        _ = bf_frame_begin(e, &input, othersConnected ? now - lastTime : 0)
+        lastTime = now
+        noticeWhoIsHere()
+    }
     /// Each frame: tell the app when the last other player has gone.
     func noticeWhoIsHere() {
+        together?.tick()
         let others = othersConnected
         if hadOthers && !others, let tell = onAloneAgain { DispatchQueue.main.async(execute: tell) }
         hadOthers = others
@@ -1242,7 +1268,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// For the iPad in the background, see bf_world_let_go. False when the world was opened or
     /// changed by another copy of the game meanwhile: this one can only be left.
     func letGoOfWorld() { bf_world_let_go(engine) }
-    func takeWorldBack() -> Bool { engine == nil || bf_world_take_back(engine) == BF_OK }
+    func takeWorldBack() -> Bool {
+        guard engine == nil || bf_world_take_back(engine) == BF_OK else { return false }
+        together?.backFromTheBackground()
+        return true
+    }
     static let takenNote = "Another Blockfall opened or changed it while you were away. "
         + "So nothing gets mixed up, this game stops here. You can open the world again from the list."
 
@@ -1257,6 +1287,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func shutdown() {
         guard let e = engine else { return }
+        together?.onChange = nil
+        together?.stop()   // the others hear it at once
+        together = nil
+        unseenFrames?.invalidate()
+        if let stayAwake { ProcessInfo.processInfo.endActivity(stayAwake) }
+        stayAwake = nil
         if loadFailure == nil { saveWorld() }
         engine = nil   // stop draw(in:) from touching the engine from here on
         // The frame loop only waitUntilScheduled()s before present, so the GPU may
@@ -1300,7 +1336,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // #77 world pause: when you are alone and the pause menu is up, freeze the sim by
         // ticking with dt = 0 (creatures, day/night, physics all hold). In multiplayer
         // (any peer connected) never pause the shared world, so dt stays real.
-        let worldPaused = (gameView?.worldIsPaused ?? false) && !othersConnected
+        let worldPaused = worldWaits
         _ = bf_frame_begin(e, &input, worldPaused ? 0.0 : dt)
         noticeWhoIsHere()
         // #127 advance the cosmetic animation clock only while NOT paused, so grass sway,
@@ -1604,6 +1640,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             wu.voxOrigin = voxOriginU           // world-space voxel sun-shadow grid
             wu.voxDims   = voxDimsU
             wu.weatherPack = weatherPack        // #162 water reflection mirrors the weather sky
+            wu.circles = ColourCircles(e)       // #364 colour coming back
             wu.cloudsOn = gfxClouds ? 1 : 0     // and its clouds, in a look (#362)
             enc.setFragmentBytes(&wu, length: MemoryLayout<WaterUniforms>.stride, index: 2)
             if let occ = shadowVolTex { enc.setFragmentTexture(occ, index: 0) }  // world occupancy grid (fine)
@@ -1730,7 +1767,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 wallClock: wallClock,
                 timeOfDay: frame.camera.time_of_day,
                 camPos: SIMD3<Float>(camPosW.x, camPosW.y, camPosW.z),
-                birdsVisible: isUnderwater < 0.5,
+                birdsVisible: isUnderwater < 0.5 && frame.camera.local_sat > 0.5,   // none in the Grey
                 entities: frame.entities,
                 entityCount: Int(frame.entity_count),
                 greyAmt: max(0, 1 - frame.camera.local_sat))   // #: Grey ash density
@@ -2291,6 +2328,35 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     #endif
 
+    /// Where a place in the world is on a screen of this size, or which way it is from there.
+    static func marker(at worldPos: SIMD3<Float>, color: BlockfallColor, label: String, viewProj: simd_float4x4,
+                       camPos: SIMD3<Float>, camRight: SIMD3<Float>, camUp: SIMD3<Float>, size: CGSize) -> HUDView.PeerMarker {
+        let to = worldPos - camPos
+        let distM = Int(simd_length(to).rounded())
+        let clip = viewProj * SIMD4<Float>(worldPos.x, worldPos.y, worldPos.z, 1)
+        var onScreen = false
+        var screenPt = CGPoint.zero
+        if clip.w > 0.0001 {
+            let ndcX = clip.x / clip.w, ndcY = clip.y / clip.w
+            if abs(ndcX) <= 1 && abs(ndcY) <= 1 {
+                onScreen = true
+                screenPt = CGPoint(x: (CGFloat(ndcX) * 0.5 + 0.5) * size.width,
+                                   y: (CGFloat(ndcY) * 0.5 + 0.5) * size.height)
+            }
+        }
+        var edgeDir = CGVector(dx: 0, dy: 1)
+        if !onScreen {
+            var dx = CGFloat(simd_dot(to, camRight))
+            var dy = CGFloat(simd_dot(to, camUp))
+            let len = (dx * dx + dy * dy).squareRoot()
+            if len < 1e-5 { dx = 0; dy = 1 } else { dx /= len; dy /= len }
+            edgeDir = CGVector(dx: dx, dy: dy)
+        }
+        return HUDView.PeerMarker(onScreen: onScreen, screenPt: screenPt,
+                                  edgeDir: edgeDir, distM: distM,
+                                  color: color, label: label)
+    }
+
     // ---- #13: Multiplayer compass builder -----------------------------------
     // Scans frame.entities for remote players (kind == 100). For each it decides
     // whether the peer is on-screen-and-in-front (project through view*proj and
@@ -2327,31 +2393,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         // uses raw right/up dot products (not w-divided clip) so it stays stable when
         // the target is behind the camera.
         func marker(at worldPos: SIMD3<Float>, color: BlockfallColor, label: String) -> HUDView.PeerMarker {
-            let to = worldPos - camPos
-            let distM = Int(simd_length(to).rounded())
-            let clip = viewProj * SIMD4<Float>(worldPos.x, worldPos.y, worldPos.z, 1)
-            var onScreen = false
-            var screenPt = CGPoint.zero
-            if clip.w > 0.0001 {
-                let ndcX = clip.x / clip.w, ndcY = clip.y / clip.w
-                if abs(ndcX) <= 1 && abs(ndcY) <= 1 {
-                    onScreen = true
-                    screenPt = CGPoint(x: (CGFloat(ndcX) * 0.5 + 0.5) * vw,
-                                       y: (CGFloat(ndcY) * 0.5 + 0.5) * vh)
-                }
-            }
-            var edgeDir = CGVector(dx: 0, dy: 1)
-            if !onScreen {
-                var dx = CGFloat(simd_dot(to, camRight))
-                var dy = CGFloat(simd_dot(to, camUp))
-                let len = (dx * dx + dy * dy).squareRoot()
-                if len < 1e-5 { dx = 0; dy = 1 } else { dx /= len; dy /= len }
-                edgeDir = CGVector(dx: dx, dy: dy)
-            }
-            return HUDView.PeerMarker(onScreen: onScreen, screenPt: screenPt,
-                                      edgeDir: edgeDir, distM: distM,
-                                      color: color, label: label)
+            Renderer.marker(at: worldPos, color: color, label: label, viewProj: viewProj, camPos: camPos,
+                            camRight: camRight, camUp: camUp, size: CGSize(width: vw, height: vh))
         }
+
 
         var markers: [HUDView.PeerMarker] = []
 
@@ -2484,8 +2529,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             : []
 
         // --- Birds (daytime flight, world perches, local flee reactions) ---
-        for i in 0..<birdCount {
-            let pose = birdPoses[i]
+        for (i, pose) in birdPoses.enumerated() {
             // Staggered continuous fade: later birds disappear earlier, while the
             // final one approaches zero before dayLight itself reaches zero.
             let fadeStart = Float(i) * 0.018

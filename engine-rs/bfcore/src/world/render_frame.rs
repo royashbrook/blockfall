@@ -1,3 +1,4 @@
+use super::wake::Shade;
 use super::*;
 
 fn creature_animation_id(
@@ -155,7 +156,9 @@ impl<'c> World<'c> {
                     let detail_r2 = detail_radius * detail_radius;
                     let leaf_r2 = leaf_radius * leaf_radius;
                     let scenery_r2 = scenery_radius * scenery_radius;
-                    for p in props.iter().copied().map(shift) {
+                    // The colour may have changed since the chunk got its mesh (#364).
+                    let shade = self.chunk_shade(*cc);
+                    for mut p in props.iter().copied().map(shift) {
                         let dx = p.position.x - cam_pos.x;
                         let dy = p.position.y - cam_pos.y;
                         let dz = p.position.z - cam_pos.z;
@@ -165,6 +168,10 @@ impl<'c> World<'c> {
                             || (d2 < leaf_r2 && Self::is_leaf(ty))
                             || (d2 < scenery_r2 && Self::is_log(ty))
                         {
+                            p.sat = match shade {
+                                Shade::Even(sat) => sat,
+                                Shade::Mixed => self.colour_at(p.position.x + 0.5, p.position.z + 0.5),
+                            };
                             prop_instances.push(p);
                         }
                     }
@@ -192,18 +199,18 @@ impl<'c> World<'c> {
                 dim_sat_pz: 0.0,
                 dim_sat_pxz: 0.0,
             };
-            d.dim_saturation = self.region_sat(*cc);
-            d.dim_sat_px = self.region_sat(ChunkCoord {
+            d.dim_saturation = self.corner_colour(*cc);
+            d.dim_sat_px = self.corner_colour(ChunkCoord {
                 x: cc.x + 1,
                 y: cc.y,
                 z: cc.z,
             });
-            d.dim_sat_pz = self.region_sat(ChunkCoord {
+            d.dim_sat_pz = self.corner_colour(ChunkCoord {
                 x: cc.x,
                 y: cc.y,
                 z: cc.z + 1,
             });
-            d.dim_sat_pxz = self.region_sat(ChunkCoord {
+            d.dim_sat_pxz = self.corner_colour(ChunkCoord {
                 x: cc.x + 1,
                 y: cc.y,
                 z: cc.z + 1,
@@ -304,11 +311,7 @@ impl<'c> World<'c> {
             let depth = (surf - Self::ifloor(eye.y)) as f32;
             out.camera.underground = ((depth - 3.0) / 8.0).clamp(0.0, 1.0);
         }
-        out.camera.local_sat = self.region_sat(Self::to_chunk(IVec3 {
-            x: Self::ifloor(self.pos.x),
-            y: Self::ifloor(self.pos.y),
-            z: Self::ifloor(self.pos.z),
-        }));
+        out.camera.local_sat = self.colour_here;
         out.interp_alpha = 0.0;
         out.draws = draws.as_ptr();
         out.draw_count = draws.len() as u32;
@@ -329,7 +332,10 @@ impl<'c> World<'c> {
         self.entity_appearances.clear();
         const KANIMAL_KIND: [u32; 8] = [0, 1, 2, 3, 7, 8, 9, 10];
         for (entity_index, cr) in self.creatures.iter().enumerate() {
-            let social = if cr.model == 20 {
+            let glad = cr.cheer > 0.0 && cr.ai.speed < 0.3;
+            let social = if glad {
+                super::creature_update::SOCIAL_GREET
+            } else if cr.model == 20 {
                 cr.social.visible_action()
             } else {
                 0
@@ -392,11 +398,7 @@ impl<'c> World<'c> {
             } else {
                 KANIMAL_KIND[(cr.shape & 7) as usize]
             };
-            let sat = self.region_sat(Self::to_chunk(IVec3 {
-                x: Self::ifloor(cr.pos.x),
-                y: Self::ifloor(cr.pos.y),
-                z: Self::ifloor(cr.pos.z),
-            }));
+            let sat = self.colour_at(cr.pos.x, cr.pos.z);
             let animation_id = creature_animation_id(
                 cr.model,
                 &cr.given,
@@ -441,6 +443,8 @@ impl<'c> World<'c> {
                     },
                     progress: if cr.guarding {
                         cr.guard_progress
+                    } else if glad {
+                        (cr.cheer / 1.4).fract()
                     } else if social != 0 {
                         cr.social.progress()
                     } else if artisan {
@@ -512,11 +516,7 @@ impl<'c> World<'c> {
             self.entity_appearances.push(bf_player_appearance::default());
         }
         for fb in &self.falling {
-            let sat = self.region_sat(Self::to_chunk(IVec3 {
-                x: Self::ifloor(fb.pos.x),
-                y: Self::ifloor(fb.pos.y),
-                z: Self::ifloor(fb.pos.z),
-            }));
+            let sat = self.colour_at(fb.pos.x, fb.pos.z);
             self.entities.push(bf_entity_draw {
                 position: bf_vec3 {
                     x: cam_pos.x + Self::wrap_signed_f(fb.pos.x - cam_pos.x),
@@ -541,11 +541,7 @@ impl<'c> World<'c> {
         // phase and color the block colour (same convention as kind 6); scale
         // is the seeded fragment size, so the renderer needs no extra fields.
         for d in &self.debris {
-            let sat = self.region_sat(Self::to_chunk(IVec3 {
-                x: Self::ifloor(d.pos.x),
-                y: Self::ifloor(d.pos.y),
-                z: Self::ifloor(d.pos.z),
-            }));
+            let sat = self.colour_at(d.pos.x, d.pos.z);
             self.entities.push(bf_entity_draw {
                 position: bf_vec3 {
                     x: cam_pos.x + Self::wrap_signed_f(d.pos.x - cam_pos.x),
@@ -574,6 +570,7 @@ impl<'c> World<'c> {
                 .push(bf_entity_role_action::default());
             self.entity_appearances.push(bf_player_appearance::default());
         }
+        self.push_sparks();
         for (index, (a, appearance)) in self
             .remote_avatars
             .iter()
@@ -620,6 +617,16 @@ impl<'c> World<'c> {
         let bytes = src.as_bytes();
         let n = bytes.len().min(cap);
         dst[..n].copy_from_slice(&bytes[..n]);
+    }
+
+    /// "Tall grass" for tall_grass_block, "Yellow flower" for flower_yellow.
+    fn plain_name(id: &str) -> String {
+        let words = match id.strip_prefix("flower_") {
+            Some(colour) => format!("{colour} flower"),
+            None => id.trim_end_matches("_block").replace('_', " "),
+        };
+        let mut letters = words.chars();
+        letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
     }
 
     pub(super) fn fill_hud(&self, h: &mut bf_hud_state) {
@@ -760,12 +767,7 @@ impl<'c> World<'c> {
         h.achievements_total = K_ACHIEVEMENT_COUNT as u8;
         h.weather = self.weather as u8;
         Self::cstr_copy(&mut h.biome_name, self.biome_label());
-        h.in_dim = if self.region_sat(Self::to_chunk(IVec3 {
-            x: Self::ifloor(self.pos.x),
-            y: Self::ifloor(self.pos.y),
-            z: Self::ifloor(self.pos.z),
-        })) < 0.99
-        {
+        h.in_dim = if self.colour_at(self.pos.x, self.pos.z) < 0.6 {
             1
         } else {
             0
@@ -789,7 +791,7 @@ impl<'c> World<'c> {
             let c = &self.creatures[ci as usize];
             let title = if c.model == 20 { Self::profession_title(c.npc_id) } else { "" };
             let nm = if title.is_empty() {
-                c.name.clone()
+                Self::plain_name(&c.name)
             } else if c.given.is_empty() {
                 title.to_string()
             } else {
@@ -797,9 +799,10 @@ impl<'c> World<'c> {
             };
             Self::cstr_copy(&mut h.look_name, &nm);
         } else if self.has_target {
-            let bn = self.block_name(self.block_at(self.target));
-            if !bn.is_empty() {
-                Self::cstr_copy(&mut h.look_name, &bn);
+            // The ground is just the ground.
+            let block = self.block_at(self.target);
+            if block != GRASS {
+                Self::cstr_copy(&mut h.look_name, &Self::plain_name(&self.block_name(block)));
             }
         }
     }

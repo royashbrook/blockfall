@@ -586,6 +586,11 @@ fn quest_engine() {
         w3.set_mode(bf_game_mode::BF_MODE_CREATIVE);
         w3.init_world(11);
         w3.debug_notify("befriend_creature", "platypus");
+        // It is the second one at once, so it comes after the first.
+        assert_eq!(w3.debug_ach_toast(), "Achievement: Best Friends Furever");
+        for _ in 0..100 {
+            w3.update(&unsafe { std::mem::zeroed() }, 0.05);
+        }
         assert_eq!(
             w3.debug_ach_toast(),
             "Achievement: Perry the Platypus",
@@ -713,7 +718,7 @@ fn quest_loop_end_to_end() {
             let t = &o.target;
             let ok = if o.trigger == "befriend_creature" || o.trigger == "calm_boss" {
                 creature_exists(t)
-            } else if o.trigger == "restore_region" || o.trigger == "reach_location" {
+            } else if ["restore_region", "reach_location", "find_village", "wake_village"].contains(&o.trigger.as_str()) {
                 true
             } else {
                 c.item_by_name(t).is_some() || c.block_by_name(t).is_some()
@@ -758,7 +763,7 @@ fn quest_loop_end_to_end() {
         assert!(w.debug_all_quests_done(), "campaign is winnable");
         assert_eq!(
             w.debug_quests_completed(),
-            x.quests().iter().filter(|q| q.arc != "side").count() as i32,
+            x.quests().iter().filter(|q| q.arc != "side" && q.arc != "wake").count() as i32,
             "completed-quest count matches the main campaign"
         );
     }
@@ -1108,12 +1113,11 @@ fn save_load_preserves_world_clock_and_accepts_legacy_meta() {
         loaded.debug_day_time()
     );
 
-    // #263: removing the optional BFTM trailer recreates the old world.meta
-    // layout. It must still load, with the legacy fresh-world clock fallback.
+    // #263: removing the optional BFTM trailer, and what comes after it, recreates the old
+    // world.meta layout. It must still load, with the legacy fresh-world clock fallback.
     let meta_path = format!("{dir}/world.meta");
     let mut legacy_meta = std::fs::read(&meta_path).expect("read new world.meta");
-    let trailer = legacy_meta.len() - 12;
-    assert_eq!(&legacy_meta[trailer..trailer + 4], b"BFTM");
+    let trailer = legacy_meta.windows(4).rposition(|w| w == b"BFTM").expect("the trailer");
     legacy_meta.truncate(trailer);
     std::fs::write(&meta_path, legacy_meta).expect("write legacy world.meta");
 
@@ -3001,17 +3005,17 @@ fn settlement_growth_marker_follows_next_artisan_only_while_local() {
 
     let mut target: bf_quest_target = unsafe { std::mem::zeroed() };
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Woodcutter - donate logs");
+    assert_eq!(cstr_str(&target.label), "The woodcutter needs logs");
     assert_eq!(target.position.x, ax as f32 + 2.0);
 
     w.debug_set_village_tier(ax, az, 1);
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Stone Mason - donate stone");
+    assert_eq!(cstr_str(&target.label), "The stone mason needs stone");
     assert_eq!(target.position.x, ax as f32 + 4.0);
 
     w.debug_set_village_tier(ax, az, 2);
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Blacksmith - donate iron");
+    assert_eq!(cstr_str(&target.label), "The blacksmith needs iron");
     assert_eq!(target.position.x, ax as f32 + 6.0);
 
     // The same unfinished settlement must stop pulling the HUD marker once the
@@ -3023,7 +3027,7 @@ fn settlement_growth_marker_follows_next_artisan_only_while_local() {
     w.debug_set_camera(ax as f32, y + 2.0, az as f32, 0.0, 0.0);
     w.debug_set_village_tier(ax, az, 3);
     assert!(w.fill_quest_target(&mut target));
-    assert_eq!(cstr_str(&target.label), "Blacksmith - fortify the City");
+    assert_eq!(cstr_str(&target.label), "The blacksmith needs iron for a castle");
     w.debug_set_city_fortified(ax, az, true);
     assert!(!w.fill_quest_target(&mut target), "a fortified city needs no artisan marker");
 }
@@ -3206,7 +3210,7 @@ fn mason_dialogue_accepts_all_stone_materials_without_a_camera_target() {
     w.debug_set_selected(0);
     assert!(w.debug_begin_villager_dialogue(mason));
     w.action(&donate);
-    assert!(w.debug_ach_toast().contains("stone, cobblestone, or stone bricks"));
+    assert!(w.debug_ach_toast().contains("I need stone"));
 }
 
 #[test]
@@ -3465,6 +3469,10 @@ fn eight_village_torches_restore_a_boundary_safe_persistent_ward() {
         if n < 8 {
             assert!(w.debug_region_sat(center.0, center.1) < 0.99);
         }
+    }
+    // #364: the colour goes through the village as a wave.
+    for _ in 0..200 {
+        w.update(&unsafe { std::mem::zeroed() }, 0.05);
     }
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -4995,6 +5003,44 @@ fn trade_buy_and_sell_roundtrip() {
     // Bad profession / bad index refuse cleanly.
     assert!(!w.trade_execute(2, 0), "builder does not trade");
     assert!(!w.trade_execute(4, 9), "bad offer index");
+}
+
+/// In a friend's world the creatures here are this player's own. They must leave the friend's
+/// villages and land as they are (#359).
+#[test]
+fn a_guests_creatures_change_nothing_in_the_friends_world() {
+    for guest in [false, true] {
+        let (mut w, ax, az, surf) = prepared_settlement_defense(1);
+        w.debug_set_village_lights(ax, az, 8);
+        if guest {
+            w.debug_visit_a_friend();
+        }
+        let (gx, gy) = (ax + 8, surf as i32 + 1);
+        w.debug_spawn_smudgeling_at(ax, az, gx as f32 + 1.0, surf + 1.0, az as f32 + 0.5, gx, gy, az, true);
+        w.debug_update_creatures(0.05);
+        assert_eq!(w.debug_village_lights(ax, az), if guest { 8 } else { 7 }, "guest: {guest}");
+
+        // Snow under the feet of an animal.
+        let (x, z) = (ax + 30, az);
+        let ground = worldgen::worldgen_surface_height(x, z, w.debug_seed()) + 12;
+        for dx in -3..=3 {
+            for dz in -3..=3 {
+                w.debug_edit(x + dx, ground, z + dz, 3);
+                w.debug_edit(x + dx, ground + 1, z + dz, 12);
+            }
+        }
+        w.debug_clear_creatures();
+        w.debug_spawn_creature_at(x as f32 + 0.5, ground as f32 + 1.0, z as f32 + 0.5, 0.0, 1.0);
+        for _ in 0..40 {
+            w.debug_update_creatures(0.05);
+        }
+        let prints = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz)))
+            .filter(|(dx, dz)| w.debug_block_at(x + dx, ground + 1, z + dz) == 54).count();
+        assert_eq!(prints > 0, !guest, "{prints} footprints, guest: {guest}");
+        // Nor do villages grow by themselves there.
+        w.debug_set_village_tier(ax, az, 3);
+        assert_eq!(w.debug_village_raw_tier(ax, az) == 3, !guest);
+    }
 }
 
 // ============================================================================

@@ -39,11 +39,31 @@ total play-time, and the **per-region restoration progress** table
 The current legacy-compatible writer appends the clock as an optional tagged
 trailer: `BFTM` followed by a little-endian `f64 world_clock`. Readers accept
 older files with no trailer and use the fresh-world phase-zero fallback.
+A world that began grey (#364) has one more: `BFGV`, then `int32 x, z` of the village it began
+in, or twice `INT32_MIN` for a world that began in colour. A file without it is from an older
+game: then a home at the edge of that village, or a quest that only such a world has, tells how
+it began. An older game ignores this part. It then shows the land around home in colour, and once
+it has saved the world stays that way.
 
 `player.dat` (magic `BFPL`): position, look, **inventory (all 36 slots)**,
 selected hotbar slot, **game mode**, **health/hunger**, and **active +
 completed quest state**. This satisfies the spec's "persists world edits,
 player inventory, position, mode, health, quest + region-restoration progress."
+
+`villages.dat` (magic `BFV3`): `uint32 n`, then per village `int32 x, z, uint8 tier, lights,
+int32 wood, progress, uint8 fortified`. After those a trailer (#364) says where the torches are
+that brought back colour: `BFTO`, `uint32 n`, then per village that has any `int32 x, z, uint8
+count` and per torch `int8 dx, dz` from there. An older game stops reading before it.
+
+`player.dat` holds the active quest as its place in the list of all quests by id, so a new
+quest gets an id above all others. The ones that only a world that began grey has are 201 and
+202; it does not have quest 2. Its last part (#364) is what waits until there is room in the
+backpack: `BFOW`, `uint32 n`, then per stack `uint16 item, count, durability`.
+
+On the way from the first village to the next one stand small things to wake, all of drained
+stone and dirt. While they sleep they are in no file: they follow from the seed, like the filled
+cave openings there and in both villages. One that was woken is an entry in `villages.dat` at the
+place of its torch, with one light and one torch, and its blocks are changed like by a player.
 
 `save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
 was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`
@@ -61,33 +81,96 @@ chunk blobs (§1). Only edited/generated-then-touched chunks are stored; pure
 procedural chunks regenerate from seed (saves space, verified by determinism
 hash, Track C).
 
-## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 1)
+## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 3)
 
-Server-authoritative, custom reliability over UDP (spec §4.7). Bonjour
-discovery (`_blockfall._udp`). Three channels (`NetChannel`):
+The host owns the world (`session.rs`), over custom reliability on UDP (`net.rs`), on the
+home network only. Bonjour discovery (`_blockfall._udp`). Three channels (`NetChannel`):
 
 | Channel | Reliability | Carries |
 |---|---|---|
-| 0 ReliableOrdered | ack+resend, in-order | **block edits**, inventory ops, quest state, mode |
-| 1 ReliableUnordered | ack+resend | chunk stream blobs (§1), structure spawns |
-| 2 Unreliable | newest-wins, seq-gated | movement/creature position snapshots (20 Hz) |
+| 0 ReliableOrdered | ack+resend, in-order | everything but the two below |
+| 1 ReliableUnordered | ack+resend | nothing yet |
+| 2 Unreliable | newest-wins, seq-gated | where the players are (20 Hz) |
 
-Datagram header:
+Datagram header, 42 bytes, little-endian like everything here:
 ```
 char magic[4]='BFNW'; uint16 version; uint8 channel; uint8 flags;
-uint32 seq; uint32 ack; uint32 ack_bits;  // sliding-window reliability
-uint16 peer_id; uint16 payload_len;       // then payload
+uint32 seq; uint32 ack; uint128 ack_bits; // every packet up to ack, and bit k: ack+k+1
+uint32 from; uint32 to;                   // the two ends of this link, 0 = not known yet
+uint16 payload_len;                       // then payload
 ```
+Flags: 1 only the acks count, 2 the message goes on in the next packet, 4 "I have no link
+with you", 128 "I speak this version".
 
-Packet types (payload `uint16 type` first): `HELLO`, `WELCOME`,
-`SNAPSHOT`(full), `DELTA`(since seq), `BLOCK_EDIT`, `INV_OP`, `QUEST_OP`,
-`CREATURE_STATE`, `CHUNK_DATA`, `PING/PONG`. Client prediction +
-reconciliation: client applies BLOCK_EDIT locally with a provisional tag,
-server echoes authoritative edit; client rolls back/forward on mismatch.
+The first 8 bytes are the same in every version. A datagram of another version is answered
+with a bare header with flag 128 and does nothing else, so both players can be told to
+update. **Raise the version when anything here changes, and when the world generator does**:
+each side makes the untouched land itself.
 
-**Co-op consistency:** all authoritative edits serialize on the host Sim
-thread, so two clients editing the same block converge to the host's order.
-Convergence under 5% loss / 100 ms is a Track H exit-gate.
+Bonjour's TXT record holds `id`, a random number for this copy of the game while it runs, so
+nobody joins themselves. Version 1 (Blockfall 0.1.0) has no such record, which is how it is
+told apart. Version 3 has where the colour is (#364): one byte more in Welcome, and more in
+Places. It says nothing itself when versions differ, so only the newer side tells its
+player.
+
+At most 128 reliable packets of at most 1200 bytes are on their way per link. A message is
+at most 64 KiB.
+
+| Message (`uint16 type` first) | From | Then |
+|---|---|---|
+| 1 Hello | guest | `uint64 who`, a random number until the guest leaves, `uint64 visit` to get back into or 0, `float x,z` there, `uint32` the last deed with an answer |
+| 2 Welcome | host | `uint64 seed, uint8 mode, uint32 chunks` that will follow, `uint64 visit`, a random number, `uint32` the last deed of this guest that is done, `uint8` 1 if the world began grey: then the guest finds its first village from the seed |
+| 3 BlockEdit | host | `int32 x,y,z, uint16 block` that is there now. The first time a chunk changes, and when more than 16 of its blocks do at once, the whole chunk is sent instead |
+| 6 PlayerState | both | `uint16 who, float x,y,z,yaw, uint8 looks[10], uint8 moving, action, float progress, uint8 armor[2]` |
+| 7 Chunk | host | `int32 cx,cy,cz`, then runs of `uint16 block, uint8 length-1`: x fastest, then z, then y |
+| 8 Got | guest | `uint32` bytes of chunk messages taken in; the host stays within 64 KiB of it. `uint32` the last deed with an answer |
+| 9 Places | host | `uint32 n`, n times `int32 x,z,wood,progress, uint8 tier,lights,fortified, uint8 count` and as many torches `int8 dx,dz`, then `uint32 m`, m found places `int32 x,z`, then the regions that have their colour, `uint8 x,z` each |
+| 10 Chests | host | for each: `int32 x,y,z, uint8 touched`, 9 stacks; not touched means as the seed fills it |
+| 11 Deed | guest | `uint32 number, int32 x,y,z` where they stood, `uint8 what, int32 x,y,z` where, and what goes with it, see below |
+| 12 Answer | host | `uint32 number, uint8, uint16 block`: 2 and what the deed made of it, 1 and what is there instead, or `0, 0`; `uint8 n`, n stacks for the backpack; the rest is UTF-8 text for the screen |
+| 13 Bye | both | said three times on channel 2 when a player leaves |
+| 14 Left | host | `uint16 who` of the other guests has left |
+
+A stack is `uint16 item, count, durability`.
+
+**Deeds.** What a guest's player does has happened in their own game, and is a request to the
+host's. They are numbered from 1 and sent in order, with at most 64 without an answer.
+
+| what | | goes with it | the answer |
+|---|---|---|---|
+| 0 | changes a block | `uint16` what they saw there, `uint16` what it is now | the block that is there now |
+| 1 | takes from a chest | `uint8 slot`, a stack | what they get |
+| 2 | puts into a chest | a stack, out of their backpack already | what does not fit |
+| 3 | breaks a chest, block and all | | everything in it, and air. Or the block that stays |
+| 4 | gives to a villager | `uint8 trade`, a stack, out of their backpack already | what is not needed, and what the villager says |
+| 5 | finds the village there | | |
+
+The host counts the torches in a village and brings back colour there, also around a guest's
+glow block or beacon. It tells everyone with Places, which holds all of it, so whoever comes
+later sees the same. How it spreads is not sent: each game shows that when it hears of a new
+torch.
+
+The host does each number once. A block is only changed if what they saw is still there, or
+only something that grew; within 160 blocks of where they stood; not a chest with things in
+it; and guests together may change 500 chunks that nobody changed before, and 5 more per
+second. Whoever paid for a block that is not there has it back. Of each guest one gift is
+done per frame, and what comes after it waits. For others it opens at
+most 10,000 chests. What the land and the villages do by themselves (trees grow back,
+creatures leave prints and steal lights, villages grow) happens in the host's game alone.
+
+Whoever is not heard for 10 seconds has left too. A guest who loses the host that way, or is
+told with flag 4 that the host does not know them, asks every 2 seconds, on a new link unless the host answers on this one. The
+host keeps every answer until the guest has told that it arrived, so after the next welcome
+it sends those again, and the guest sends the deeds the host has not done. A host whose game
+was started again remembers nothing (another `visit`): then all deeds without an answer are
+sent again.
+
+A link only counts once each side has seen the other use its end (`to`), so nobody can claim
+to be somewhere else. A guest who is heard, and still has no welcome, says so every 0.2
+seconds, in case that got lost. The host keeps at most 64 links, gives each 5 seconds to come in, and
+lets in 8.
+
+Nothing that arrives is trusted: a message that is cut short or out of range does nothing.
 
 ## 4. Render vertex layout  (FROZEN — Tracks D mesher ↔ E renderer)
 

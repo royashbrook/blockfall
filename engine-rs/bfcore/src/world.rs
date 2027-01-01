@@ -61,11 +61,14 @@ mod save_files;
 mod shadows;
 mod streaming;
 mod time;
+mod together;
 mod villages;
+mod wake;
 
 pub(crate) use self::coords::WRAP_CHUNKS;
 
 use self::chests::ChestData;
+pub use self::together::{Answer, Deed, News};
 use self::debris::Debris;
 use self::falling::FallingBlock;
 use self::map::TotemMark;
@@ -377,6 +380,8 @@ struct Creature {
     // behaviour state machine, and the throttled A* path. Logic lives in
     // creature_ai.rs; this is just the per creature data riding along.
     ai: creature_ai::CreatureAi,
+    // Seconds of being glad that the village is awake (#364): run to the player and wave.
+    cheer: f32,
     // #254 deterministic profession routine. This is transient like every other
     // creature field: villagers are repopulated after load, so old saves need no
     // migration and a missing workstation simply falls back to home.
@@ -534,6 +539,7 @@ impl Default for Creature {
             dialogue_held: false,
             guarding: false,
             guard_progress: 0.0,
+            cheer: 0.0,
         }
     }
 }
@@ -594,9 +600,9 @@ impl Default for MeshRec {
 // World
 // ============================================================================
 
-// Fx/edit callback boxes (the C++ uses std::function). fx: (code, pos, extra).
+// fx: (code, pos, extra).
 type FxCb = Box<dyn FnMut(i32, IVec3, i32)>;
-type EditCb = Box<dyn FnMut(IVec3, BlockId)>;
+
 
 const DIM_SAT: f32 = 0.18;
 const WORLD_Y_MIN_BLOCK: i32 = -16;
@@ -648,6 +654,18 @@ pub struct World<'c> {
     // block stayed visible indefinitely. Urgent chunks remesh first, outside the caps.
     urgent_dirty: HashSet<ChunkCoord>,
     region_sat: HashMap<RegionKey, f32>,
+    // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
+    // grey. None: a world from before that, or one that began beside a city, in colour.
+    first_village: Option<(i32, i32)>,
+    trail: std::sync::Arc<worldgen::Trail>, // what there is to wake on the way to the next one
+    next_village: Option<Option<(i32, i32)>>, // the grey one to go to after it, once looked for
+    patches: Vec<wake::Circle>,               // colour around the torches of grey villages
+    waves: Vec<wake::Circle>,                 // colour going through villages that just woke
+    colour_here: f32,                         // for the light and the air: follows the player slowly
+    sparkle: f32,                             // seconds, for how the sparks move
+    sparks_at: Option<IVec3>,                 // the place for the next torch
+    host_told: bool,                          // as a guest: we know the host's villages
+    places_waiting: Option<Vec<u8>>,          // what the host told, until we know the way (#364)
     edited: HashSet<ChunkCoord>,
     gen_queue: Vec<ChunkCoord>,
     last_center: ChunkCoord,
@@ -736,6 +754,8 @@ pub struct World<'c> {
     // #255 roads are derived from seed + persisted settlement tiers. They are never
     // saved independently and are applied only as chunks become resident.
     road_routes: Vec<RoadRoute>,
+    home_city: Option<Option<(i32, i32)>>, // once somebody asked, see rebuild_road_routes
+    unpaved: Vec<(i32, i32)>, // columns of chunks that new roads lead through, the next one last
     regrow_timer: f32,
     rng: u32,
     regions_restored: i32,
@@ -765,9 +785,15 @@ pub struct World<'c> {
     ach_done_count: i32,
     ach_toast: String,
     ach_toast_timer: f32,
+    toasts_next: std::collections::VecDeque<String>, // shown after the one on screen
 
     // Co-op + fx.
-    edit_cb: Option<EditCb>,
+    news_cb: Option<together::NewsCb>,
+    // As a guest: villages the host has been told we found.
+    finds_told: HashSet<(i32, i32)>,
+    // As a guest: things out of a chest that found no room in the backpack yet.
+    owed: Vec<ItemStack>,
+    paying: ItemId, // while the player places a block: what they gave for it
     fx_cb: Option<FxCb>,
     step_timer: f32,
     remote_avatars: Vec<bf_entity_draw>,

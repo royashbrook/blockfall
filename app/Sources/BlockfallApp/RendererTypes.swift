@@ -69,6 +69,25 @@ struct WaterUniforms {
     // the WORLD, identical for every camera position and view direction.
     var voxOrigin:  SIMD4<Float> = .zero  // xyz = grid origin (world block coords), w = march distance (world units)
     var voxDims:    SIMD4<Float> = .zero  // xyz = grid dims (voxels), w = soft-shadow flag (0=hard, 1=soft penumbra)
+    var circles = ColourCircles()         // #364 colour that came back around torches
+}
+
+/// #364 the circles of colour near the player, as the engine has them (bf_colour_circles).
+/// None by default: then the ground shows the colour of its regions, as in the test paths.
+struct ColourCircles {
+    static let most = 10   // eight torches and a wave, and one to spare. MSL has it too.
+    var count: SIMD4<Float> = .zero   // x = how many
+    var all: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>,
+              SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+        = (.zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero)
+
+    init() {}
+    init(_ engine: bf_engine) {
+        let n = withUnsafeMutableBytes(of: &all) {
+            bf_colour_circles(engine, $0.bindMemory(to: bf_colour_circle.self).baseAddress, UInt32(Self.most))
+        }
+        count.x = Float(n)
+    }
 }
 
 /// Uniforms for the HDR composite / tonemap pass (52 bytes).
@@ -330,6 +349,13 @@ func makeHeldItem(_ itemId: Int) -> [PropCuboidGPU] {
             part(SIMD3(fx + 0.04, fy + 0.43, fz), SIMD3(0.14, 0.025, 0.08), oak),
             part(SIMD3(fx - 0.09, fy + 0.25, fz), SIMD3(0.022, 0.28, 0.022), oak),
             part(SIMD3(fx - 0.09, fy + 0.04, fz), SIMD3(0.13, 0.08, 0.09), straw),
+        ]
+    }
+    if itemId == 24 {                                              // torch: stick + flame (#364)
+        return [
+            part(SIMD3(fx, fy + 0.10, fz), SIMD3(0.032, 0.20, 0.032), wood),
+            part(SIMD3(fx, fy + 0.33, fz), SIMD3(0.055, 0.045, 0.055), SIMD3(1.0, 0.55, 0.12)),
+            part(SIMD3(fx, fy + 0.40, fz), SIMD3(0.035, 0.05, 0.035), SIMD3(1.0, 0.86, 0.35)),
         ]
     }
     // A held BLOCK shows as a small cube in its own colour, so it reads as that block.

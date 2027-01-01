@@ -115,10 +115,10 @@ fn coop_join_replicate_converge() {
     };
 
     let mut eps: Vec<ReliableEndpoint> = vec![
-        ReliableEndpoint::new(make_sink(1), 0),
-        ReliableEndpoint::new(make_sink(0), 1),
-        ReliableEndpoint::new(make_sink(3), 0),
-        ReliableEndpoint::new(make_sink(2), 1),
+        ReliableEndpoint::new(make_sink(1)),
+        ReliableEndpoint::new(make_sink(0)),
+        ReliableEndpoint::new(make_sink(3)),
+        ReliableEndpoint::new(make_sink(2)),
     ];
 
     // Receivers push delivered payloads into a shared inbox tagged with which
@@ -268,6 +268,8 @@ fn coop_join_replicate_converge() {
         y: 60,
         z: 50,
     }; // air above terrain in all worlds
+    c1.debug_set_camera(50.0, 62.0, 50.0, 0.0, 0.0);
+    c2.debug_set_camera(50.0, 62.0, 50.0, 0.0, 0.0);
     c1.debug_edit(p.x, p.y, p.z, glow);
     pump(
         40, &mut eps, &mut hs, &mut cs1, &mut cs2, &mut host, &mut c1, &mut c2,

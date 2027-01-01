@@ -27,6 +27,11 @@ final class GameView: MTKView {
         inputLock.performLocked { gamePaused }
     }
 
+    /// #364: a panel to read is open, and a player who is alone may take their time.
+    var isReading: Bool {
+        inputLock.performLocked { interfaceBlocked || chestOpen }
+    }
+
     func makeFrameInput() -> bf_frame_input {
         inputLock.performLocked {
             guard !gamePaused && !interfaceBlocked && !chestOpen else {

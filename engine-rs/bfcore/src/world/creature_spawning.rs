@@ -18,6 +18,9 @@ impl<'c> World<'c> {
         {
             return false;
         }
+        if boss && !self.boss_may_come() {
+            return false;
+        }
         // #232: never spawn a body inside blocks (a hut interior, a wall line) —
         // a big animal placed there can only stand trapped. The maintain tick
         // simply retries somewhere else next round.
@@ -164,10 +167,11 @@ impl<'c> World<'c> {
             }
         }
         // #95 walls keep monsters out: never spawn a hostile inside a walled village's
-        // protected interior.
+        // protected interior. Nor at home or in an awake village (#364).
         if self
             .village_protects(Self::ifloor(cx), Self::ifloor(cz))
             .is_some()
+            || self.is_safe(Self::ifloor(cx), Self::ifloor(cz))
         {
             return false;
         }
@@ -325,11 +329,6 @@ impl<'c> World<'c> {
 
     pub(super) fn spawn_settlement_assault(&mut self, ax: i32, az: i32, tier: u8) -> i32 {
         let anchor = (Self::wrap_block(ax), Self::wrap_block(az));
-        let ward_lit = self
-            .villages
-            .get(&anchor)
-            .map(|v| v.lights >= 8)
-            .unwrap_or(false);
         let wanted = self.settlement_assault_size(ax, az, tier);
         let siege_wave = tier >= 3 && self.assault_wave_serial % 3 == 0;
         self.assault_wave_serial = self.assault_wave_serial.wrapping_add(1);
@@ -412,25 +411,13 @@ impl<'c> World<'c> {
             spawned += 1;
         }
         if spawned > 0 {
-            let place = match tier {
-                3 => "city",
-                2 => "town",
-                _ => "village",
-            };
-            let ward = if ward_lit {
-                " The light ward flares."
+            self.toast(if siege_wave {
+                "Look out! A Dim Ramlord is coming!"
+            } else if tier >= 3 {
+                "Look out! A Crooked Herald and its helpers are coming!"
             } else {
-                ""
-            };
-            self.toast(&format!(
-                "Night assault! {spawned} attackers approach the {place}.{ward}"
-            ));
-            if tier >= 3 {
-                self.toast("A Crooked Herald conducts the Grey beyond the lights.");
-            }
-            if siege_wave {
-                self.toast("Siege horns answer — a Dim Ramlord advances on the ward!");
-            }
+                "Look out! Smudgelings want to take the lights!"
+            });
         }
         spawned
     }
@@ -557,6 +544,18 @@ impl<'c> World<'c> {
             // ruin "danger site" hostiles, which are dangerous around the clock.
             self.creatures.retain(|c| !c.hostile || c.from_ruin);
         }
+        // Whatever was there already when a village woke (#364).
+        let safe: Vec<bool> = self.creatures.iter()
+            .map(|c| c.hostile && self.is_safe(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z)))
+            .collect();
+        let mut safe = safe.into_iter();
+        self.creatures.retain(|c| {
+            let gone = safe.next().unwrap_or(false);
+            if gone && c.from_ruin {
+                abandoned_sites.push((c.home_x, c.home_z));
+            }
+            !gone
+        });
         self.reconcile_danger_sites_after_cull(abandoned_sites);
         let mut ambient = 0;
         let mut bosses = 0;
@@ -578,8 +577,10 @@ impl<'c> World<'c> {
         if monsters_active {
             // Hard: twice the cap, checked more than twice as often.
             self.creature_timer = if hard { 1.0 } else { 2.5 };
+            // An awake village is left alone, except that a fortress is worth a siege outside.
             let settlement = if night {
                 self.village_protects(Self::ifloor(self.pos.x), Self::ifloor(self.pos.z))
+                    .filter(|&(ax, az)| self.city_is_fortified(ax, az) || !self.is_safe(ax, az))
             } else {
                 None
             };

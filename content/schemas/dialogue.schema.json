@@ -9,6 +9,15 @@
     "npc_id": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "name": { "type": "string", "maxLength": 32 },
     "root": { "type": "integer", "default": 0, "description": "starting node id" },
+    "roots": {
+      "type": "array",
+      "description": "starting node by how far the village has grown: the last one whose tier it has. 4 is a fortress",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["tier", "node"],
+        "properties": { "tier": { "type": "integer" }, "node": { "type": "integer" } }
+      }
+    },
     "nodes": {
       "type": "array", "minItems": 1,
       "items": {
@@ -17,7 +26,9 @@
         "properties": {
           "id": { "type": "integer", "minimum": 0 },
           "text": { "type": "string", "maxLength": 240 },
-          "gives_quest": { "type": "integer", "description": "quest id offered here" },
+          "gives_quest": { "type": "integer", "description": "side quest offered here. Choices that lead here are gone once it is done" },
+          "doing": { "type": "string", "maxLength": 240, "description": "the text while the player is on that quest" },
+          "ready": { "type": "string", "maxLength": 240, "description": "and when they come back with all of it" },
           "choices": {
             "type": "array",
             "items": {

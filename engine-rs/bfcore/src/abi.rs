@@ -1,7 +1,7 @@
 //! Blockfall engine C ABI, ported to Rust #[repr(C)].
 //!
 //! This is a faithful, byte-for-byte port of `contract/engine_c_api.h` (the
-//! frozen C ABI, currently BF_ABI_VERSION 31). Every typedef, enum, and struct here
+//! frozen C ABI, currently BF_ABI_VERSION 32). Every typedef, enum, and struct here
 //! mirrors the C declaration: same field names, same types, same order. The
 //! layout must match the C structs exactly so the Swift app reads the same
 //! bytes whether the engine is the C++ core or this Rust port.
@@ -41,7 +41,9 @@ use core::ffi::{c_char, c_void};
 /// v29: replicated player appearance setter + entity sidecar (#264).
 /// v30: appended equipment action + three HUD equipment slots (#325).
 /// v31: appended temporary touch-point interaction aim action (#352).
-pub const BF_ABI_VERSION: u32 = 31;
+/// v32: achievement_toast grew to BF_MESSAGE_BYTES, so no message is cut off; appended
+///      bf_colour_circles (#364).
+pub const BF_ABI_VERSION: u32 = 32;
 
 // ---------------------------------------------------------------------------
 // Primitive types
@@ -361,6 +363,8 @@ pub struct bf_hud_slot {
     pub _pad: u16,
 }
 
+/// Room for any message to the player. World::toast checks that they fit.
+pub const BF_MESSAGE_BYTES: usize = 128;
 pub const BF_HOTBAR_SLOTS: usize = 9;
 pub const BF_INVENTORY_SLOTS: usize = 36;
 
@@ -385,7 +389,7 @@ pub struct bf_hud_state {
     pub craftable_count: u8,
     pub oxygen: f32,
     pub look_name: [u8; 40],
-    pub achievement_toast: [u8; 48],
+    pub achievement_toast: [u8; BF_MESSAGE_BYTES],
     pub achievements_done: u8,
     pub achievements_total: u8,
     pub weather: u8,
@@ -419,6 +423,18 @@ pub struct bf_quest_target {
     pub position: bf_vec3,
     pub distance: f32,
     pub label: [u8; 48],
+}
+
+/// #364 (v32): colour that came back in a circle, around a torch or going through a village.
+/// It is all there up to `full` blocks from the middle and ends at `radius`. x and z are near
+/// the camera, like everything that is drawn.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct bf_colour_circle {
+    pub x: f32,
+    pub z: f32,
+    pub full: f32,
+    pub radius: f32,
 }
 
 /// The whole frame, borrowed from the engine between acquire/end.
@@ -629,6 +645,30 @@ pub struct bf_event {
     pub fz: f32,
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum bf_net_state {
+    BF_NET_OFF = 0,
+    BF_NET_HOSTING = 1,
+    BF_NET_ASKING = 2,
+    BF_NET_JOINED = 3,
+    BF_NET_LOST = 4,
+    BF_NET_HOST_LEFT = 10,
+    BF_NET_NO_ANSWER = 11,
+    BF_NET_STAYED_HOME = 12,
+    BF_NET_OTHER_WORLD = 13,
+    BF_NET_OTHER_VERSION = 14,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bf_net_status {
+    pub state: bf_net_state,
+    pub others: u32,
+    pub arrived: f32,
+    pub other_version: u8,
+}
+
 /// Event sink: void (*bf_event_fn)(void* user, const bf_event* ev).
 pub type bf_event_fn = Option<extern "C" fn(user: *mut c_void, ev: *const bf_event)>;
 
@@ -687,12 +727,13 @@ mod parity {
         assert_eq!(size_of::<bf_player_appearance>(), 12, "bf_player_appearance");
         assert_eq!(size_of::<bf_entity_appearance_view>(), 16, "bf_entity_appearance_view");
         assert_eq!(size_of::<bf_prop_instance>(), 24, "bf_prop_instance");
+        assert_eq!(size_of::<bf_colour_circle>(), 16, "bf_colour_circle");
         assert_eq!(size_of::<bf_camera>(), 188, "bf_camera");
         assert_eq!(size_of::<bf_hud_slot>(), 8, "bf_hud_slot");
-        assert_eq!(size_of::<bf_hud_state>(), 904, "bf_hud_state");
+        assert_eq!(size_of::<bf_hud_state>(), 984, "bf_hud_state");
         assert_eq!(size_of::<bf_quest_entry>(), 168, "bf_quest_entry");
         assert_eq!(size_of::<bf_quest_target>(), 68, "bf_quest_target");
-        assert_eq!(size_of::<bf_render_frame>(), 1176, "bf_render_frame");
+        assert_eq!(size_of::<bf_render_frame>(), 1256, "bf_render_frame");
         assert_eq!(size_of::<bf_gpu_buffer>(), 24, "bf_gpu_buffer");
         assert_eq!(size_of::<bf_gpu_allocator>(), 24, "bf_gpu_allocator");
         assert_eq!(size_of::<bf_event>(), 36, "bf_event");
@@ -894,12 +935,12 @@ mod parity {
         assert_eq!(offset_of!(bf_hud_state, oxygen), 760);
         assert_eq!(offset_of!(bf_hud_state, look_name), 764);
         assert_eq!(offset_of!(bf_hud_state, achievement_toast), 804);
-        assert_eq!(offset_of!(bf_hud_state, achievements_done), 852);
-        assert_eq!(offset_of!(bf_hud_state, achievements_total), 853);
-        assert_eq!(offset_of!(bf_hud_state, weather), 854);
-        assert_eq!(offset_of!(bf_hud_state, biome_name), 855);
-        assert_eq!(offset_of!(bf_hud_state, in_dim), 879);
-        assert_eq!(offset_of!(bf_hud_state, equipment), 880);
+        assert_eq!(offset_of!(bf_hud_state, achievements_done), 932);
+        assert_eq!(offset_of!(bf_hud_state, achievements_total), 933);
+        assert_eq!(offset_of!(bf_hud_state, weather), 934);
+        assert_eq!(offset_of!(bf_hud_state, biome_name), 935);
+        assert_eq!(offset_of!(bf_hud_state, in_dim), 959);
+        assert_eq!(offset_of!(bf_hud_state, equipment), 960);
     }
 
     #[test]
@@ -913,9 +954,9 @@ mod parity {
         assert_eq!(offset_of!(bf_render_frame, entities), 224);
         assert_eq!(offset_of!(bf_render_frame, entity_count), 232);
         assert_eq!(offset_of!(bf_render_frame, hud), 236);
-        assert_eq!(offset_of!(bf_render_frame, shadow_draws), 1144);
-        assert_eq!(offset_of!(bf_render_frame, shadow_draw_count), 1152);
-        assert_eq!(offset_of!(bf_render_frame, prop_instances), 1160);
-        assert_eq!(offset_of!(bf_render_frame, prop_instance_count), 1168);
+        assert_eq!(offset_of!(bf_render_frame, shadow_draws), 1224);
+        assert_eq!(offset_of!(bf_render_frame, shadow_draw_count), 1232);
+        assert_eq!(offset_of!(bf_render_frame, prop_instances), 1240);
+        assert_eq!(offset_of!(bf_render_frame, prop_instance_count), 1248);
     }
 }

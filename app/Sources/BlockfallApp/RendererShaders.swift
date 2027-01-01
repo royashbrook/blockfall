@@ -51,8 +51,21 @@ extension Renderer {
         // World-space voxel sun shadows (replaces the cascaded shadow map).
         float4 voxOrigin;    // xyz = grid origin (world block coords), w = march distance
         float4 voxDims;      // xyz = grid dims (voxels), w = soft-shadow flag (0=hard,1=soft)
+        float4 circleCount;  // #364 x = how many of these are there
+        float4 circles[10];  // xy = middle (world x and z), z = all colour up to here, w = ends here
     };
     #define UW_CAM_POS(wu) (wu).cameraPosW.xyz
+
+    // #364 The colour of the ground: what its chunk corners say, and all of it inside the
+    // circles around new torches and of a village that wakes. Any look can use this.
+    static float groundColour(float corners, float2 xz, constant WaterUniforms& wu) {
+        float back = 0.0;
+        for (int i = 0; i < int(wu.circleCount.x); i++) {
+            float4 c = wu.circles[i];
+            back = max(back, saturate((c.w - distance(xz, c.xy)) / max(c.w - c.z, 0.01)));
+        }
+        return mix(corners, 1.0, back);
+    }
 
     // ---- Shared water palette (keeps every water-related path consistent) ----
     // One source of truth so the translucent surface, the submerged-solid depth
@@ -1333,6 +1346,7 @@ extension Renderer {
                           constant WindUniforms& wind [[buffer(3)]],
                           texture3d<uint, access::read> occ    [[texture(0)]],
                           texture3d<uint, access::read> occCoarse [[texture(1)]]) {
+        in.sat = groundColour(in.sat, in.worldPos.xz, wu);   // #364
         uint mat = in.material;
         bool farLod = in.lod > 0.5;
 

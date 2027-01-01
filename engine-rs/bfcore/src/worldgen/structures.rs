@@ -2082,6 +2082,16 @@ fn place_city_social_props<C: Chunk>(
     }
 }
 
+/// Where the houses and the well of a village stand.
+fn village_sites(h: u64) -> ([SettlementSite; SETTLEMENT_MAX_SITES], usize) {
+    let wanted = VILLAGE_MIN_BUILDINGS + ((h >> 10) as usize % (VILLAGE_MAX_BUILDINGS - VILLAGE_MIN_BUILDINGS + 1));
+    settlement_sites(h, wanted, false)
+}
+
+fn village_home_hash(h: u64, i: usize) -> u64 {
+    fmix64(h ^ ((i as u64).wrapping_mul(0x2545F4914F6CDD1D).wrapping_add(71)))
+}
+
 fn place_village<C: Chunk>(ax: i32, az: i32, h: u64, seed: u64, chunk: &mut C, wx_min: i32, wy_min: i32, wz_min: i32) {
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -2091,10 +2101,9 @@ fn place_village<C: Chunk>(ax: i32, az: i32, h: u64, seed: u64, chunk: &mut C, w
         }
     }
 
-    let wanted = VILLAGE_MIN_BUILDINGS + ((h >> 10) as usize % (VILLAGE_MAX_BUILDINGS - VILLAGE_MIN_BUILDINGS + 1));
-    let (sites, n_sites) = settlement_sites(h, wanted, false);
+    let (sites, n_sites) = village_sites(h);
     for (i, site) in sites.iter().take(n_sites).enumerate() {
-        let hh = fmix64(h ^ ((i as u64).wrapping_mul(0x2545F4914F6CDD1D).wrapping_add(71)));
+        let hh = village_home_hash(h, i);
         if let Some(entrance) = settlement_home_entrance(ax, az, *site, hh, seed) {
             place_settlement_home_road(
                 ax,
@@ -2124,7 +2133,7 @@ fn place_village<C: Chunk>(ax: i32, az: i32, h: u64, seed: u64, chunk: &mut C, w
         }
     }
     for (i, site) in sites.iter().take(n_sites).enumerate() {
-        let hh = fmix64(h ^ ((i as u64).wrapping_mul(0x2545F4914F6CDD1D).wrapping_add(71)));
+        let hh = village_home_hash(h, i);
         let door_dir = settlement_home_entrance(ax, az, *site, hh, seed)
             .map(|entrance| entrance.door_dir)
             .unwrap_or_else(|| settlement_hashed_door_dir(site.kind, hh));

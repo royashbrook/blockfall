@@ -2,6 +2,12 @@ use super::save_files::{damaged, read_save, write_save, SaveFiles, JOURNAL};
 use super::*;
 use std::io;
 
+/// Seconds of play between two saves.
+const EVERY_SECONDS: f64 = 60.0;
+/// And after a guest has moved things between their backpack and this world. If this game
+/// crashes, the guest keeps what they have, so what is gone here must not come back.
+const SOON_SECONDS: f64 = 3.0;
+
 impl<'c> World<'c> {
     /// try_save, for callers that only need to know whether it worked.
     pub fn save(&mut self, dir: &str) -> bool {
@@ -45,7 +51,6 @@ impl<'c> World<'c> {
     /// under a millisecond, and written on their own thread, so no frame waits for the
     /// disk. Returns how a save went on the first frame after it is done.
     pub fn autosave(&mut self, dt: f64) -> Option<io::Result<()>> {
-        const EVERY_SECONDS: f64 = 60.0;
         self.since_autosave += dt;
         if self.saving.is_none() && self.since_autosave >= EVERY_SECONDS {
             self.since_autosave = 0.0;
@@ -64,6 +69,10 @@ impl<'c> World<'c> {
             self.tell_not_saved(e);
         }
         Some(result)
+    }
+
+    pub(super) fn save_soon(&mut self) {
+        self.since_autosave = self.since_autosave.max(EVERY_SECONDS - SOON_SECONDS);
     }
 
     /// Wait for the save that is being written, if there is one.
@@ -143,6 +152,12 @@ impl<'c> World<'c> {
             // old saves still load and new saves resume at the exact world time.
             buf.extend_from_slice(b"BFTM");
             buf.extend_from_slice(&self.world_clock.to_le_bytes());
+            // #364: this world began grey, in this village. Or it did not, and says so, so that
+            // a missing end of the file is noticed.
+            let (x, z) = self.first_village.unwrap_or(BEGAN_IN_COLOUR);
+            buf.extend_from_slice(b"BFGV");
+            buf.extend_from_slice(&x.to_le_bytes());
+            buf.extend_from_slice(&z.to_le_bytes());
             files.push(("world.meta".into(), buf));
         }
         {
@@ -209,6 +224,14 @@ impl<'c> World<'c> {
                 buf.extend_from_slice(&slot.count.to_le_bytes());
                 buf.extend_from_slice(&slot.durability.to_le_bytes());
             }
+            // #364 what waits until there is room for it, like a reward.
+            buf.extend_from_slice(b"BFOW");
+            buf.extend_from_slice(&(self.owed.len() as u32).to_le_bytes());
+            for stack in &self.owed {
+                buf.extend_from_slice(&stack.item.to_le_bytes());
+                buf.extend_from_slice(&stack.count.to_le_bytes());
+                buf.extend_from_slice(&stack.durability.to_le_bytes());
+            }
             files.push(("player.dat".into(), buf));
         }
         for &cc in chunks {
@@ -248,6 +271,15 @@ impl<'c> World<'c> {
                 buf.extend_from_slice(&v.progress.to_le_bytes());
                 buf.push(u8::from(v.fortified));
             }
+            // #364: where the torches are. A game from before that stops reading above.
+            buf.extend_from_slice(b"BFTO");
+            let lit = self.villages.iter().filter(|(_, v)| !v.torches.is_empty());
+            buf.extend_from_slice(&(lit.clone().count() as u32).to_le_bytes());
+            for (&at, v) in lit {
+                buf.extend_from_slice(&at.0.to_le_bytes());
+                buf.extend_from_slice(&at.1.to_le_bytes());
+                buf.extend_from_slice(&Self::pack_torches(at, &v.torches));
+            }
             files.push(("villages.dat".into(), buf));
         }
         // #182 world map + warp totems: explored bits + markers.
@@ -278,15 +310,25 @@ impl<'c> World<'c> {
             }
         }
         let colours = r.whole();
+        let (mut clock_read, mut began) = (false, None);
         // #263: BFTM is an optional trailer. Saves written before it simply keep
         // the fresh-world clock, while corrupt/non-finite clocks are ignored.
         if r.trailer(b"BFTM") {
             if let Some(clock) = r.f64().filter(|clock| clock.is_finite() && *clock >= 0.0) {
                 self.world_clock = clock;
             }
+            clock_read = r.whole();
+            if r.trailer(b"BFGV") {
+                began = r.i32().zip(r.i32());
+            }
         }
+        self.begin_at(began.filter(|&at| at != BEGAN_IN_COLOUR));
         if !r.whole() {
-            let held = if colours { "the time of day" } else { "the colours you brought back" };
+            let held = match (colours, clock_read) {
+                (false, _) => "the colors you brought back",
+                (_, false) => "the time of day",
+                _ => HOW_IT_BEGAN,
+            };
             self.note_damage("world.meta", Some(meta), held);
         }
         let mut quest_loaded = false;
@@ -426,6 +468,13 @@ impl<'c> World<'c> {
                                         ItemStack::default()
                                     };
                                 }
+                                if p.trailer(b"BFOW") {
+                                    for _ in 0..p.u32().unwrap_or(0) {
+                                        let (Some(item), Some(count), Some(durability)) = (p.u16(), p.u16(), p.u16()) else { break };
+                                        let known = self.content.is_none_or(|c| c.item_by_id(item).is_some());
+                                        self.owed.extend((item != 0 && count > 0 && known).then_some(ItemStack { item, count, durability }));
+                                    }
+                                }
                             }
                         }
                     }
@@ -435,8 +484,13 @@ impl<'c> World<'c> {
                 self.note_damage("player.dat", pl, "your backpack, your quests and where you were");
             }
         }
+        let quest = self.extra.and_then(|x| x.quests().get(self.active_quest));
+        if began.is_none() || (self.first_village.is_none() && quest.is_some_and(|q| q.arc == wake::WAKE_ARC)) {
+            self.find_out_how_it_began(meta, saved_spawn, files.get("villages.dat"));
+        }
         self.spawn = saved_spawn.unwrap_or_else(|| {
-            let (x, z) = Self::home_column(self.seed);
+            let start = self.first_village.and_then(|_| worldgen::worldgen_start_place(self.seed));
+            let (x, z) = start.map_or_else(|| Self::home_column(self.seed), |s| s.at);
             V3::new(
                 x as f32 + 0.5,
                 worldgen::worldgen_surface_height(x, z, self.seed) as f32 + 3.2,
@@ -450,7 +504,9 @@ impl<'c> World<'c> {
         // with coords already in [0, WORLD_PERIOD) are untouched).
         self.pos.x = Self::wrap_pos_f(self.pos.x);
         self.pos.z = Self::wrap_pos_f(self.pos.z);
-        self.restore_homeland(Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
+        if self.first_village.is_none() {
+            self.restore_homeland(Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
+        }
         if self.health <= 0.0 {
             self.health = 20.0;
         }
@@ -507,7 +563,11 @@ impl<'c> World<'c> {
                 self.note_damage("chests.dat", Some(b), "what was in your barrels");
             }
         }
-        if let Some(b) = files.get("villages.dat") {
+        let villages = files.get("villages.dat");
+        if villages.is_none() && self.first_village.is_some() {
+            self.note_damage("villages.dat", None, FOR_THE_VILLAGES); // such a world always has it
+        }
+        if let Some(b) = villages {
             let mut cr = ByteReader::new(b);
             let magic = cr.take(4);
             let known = magic == Some(b"BFVL") || magic == Some(b"BFV2") || magic == Some(b"BFV3");
@@ -535,14 +595,25 @@ impl<'c> World<'c> {
                             wood_cells,
                             progress,
                             fortified,
+                            torches: Vec::new(),
                         },
                     );
                 }
+                if cr.trailer(b"BFTO") {
+                    for _ in 0..cr.u32().unwrap_or(0) {
+                        let (Some(x), Some(z), Some(torches)) = (cr.i32(), cr.i32(), Self::read_torches(&mut cr)) else { break };
+                        let at = (Self::wrap_block(x), Self::wrap_block(z));
+                        if let Some(v) = self.villages.get_mut(&at) {
+                            v.torches = Self::torches_around(at, &torches);
+                        }
+                    }
+                }
             }
             if !known || !cr.whole() {
-                self.note_damage("villages.dat", Some(b), "what you did for the villages");
+                self.note_damage("villages.dat", Some(b), FOR_THE_VILLAGES);
             }
         }
+        self.the_first_one_is_awake(quest_loaded);
         let wards: Vec<(i32, i32)> = self
             .villages
             .iter()
@@ -551,6 +622,8 @@ impl<'c> World<'c> {
         for (ax, az) in wards {
             self.restore_village_ward(ax, az);
         }
+        self.add_patches(false);
+        self.colour_here = self.colour_at(self.pos.x, self.pos.z);
         // #319: saves made before the raised portcullis fix have solid bars in
         // the only city exit. Move that exact legacy layout overhead on load.
         self.repair_legacy_city_gates();
@@ -596,16 +669,58 @@ impl<'c> World<'c> {
             z: Self::ifloor(self.pos.z),
         });
         if !quest_loaded {
-            self.start_quest(0);
+            self.start_quest(self.first_quest());
         }
         self.recompute_stream_set();
         Ok(())
+    }
+
+    /// world.meta does not say how this world began: it is from before #364, or an older game
+    /// has saved it since, or the end of the file is gone. A quest that only a world that began
+    /// grey has gives it away, and so does a home at the edge of that village.
+    fn find_out_how_it_began(&mut self, meta: &Vec<u8>, home: Option<V3>, villages: Option<&Vec<u8>>) {
+        let quests = self.extra.map(|x| x.quests()).unwrap_or_default();
+        let waking = quests.get(self.active_quest).is_some_and(|q| q.arc == wake::WAKE_ARC);
+        let home = home.map(|p| (Self::ifloor(p.x), Self::ifloor(p.z)));
+        let in_a_village = home.and_then(|(x, z)| worldgen::worldgen_settlement_near(x, z, wake::TORCH_REACH, self.seed));
+        if waking || in_a_village.is_some_and(|(typ, ..)| !worldgen::worldgen_is_city(typ)) {
+            let start = worldgen::worldgen_start_place(self.seed).filter(|s| {
+                let near = |a: i32, b: i32| Self::wrap_signed_block(a - b).abs() <= 8;
+                waking || home.is_some_and(|(x, z)| near(x, s.at.0) && near(z, s.at.1))
+            });
+            self.begin_at(start.map(|s| s.village));
+        }
+        if waking && self.first_village.is_none() {
+            self.start_quest(self.first_quest()); // a quest that nothing here can finish
+        }
+        // An older game leaves the end off both files. This one does that to neither.
+        let by_this_game = villages.is_some_and(|b| b.windows(4).any(|w| w == b"BFTO"));
+        if self.first_village.is_some() && by_this_game && self.lost.is_empty() {
+            self.note_damage("world.meta", Some(meta), HOW_IT_BEGAN);
+        }
+    }
+
+    /// Once the first village was awake it stays awake, also when villages.dat is gone or cut
+    /// short: the quest after it tells, or else the colour of its land.
+    fn the_first_one_is_awake(&mut self, quest_loaded: bool) {
+        let Some(at) = self.first_village else { return };
+        let past = quest_loaded && (self.all_quests_done || self.active_quest != self.first_quest());
+        let land = self.region_sat(Self::to_chunk(IVec3 { x: at.0, y: 0, z: at.1 })) >= 1.0;
+        if past || (land && self.lost.contains(&FOR_THE_VILLAGES)) {
+            let village = self.villages.entry(at).or_default();
+            village.lights = village.lights.max(Self::VILLAGE_WARD_LIGHTS);
+        }
     }
 
     fn chunk_file(cc: ChunkCoord) -> String {
         format!("c_{}_{}_{}.chunk", cc.x, cc.y, cc.z)
     }
 }
+
+/// In place of the first village, in a world that began in colour.
+const BEGAN_IN_COLOUR: (i32, i32) = (i32::MIN, i32::MIN);
+const HOW_IT_BEGAN: &str = "how this world began";
+const FOR_THE_VILLAGES: &str = "what you did for the villages";
 
 /// Reads save files. When a file ends too early or is not the expected kind, nothing more
 /// comes out of it, so a loader can go on with defaults and ask `whole` once at the end.

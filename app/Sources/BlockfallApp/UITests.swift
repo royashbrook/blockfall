@@ -25,6 +25,7 @@ final class UITests: NSObject {
             return false
         }
         NSApplication.shared.setActivationPolicy(.prohibited)
+        NetDiscovery.silent = true
 
         deletingAWorld()
         worldsInsideAWorld()
@@ -37,6 +38,11 @@ final class UITests: NSObject {
             movedWorldOpens(device)
             heldKeys(device)
             onePress(device)
+            readingStopsTheClock(device)
+            wholeMessages()
+            theHintFits()
+            theVillageBoxCoversNothing()
+            whatVillagersSay()
             walkingAndRunning(device)
             pauseMenu(device)
             characterEditor(device)
@@ -47,6 +53,11 @@ final class UITests: NSObject {
             minimapArrow()
             loadedInTheBackground(device)
             leftAlone(device)
+            hostLeftAlone(device)
+            lookingForAHost()
+            theTogetherCard(device)
+            joiningAFriend(device)
+            lettingAFriendIn(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -57,22 +68,22 @@ final class UITests: NSObject {
 
     // ---- helpers -----------------------------------------------------------
 
-    private func begin(_ name: String) { section = name; print("uitest: \(name)") }
+    fileprivate func begin(_ name: String) { section = name; print("uitest: \(name)") }
 
-    private func check(_ ok: Bool, _ what: @autoclosure () -> String) {
+    fileprivate func check(_ ok: Bool, _ what: @autoclosure () -> String) {
         if !ok { failures += 1; print("  FAIL (\(section)): \(what())") }
     }
 
-    private func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
+    fileprivate func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
         v.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + v.subviews.flatMap { all(type, in: $0) }
     }
 
-    private func button(_ title: String, in v: NSView) -> NSButton? {
+    fileprivate func button(_ title: String, in v: NSView) -> NSButton? {
         all(NSButton.self, in: v).first { $0.title == title || $0.attributedTitle.string == title }
     }
 
     /// Lay a view out at a size and, when pictures were asked for, save one.
-    private func shot(_ v: NSView, _ size: NSSize, _ name: String) {
+    fileprivate func shot(_ v: NSView, _ size: NSSize, _ name: String) {
         v.frame = NSRect(origin: .zero, size: size)
         v.layoutSubtreeIfNeeded()
         check(v.frame.size == size, "\(name) can't get as small as \(size), it became \(v.frame.size)")
@@ -345,7 +356,7 @@ final class UITests: NSObject {
     // ---- in the game -------------------------------------------------------
 
     /// The whole app on a new world, in a window that is never shown.
-    private func startGame(saveDir: String, device: MTLDevice) -> AppDelegate {
+    fileprivate func startGame(saveDir: String, device: MTLDevice) -> AppDelegate {
         let app = AppDelegate()
         app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
@@ -410,7 +421,7 @@ final class UITests: NSObject {
     }
 
     /// A key or modifier event, sent to whatever has the keyboard in the app's window.
-    private func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
+    fileprivate func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
                       again: Bool = false, to app: AppDelegate) {
         guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                                        windowNumber: app.window.windowNumber, context: nil, characters: "",
@@ -423,10 +434,10 @@ final class UITests: NSObject {
         }
     }
 
-    private let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
+    fileprivate let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
 
     /// A game that is past its loading screen.
-    private func newGame(_ device: MTLDevice) -> AppDelegate {
+    fileprivate func newGame(_ device: MTLDevice) -> AppDelegate {
         makeWorlds(["Test"])
         let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
         app.loadingOverlay?.removeFromSuperview()
@@ -512,6 +523,144 @@ final class UITests: NSObject {
         send(.keyDown, esc, again: true, to: app)
         check(app.tradeOverlay != nil, "an Esc held from before must not close the trade panel")
         app.tradeOverlay?.onClose?()
+    }
+
+    /// #364: whoever is alone may take their time to read.
+    private func readingStopsTheClock(_ device: MTLDevice) {
+        begin("reading stops the clock")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let game = app.gameView, let renderer = app.renderer else { check(false, "no game"); return }
+        let panels: [(String, () -> Void, () -> Void)] = [
+            ("the backpack", { self.send(.keyDown, self.E, to: app) }, { self.send(.keyDown, self.E, to: app) }),
+            ("the quest log", { self.send(.keyDown, self.L, to: app) }, { self.send(.keyDown, self.L, to: app) }),
+            ("a barrel", { game.setChestPanel(open: true) }, { game.setChestPanel(open: false) }),
+            ("a villager", { renderer.onDialogue?(3) }, { app.dialogue.close() }),
+            ("the trade panel", { app.openTrade(npcId: 4) }, { app.tradeOverlay?.onClose?() }),
+        ]
+        for (name, open, close) in panels {
+            check(!renderer.worldWaits, "the clock must run before \(name)")
+            open()
+            check(renderer.worldWaits, "the clock must wait while the player reads \(name)")
+            close()
+        }
+        check(!renderer.worldWaits, "and run again after the last one")
+    }
+
+    /// #364: the longest message there may be is on the screen whole, at every text size.
+    private func wholeMessages() {
+        begin("whole messages")
+        for (w, h, scale) in [(1280, 800, 1.0), (900, 600, 1.0), (1280, 800, 2.0)] as [(CGFloat, CGFloat, CGFloat)] {
+            /// How much of the picture a message of so many letters fills.
+            func ink(_ letters: Int) -> Int {
+                let hud = HUDView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+                hud.hudScale = scale
+                var state = bf_hud_state()
+                state.health = 20
+                withUnsafeMutableBytes(of: &state.achievement_toast) { raw in
+                    check(raw.count == Int(BF_MESSAGE_BYTES), "control: the room in the engine")
+                    for i in 0..<letters { raw[i] = i % 6 == 5 ? 32 : 77 }   // MMMMM MMMMM
+                }
+                hud.update(from: state)
+                if letters > 100 { shot(hud, NSSize(width: w, height: h), "message-\(Int(w))-\(Int(scale))") }
+                guard let rep = hud.bitmapImageRepForCachingDisplay(in: hud.bounds) else { return 0 }
+                hud.cacheDisplay(in: hud.bounds, to: rep)
+                var gold = 0
+                let step = 2
+                for y in stride(from: 0, to: rep.pixelsHigh / 2, by: step) {
+                    for x in stride(from: 0, to: rep.pixelsWide, by: step) {
+                        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if c.alphaComponent > 0.9, c.redComponent > 0.9, c.greenComponent > 0.7, c.blueComponent < 0.5 { gold += 1 }
+                    }
+                }
+                return gold
+            }
+            let short = ink(30), long = ink(Int(BF_MESSAGE_BYTES) - 1)
+            // Four times the letters. The frame around them is gold too, so a little less.
+            check(short > 100 && Double(long) > Double(short) * 2.8, "\(Int(w)), text \(scale): \(long) dots for 127 letters, \(short) for 30")
+        }
+    }
+
+    /// #364: how to put down a torch is there where one goes, and not on the way to the next village.
+    private func theHintFits() {
+        begin("the hint fits")
+        let hud = HUDView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        var state = bf_hud_state(), village = bf_village_view()
+        state.hotbar.1 = bf_hud_slot(item: 24, count: 8, durability: 0xFFFF, _pad: 0)
+        for (present, slot, step) in [(2, 1, TorchStep.place), (2, 0, .hold(slot: 1)), (3, 1, nil), (1, 1, nil)] as [(UInt8, UInt8, TorchStep?)] {
+            village.present = present
+            state.selected_slot = slot
+            hud.setVillage(village)
+            hud.update(from: state)
+            check(hud.torchStep == step, "\(present), slot \(slot): \(String(describing: hud.torchStep))")
+        }
+    }
+
+    /// #364: with the village box on the screen there is as much to see of the hearts, the bubbles,
+    /// the name of what is in hand and the name of what one looks at as without it.
+    private func theVillageBoxCoversNothing() {
+        begin("the village box")
+        for (w, h, scale) in [(1200, 750, 1.0), (1280, 800, 1.0), (900, 600, 1.0), (1280, 800, 1.5), (1280, 800, 2.0)] as [(CGFloat, CGFloat, CGFloat)] {
+            func drawn(_ present: UInt8) -> NSBitmapImageRep? {
+                let hud = HUDView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+                hud.hudScale = scale
+                var state = bf_hud_state(), village = bf_village_view()
+                state.mode = BF_MODE_SURVIVAL
+                state.health = 20
+                state.oxygen = 0.9
+                state.hotbar.0 = bf_hud_slot(item: 24, count: 8, durability: 0xFFFF, _pad: 0)
+                withUnsafeMutableBytes(of: &state.look_name) { raw in for (i, c) in "Pip the Woodcutter".utf8.enumerated() { raw[i] = c } }
+                village.present = present
+                village.wood_total = 64
+                withUnsafeMutableBytes(of: &village.want) { raw in for (i, c) in "wood".utf8.enumerated() { raw[i] = c } }
+                hud.setVillage(village)
+                hud.update(from: state)
+                guard let rep = hud.bitmapImageRepForCachingDisplay(in: hud.bounds) else { return nil }
+                hud.cacheDisplay(in: hud.bounds, to: rep)
+                if present == 1 { shot(hud, NSSize(width: w, height: h), "village-box-\(Int(w))-\(scale)") }
+                return rep
+            }
+            guard let with = drawn(1), let without = drawn(0) else { check(false, "no picture"); continue }
+            let dots = CGFloat(with.pixelsWide) / w
+            /// Is this part, counted from the bottom like the view, the same in both?
+            func same(_ area: NSRect) -> Bool {
+                for y in stride(from: area.minY, to: area.maxY, by: 2) {
+                    for x in stride(from: area.minX, to: area.maxX, by: 2) {
+                        let (px, py) = (Int(x * dots), Int((h - 1 - y) * dots))
+                        if with.colorAt(x: px, y: py) != without.colorAt(x: px, y: py) { return false }
+                    }
+                }
+                return true
+            }
+            let name = "\(Int(w)), text \(scale)"
+            check(same(NSRect(x: w / 2 - 240 * scale, y: 24, width: 480 * scale, height: (48 + 34 + 34) * scale)), "\(name): it covers the hearts or the name above the bar")
+            check(same(NSRect(x: w / 2 - 90 * scale, y: h / 2 - 30 * scale, width: 180 * scale, height: 50 * scale)), "\(name): it covers the crosshair or the name under it")
+            check(!same(NSRect(x: 0, y: 0, width: w, height: h)), "\(name): control: the box is there")
+        }
+    }
+
+    /// #364: nobody asks for what is done, and each stage of a quest has its own words.
+    private func whatVillagersSay() {
+        begin("what villagers say")
+        var words = Dialogue()
+        words.load()
+        check(words.npcs.count == 6, "six villagers, not \(words.npcs.count)")
+        guard let lena = words.npc(3), let finn = words.npc(4), let root = words.node(words.start(lena), of: lena),
+              let soup = lena.nodes.first(where: { $0.gives_quest == 102 }) else { check(false, "nobody there"); return }
+        func asks() -> Bool { words.choices(root, of: lena).contains { $0.target == soup.id } }
+        var said: [String] = []
+        for state in 0...2 {
+            words.questState = { $0 == 102 ? state : 0 }
+            check(asks(), "the soup must be there to talk about in state \(state)")
+            said.append(words.text(soup))
+        }
+        check(Set(said).count == 3, "asking, waiting and thanking must be different: \(said)")
+        words.questState = { $0 == 102 ? 3 : 0 }
+        check(!asks(), "nobody may ask for soup again once it is done")
+        words.villageTier = { 0 }
+        let before = words.start(finn)
+        words.villageTier = { 1 }
+        check(words.start(finn) != before, "the woodcutter may not ask for logs when the wall is built")
     }
 
     /// R switches between walking and running and stays, Ctrl runs while it is held (#371).
@@ -696,7 +845,7 @@ final class UITests: NSObject {
         check(until { button() == nil }, "a pack that was thrown away must leave the menu")
     }
 
-    private func readable(_ title: String, in menu: NSView, _ place: String) {
+    fileprivate func readable(_ title: String, in menu: NSView, _ place: String) {
         guard let b = all(NSButton.self, in: menu).first(where: { $0.title.hasSuffix(title) }) else {
             check(false, "no \(title) button"); return
         }
@@ -920,41 +1069,335 @@ final class UITests: NSObject {
         }
     }
 
-    /// With the engine's own count of who is here: a guest counts its host at once, and
-    /// nobody after it has left. Nothing has to answer for that.
+    /// With a real friend: another engine, reached over this Mac's own network.
     private func leftAlone(_ device: MTLDevice) {
         begin("playing together, then alone")
+        let friend = Friend()
         let app = newGame(device)
-        defer { app.quitToMenu() }
+        defer { app.quitToMenu(); friend.leave() }
         guard let game = app.gameView, let renderer = app.renderer, let engine = renderer.engine else {
             check(false, "no game"); return
         }
-        func join() { check("127.0.0.1".withCString { bf_net_client_connect(engine, $0, 9) } == BF_OK, "could not join") }
+        /// Real frames of both games until something is so. Only the picture is never shown.
+        func play(drawing: Bool = true, until: () -> Bool) -> Bool {
+            for _ in 0..<150 where !until() {
+                friend.frame()
+                if drawing { renderer.draw(in: game) }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            }
+            return until()
+        }
+        func join() {
+            friend.host()
+            check("127.0.0.1".withCString { bf_net_client_connect(engine, $0, friend.port) } == BF_OK, "could not join")
+            check(play { renderer.othersConnected && friend.others == 1 }, "both must see each other")
+        }
         func leave() { app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification)) }
-        /// A real frame of the game. Only the picture is never shown.
-        func frame() { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
         var active = true
         app.appIsActive = { active }
 
         join()
-        frame()
         active = false
         leave()
-        frame()
-        check(!game.worldIsPaused, "a game with someone in it must go on while the player is away")
-        bf_net_stop(engine)
-        frame()
-        check(game.worldIsPaused && app.pauseOverlay != nil, "nobody is left and the player is away: it must pause")
+        check(!play { game.worldIsPaused }, "a game with someone in it must go on while the player is away")
+        // The window is covered, and macOS asks for no more frames.
+        friend.stop()
+        check(play(drawing: false) { !renderer.othersConnected }, "a game that is not drawn must still hear the others")
+        check(play { game.worldIsPaused }, "nobody is left and the player is away: it must pause")
+    }
 
-        // The same with the player there.
-        send(.keyDown, esc, to: app)
-        active = true
-        join()
-        frame()
-        bf_net_stop(engine)
-        frame()
+    /// The host's side: with the player there, and with a window that can't be seen.
+    private func hostLeftAlone(_ device: MTLDevice) {
+        begin("hosting, then alone")
+        let friend = Friend(), app = newGame(device)
+        defer { app.quitToMenu(); friend.leave() }
+        guard let game = app.gameView, let renderer = app.renderer, let engine = renderer.engine,
+              let together = renderer.together else { check(false, "no game"); return }
+        var active = true
+        app.appIsActive = { active }
+        /// How far the day has come in this many seconds that nothing is drawn.
+        func dayPasses(_ seconds: Double) -> Bool {
+            func day() -> Float {
+                var frame = bf_render_frame()
+                _ = bf_frame_acquire_render(engine, &frame)
+                bf_frame_end(engine)
+                return frame.camera.time_of_day
+            }
+            let before = day(), end = Date(timeIntervalSinceNow: seconds)
+            while Date() < end { friend.frame(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            return day() != before
+        }
+        together.letAFriendJoin()
+        check(!dayPasses(1.5), "nobody is here and the window can't be seen: nothing may happen to the player")
+        friend.join(together.port)
+        let end = Date(timeIntervalSinceNow: 5)
+        while friend.others == 0, Date() < end { friend.frame(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        check(friend.others == 1 && renderer.othersConnected, "a friend must get in all the same")
+        check(dayPasses(1.5), "and then the world goes on for them")
+        friend.stop()
+        check(!dayPasses(0.5) || !dayPasses(1.5), "until they have gone")
+        for _ in 0..<20 { renderer.draw(in: game); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
         check(!game.worldIsPaused, "it must not pause under a player who is there")
-        leave()
+        active = false
+        app.applicationWillResignActive(Notification(name: NSApplication.willResignActiveNotification))
         check(game.worldIsPaused, "alone again, leaving the app must pause")
+    }
+}
+
+/// A game somebody advertises, and a search that asks nobody. The real ones use the wifi.
+private final class FakeService: NetService {
+    var note: [String: Data] = [:]
+    var stopped = false
+    override var addresses: [Data]? {
+        var a = sockaddr_in()
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = inet_addr("192.168.7.9")
+        return [withUnsafeBytes(of: a) { Data($0) }]
+    }
+    override func txtRecordData() -> Data? { note.isEmpty ? nil : NetService.data(fromTXTRecord: note) }
+    var asked = 0
+    override func resolve(withTimeout: TimeInterval) { asked += 1 }
+    override func stop() { stopped = true }
+}
+private final class FakeSearch: NetServiceBrowser {
+    var on = false
+    override func searchForServices(ofType: String, inDomain: String) { on = true }
+    override func stop() { on = false }
+}
+
+extension UITests {
+    /// The search ends when it has found a host, and never finds this copy of the game itself.
+    fileprivate func lookingForAHost() {
+        begin("looking for a host")
+        NetDiscovery.silent = false   // this search asks nobody anyway
+        defer { NetDiscovery.silent = true }
+        let search = NetDiscovery(), browser = FakeSearch()
+        var found: [String] = [], older = 0
+        search.onHostFound = { ip, port in found.append("\(ip):\(port)") }
+        search.onOlderFound = { older += 1 }
+        func service(_ note: [String: Data], name: String = "a Mac") -> FakeService {
+            let s = FakeService(domain: "local.", type: NetDiscovery.serviceType, name: name, port: 27355)
+            s.note = note
+            search.netServiceBrowser(browser, didFind: s, moreComing: false)
+            return s
+        }
+        search.browse(with: browser)
+        check(browser.on, "control: it searches")
+        search.netServiceDidResolveAddress(service(["id": Data(NetDiscovery.me.utf8)]))
+        check(found.isEmpty && browser.on, "it must not find itself")
+        // Version 0.1.0 says nothing about itself, and can't be joined any more.
+        search.netServiceDidResolveAddress(service([:]))
+        check(found.isEmpty && older == 1 && browser.on, "an older game must be told apart, and the search go on")
+        let first = service(["id": Data("one".utf8)]), second = service(["id": Data("two".utf8)])
+        search.netServiceDidResolveAddress(first)
+        check(found == ["192.168.7.9:27355"] && !browser.on, "it must stop at the first one, it found \(found)")
+        search.netServiceDidResolveAddress(second)
+        search.netServiceDidResolveAddress(first)
+        check(found.count == 1, "and never join again in the middle of a game, it found \(found)")
+        // It does not answer the first time. That is no reason to look for ever.
+        search.browse(with: browser)
+        let slow = service(["id": Data("slow".utf8)]), gone = service(["id": Data("gone".utf8)], name: "another Mac")
+        for s in [slow, gone] { (search as NetServiceDelegate).netService?(s, didNotResolve: [:]) }
+        (search as NetServiceBrowserDelegate).netServiceBrowser?(browser, didRemove: gone, moreComing: false)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.3))
+        check(slow.asked == 2, "it must ask again by itself, it asked \(slow.asked) times")
+        check(gone.asked == 1, "but not for a game that has gone, it asked \(gone.asked) times")
+        search.stopBrowsing()
+        // The one they were with, and no other.
+        search.browse(with: browser, only: "two")
+        search.netServiceDidResolveAddress(service(["id": Data("one".utf8)]))
+        check(found.count == 1 && browser.on, "it must wait for the friend they lost")
+        search.netServiceDidResolveAddress(service(["id": Data("two".utf8)]))
+        check(found.count == 2 && !browser.on, "and find them")
+    }
+}
+
+extension UITests {
+    /// Everything the card can say, with bigger text and in the smallest window.
+    fileprivate func theTogetherCard(_ device: MTLDevice) {
+        begin("the Play Together card")
+        let app = newGame(device)
+        defer { app.quitToMenu() }
+        guard let root = app.window.contentView, let together = app.renderer?.together else { check(false, "no game"); return }
+        for (text, size) in [(1.0, NSSize(width: 1280, height: 800)), (2.0, NSSize(width: 1280, height: 800)),
+                             (1.0, NSSize(width: 560, height: 440)), (2.0, NSSize(width: 560, height: 440))] {
+            app.hud?.hudScale = text
+            shot(root, size, "together-first")
+            let name = "together-\(Int(size.width))\(text > 1 ? "-big" : "")"
+            send(.keyDown, esc, to: app)
+            shot(root, size, name + "-pause")
+            guard let menu = app.pauseOverlay, let open = button("Play Together", in: menu),
+                  let list = all(NSScrollView.self, in: menu).first else { check(false, "no Play Together button"); return }
+            let place = open.convert(open.bounds, to: list)
+            check(list.bounds.insetBy(dx: -1, dy: -1).contains(place), "the button must be in view without scrolling, \(name): \(place) in \(list.bounds)")
+            readable("Play Together", in: menu, name)
+            open.performClick(nil)
+            guard let card = app.togetherView else { check(false, "the card must open"); return }
+            for what in ["idle", "waiting", "still looking"] {
+                if what == "waiting" { together.letAFriendJoin() }
+                if what == "still looking" { together.stop(); together.joinAFriend(); together.pretendItTakesLong() }
+                shot(root, size, name + "-" + what.replacingOccurrences(of: " ", with: "-"))
+                check(!card.words.stringValue.isEmpty && card.words.stringValue == together.words, "it must say how it stands (\(what))")
+                let pieces = all(NSButton.self, in: card).map { ($0.title, $0 as NSView) } + [("the words", card.words as NSView)]
+                for (piece, v) in pieces {
+                    let r = v.convert(v.bounds, to: card)
+                    check(card.bounds.contains(r), "\"\(piece)\" must fit, \(name) \(what): \(r)")
+                }
+                let needs = card.words.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: card.words.bounds.width, height: 10_000))
+                check(needs.height <= card.words.bounds.height + 1, "the words are cut off, \(name) \(what): \(needs) in \(card.words.bounds.size)")
+                for b in all(NSButton.self, in: card) { readable(b.title, in: card, name + " " + what) }
+            }
+            together.stop()
+            send(.keyDown, esc, to: app)
+            check(app.togetherView == nil && app.pauseOverlay != nil, "Esc must go back to the pause menu")
+            send(.keyDown, esc, to: app)
+            check(app.pauseOverlay == nil && app.gameView?.worldIsPaused == false, "and then to the game")
+        }
+        // The old keys do the same, and say so.
+        for (key, name, said) in [(UInt16(4), "H", "Waiting for a friend"), (38, "J", "Looking for a friend")] {
+            send(.keyDown, key, to: app)
+            check(app.togetherView?.words.stringValue.hasPrefix(said) == true, "\(name) must say \"\(said)\", it says \(app.togetherView?.words.stringValue ?? "nothing")")
+            send(.keyDown, esc, to: app)
+            check(app.togetherView == nil && app.gameView?.worldIsPaused == false, "Esc must go back to the game")
+            check(app.hud?.togetherNote.hasPrefix(said) == true, "the game must go on saying so")
+            together.stop()
+            check(app.hud?.togetherNote == "", "until it is over")
+        }
+    }
+
+    /// Frames of both games until something is so.
+    private func play(_ app: AppDelegate, _ friend: Friend, _ until: () -> Bool) -> Bool {
+        for _ in 0..<200 where !until() {
+            friend.frame()
+            if let r = app.renderer, let view = app.gameView { r.draw(in: view) }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        return until()
+    }
+
+    fileprivate func joiningAFriend(_ device: MTLDevice) {
+        begin("joining a friend")
+        let friend = Friend(), app = newGame(device)
+        defer { app.quitToMenu(); friend.leave() }
+        guard let together = app.renderer?.together else { check(false, "no game"); return }
+        app.appIsActive = { true }
+        let ownHome = home(app.renderer)
+        friend.host()
+        send(.keyDown, esc, to: app)
+        app.pauseOverlay.flatMap { button("Play Together", in: $0) }?.performClick(nil)
+        func words() -> String { app.togetherView?.words.stringValue ?? "no card" }
+        app.togetherView.flatMap { button("Join a Friend", in: $0) }?.performClick(nil)
+        check(words().hasPrefix("Looking"), "it must say that it looks, it says \(words())")
+        // What Bonjour would find.
+        together.discovery.onHostFound?("127.0.0.1", friend.port)
+        check(words().hasPrefix("Found a game"), "it must say that it found one, it says \(words())")
+        check(play(app, friend) { friend.others == 1 && app.renderer?.othersConnected == true }, "they must be together")
+        check(app.togetherView == nil && app.pauseOverlay == nil && app.gameView?.worldIsPaused == false,
+              "the menus must make way for the friend's world")
+        send(.keyDown, 4, to: app)   // H
+        check(words().contains("your friend's world"), "it must say where they are, it says \(words())")
+        check(together.choices.map(\.title) == ["Go Home"], "a friend's world is not theirs to share, they can \(together.choices.map(\.title))")
+        send(.keyDown, esc, to: app)
+        send(.keyDown, esc, to: app)
+        check(app.pauseOverlay.flatMap { button("Go Home", in: $0) } != nil, "the pause menu must lead home")
+        check(app.pauseOverlay.flatMap { button("Save & Go to Menu", in: $0) } == nil, "and not say that it saves this world")
+        send(.keyDown, esc, to: app)
+        check(app.hud?.togetherNote == "", "control: with the friend there it is saved, in their game")
+
+        // The friend goes while the player builds. Nothing is saved from here on.
+        friend.stop()
+        check(play(app, friend) { words().hasPrefix("Your friend stopped") }, "it must say by itself that the friend has gone, it says \(words())")
+        check(words().contains("nothing you build here is saved"), "and what that means, it says \(words())")
+        check(together.choices.map(\.title) == ["Go Home", "Join a Friend"], "they may go home or join again, they can \(together.choices.map(\.title))")
+        send(.keyDown, esc, to: app)
+        check(app.gameView?.worldIsPaused == false, "they may look around")
+        for (name, open) in [("play", {}), ("backpack", { self.send(.keyDown, self.E, to: app) })] as [(String, () -> Void)] {
+            open()
+            _ = play(app, friend) { false }
+            check(app.hud?.togetherNote.contains("Nothing you build here is saved") == true, "it must go on saying so, it says \(app.hud?.togetherNote ?? "")")
+            if let root = app.window.contentView { shot(root, NSSize(width: 1280, height: 800), "alone-in-a-friends-world-\(name)") }
+        }
+        send(.keyDown, E, to: app)
+        send(.keyDown, 4, to: app)   // H
+        together.joinAFriend()
+        together.discovery.onOlderFound?()
+        check(words().contains("older Blockfall"), "it must say who has to update, it says \(words())")
+
+        // Home in one step, and it is their own world.
+        app.togetherView?.window?.makeFirstResponder(app.gameView)
+        together.stop()
+        app.togetherView.flatMap { button("Go Home", in: $0) }?.performClick(nil)
+        check(app.renderer != nil && app.renderer?.together !== together, "it must open their own world at once")
+        check(app.renderer?.together?.visiting == false && app.togetherView == nil && app.pauseOverlay == nil, "and be ready to play")
+        check(home(app.renderer) == ownHome && ownHome != "no home", "it must be the world they left, home was \(ownHome) and is \(home(app.renderer))")
+    }
+
+    private func home(_ r: Renderer?) -> String {
+        r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
+    }
+
+    fileprivate func lettingAFriendIn(_ device: MTLDevice) {
+        begin("letting a friend in")
+        let friend = Friend(), app = newGame(device)
+        defer { app.quitToMenu(); friend.leave() }
+        guard let together = app.renderer?.together else { check(false, "no game"); return }
+        send(.keyDown, 4, to: app)
+        func words() -> String { app.togetherView?.words.stringValue ?? "no card" }
+        together.discovery.onRefused?()
+        check(words().contains("allow Local Network"), "it must say what to do, it says \(words())")
+        friend.join(together.port)
+        check(play(app, friend) { words() == "1 friend is in your world." }, "it must say that somebody came, it says \(words())")
+        check(app.gameView?.worldIsPaused == true, "control: the card is open")
+        // #364: with others in the world nothing waits for a reader.
+        for key in [E, L] {
+            app.gameView?.setPaused(false)
+            send(.keyDown, key, to: app)
+            check(app.gameView?.isReading == true && app.renderer?.worldWaits == false, "the clock must run on for the friend")
+            send(.keyDown, key, to: app)
+        }
+        app.gameView?.setPaused(true)
+        send(.keyDown, 4, to: app)
+        friend.stop()
+        check(play(app, friend) { words().hasPrefix("Waiting for a friend") }, "and that they left, it says \(words())")
+        // On this Mac a second copy finds another way in.
+        let second = PlayTogether(engine: friend.engine)
+        second.letAFriendJoin()
+        check(second.port != together.port && second.status.state == BF_NET_HOSTING, "two copies on one Mac can both let friends in")
+    }
+}
+
+/// Another player's game: the same engine, without a window.
+final class Friend {
+    private(set) var engine: bf_engine!
+    private(set) var port: UInt16 = 0
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bf-friend-\(UUID().uuidString)")
+
+    init() {
+        var cfg = bf_engine_config()
+        cfg.abi_version = BF_ABI_VERSION
+        cfg.start_mode = BF_MODE_CREATIVE
+        cfg.render_distance_chunks = 4
+        cfg.content_dir = persistentCString(Bundle.main.resourcePath! + "/content")
+        cfg.save_dir = persistentCString(folder.path)
+        cfg.player_name = persistentCString("friend")
+        var error = BF_OK
+        engine = bf_engine_create(&cfg, &error)
+        _ = bf_world_new(engine, 99)
+    }
+    /// How many others are in the friend's world.
+    var others: UInt32 { bf_net_peer_count(engine) }
+    func host() {
+        repeat { port = UInt16.random(in: 40_000..<60_000) } while bf_net_host_start(engine, port) != BF_OK
+    }
+    func frame() {
+        var input = bf_frame_input()
+        _ = bf_frame_begin(engine, &input, 0.02)
+    }
+    func join(_ port: UInt16) { _ = "127.0.0.1".withCString { bf_net_client_connect(engine, $0, port) } }
+    func stop() { _ = bf_net_stop(engine) }
+    func leave() {
+        bf_engine_destroy(engine)
+        engine = nil
+        try? FileManager.default.removeItem(at: folder)
     }
 }

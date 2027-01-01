@@ -73,6 +73,10 @@ final class GameView: MTKView {
         }
     }
     var worldIsPaused: Bool { gamePaused }   // #77: renderer freezes the sim while paused (single-player)
+    /// #364: a panel to read is open, and a player who is alone may take their time. The ones
+    /// that are not in this view (villagers, trade, the Guide) are the app's to know.
+    var isReading: Bool { invOpen || chestOpen || questLogOpen || readsElsewhere() }
+    var readsElsewhere: () -> Bool = { false }
 
     // Accumulated mouse look since the last frame (consumed by Renderer).
     private(set) var lookDX: Float = 0

@@ -278,7 +278,7 @@ static float4 lkLand(LkNoises N, LkPictures P, VOut in, constant WaterUniforms& 
         col *= lkLit(K, L, n, lift, vis, in.lk.x, lamp, in.ao);
         if (wind.rainStrength > 0.01) col *= 1.0 - wind.rainStrength * (n.y > 0.5 ? 0.18 : 0.06);
     }
-    col = lkGrey(K, col, in.sat);
+    col = lkGrey(K, col, groundColour(in.sat, in.worldPos.xz, wu));   // #364 with what torches brought back
 
     if (wu.underwater > 0.5) return float4(lkWet(K, L, col, dist), 1.0);
     return float4(mix(col, lkFar(L, ray), lkHaze(K, dist, in.worldPos.y, in.worldPos.y - rel.y)), 1.0);

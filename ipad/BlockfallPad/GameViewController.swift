@@ -5,6 +5,7 @@ import UIKit
 
 final class GameViewController: UIViewController {
     var onExitToWorlds: (() -> Void)?
+    var onGoHome: (() -> Void)?
 
     private let saveDir: URL
     private let freshWorld: Bool
@@ -15,8 +16,10 @@ final class GameViewController: UIViewController {
     let hud = HUDView()
     private let loadingLabel = UILabel()
     let pauseOverlay = PauseOverlay()
+    let togetherOverlay = TogetherOverlay()
     private var controllerObservers: [NSObjectProtocol] = []
     private var dialoguePresented = false
+    private var words = Dialogue()
     private var sceneIsActive = false
     private var loadFailure: String?
     private var lostNote: String?
@@ -80,21 +83,21 @@ final class GameViewController: UIViewController {
             self?.gameView.toggleMode()
             self?.pauseOverlay.showStatus("Mode toggled.")
         }
-        pauseOverlay.onHost = { [weak self] in
-            self?.renderer?.startHost()
-            self?.pauseOverlay.showStatus("Hosting on this local network.")
-        }
-        pauseOverlay.onJoin = { [weak self] in
-            self?.renderer?.joinLAN()
-            self?.pauseOverlay.showStatus("Looking for a nearby Blockfall game…")
-        }
+        pauseOverlay.onTogether = { [weak self] in self?.showTogether() }
         pauseOverlay.onTouchSize = { [weak self] size in
             self?.hud.setTouchControlSize(size)
             self?.pauseOverlay.showStatus("Touch controls: \(size.title)")
         }
-        pauseOverlay.onWorlds = { [weak self] in self?.exitToWorlds() }
+        pauseOverlay.onWorlds = { [weak self] in
+            guard let self else { return }
+            if self.pauseOverlay.visiting { self.goHome() } else { self.exitToWorlds() }
+        }
         pauseOverlay.onGraphics = { [weak self] in self?.showGraphicsSettings() }
         view.addSubview(pauseOverlay)
+        togetherOverlay.translatesAutoresizingMaskIntoConstraints = false
+        togetherOverlay.isHidden = true
+        togetherOverlay.onClose = { [weak self] in self?.togetherOverlay.isHidden = true }
+        view.addSubview(togetherOverlay)
 
         NSLayoutConstraint.activate([
             metalView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -113,6 +116,10 @@ final class GameViewController: UIViewController {
             pauseOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             pauseOverlay.topAnchor.constraint(equalTo: view.topAnchor),
             pauseOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            togetherOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            togetherOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            togetherOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            togetherOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
         gameView = metalView
@@ -140,6 +147,26 @@ final class GameViewController: UIViewController {
             hud.onChestClose = { [weak renderer] in renderer?.closeChest() }
             renderer.onDialogue = { [weak self] npcId in
                 DispatchQueue.main.async { self?.showDialogue(npcId: npcId) }
+            }
+            words.load()
+            words.questState = { [weak renderer] in renderer?.questState($0) ?? 0 }
+            words.villageTier = { [weak renderer] in renderer?.villageTier ?? 0 }
+            togetherOverlay.together = renderer.together
+            renderer.together?.onChange = { [weak self, weak renderer] in
+                self?.togetherOverlay.refresh()
+                self?.hud.togetherNote = renderer?.together?.short ?? ""
+            }
+            // Off into the friend's world, without a menu in the way.
+            renderer.together?.onJoined = { [weak self] in
+                guard let self else { return }
+                self.pauseOverlay.visiting = true
+                if !self.pauseOverlay.isHidden { self.setPaused(false) }
+            }
+            renderer.together?.onGoHome = { [weak self] in self?.goHome() }
+            // Whatever they are doing: nothing they build from here on is saved.
+            renderer.together?.onFriendGone = { [weak self] in
+                self?.setPaused(true)
+                self?.showTogether()
             }
             renderer.onReady = { [weak self] in
                 UIView.animate(withDuration: 0.25) {
@@ -237,7 +264,15 @@ final class GameViewController: UIViewController {
         gameView.setPaused(paused)
         pauseOverlay.showStatus("")
         pauseOverlay.isHidden = !paused
+        togetherOverlay.isHidden = true
         if paused { view.bringSubviewToFront(pauseOverlay) }
+    }
+
+    /// On top of the pause screen.
+    func showTogether() {
+        togetherOverlay.refresh()
+        togetherOverlay.isHidden = false
+        view.bringSubviewToFront(togetherOverlay)
     }
 
     private func suspendForSystem() {
@@ -263,14 +298,24 @@ final class GameViewController: UIViewController {
         leave()
     }
 
+    /// From a friend's world into their own, as it was when they left it.
+    private func goHome() {
+        closeGame()
+        onGoHome?()
+    }
+
     private func leave() {
+        closeGame()
+        onExitToWorlds?()
+    }
+
+    private func closeGame() {
         gameView?.isPaused = true
         gameView?.delegate = nil
         renderer?.shutdown()
         renderer = nil
         audio?.stop()
         deactivateAudioSession()
-        onExitToWorlds?()
     }
 
     func showGraphicsSettings() {
@@ -410,18 +455,27 @@ final class GameViewController: UIViewController {
         hud.resetTouchControls()
         gameView.setInterfaceBlocked(true)
 
+        guard let npc = words.npc(npcId) else { finishDialogue(); return }
         let lookedName = renderer?.lookName ?? ""
-        let name = lookedName.isEmpty ? "Villager" : lookedName
-        let alert = UIAlertController(
-            title: name,
-            message: "How can we help this town?",
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: "Donate what is needed", style: .default) {
-            [weak self] _ in
-            self?.gameView.requestDonate()
-            self?.finishDialogue()
-        })
+        say(words.start(npc), npc, npcId, lookedName.contains(" the ") ? lookedName : npc.name)
+    }
+
+    /// One thing the villager says, with what the player can answer.
+    private func say(_ nodeId: Int, _ npc: DialogueNPC, _ npcId: Int, _ name: String) {
+        guard let node = words.node(nodeId, of: npc) else { finishDialogue(); return }
+        let alert = UIAlertController(title: name, message: words.text(node), preferredStyle: .alert)
+        for choice in words.choices(node, of: npc) {
+            alert.addAction(UIAlertAction(title: choice.label, style: .default) { [weak self] _ in
+                if let quest = node.gives_quest { self?.renderer?.sideQuestTalk(questId: UInt32(quest)) }
+                self?.say(choice.target, npc, npcId, name)
+            })
+        }
+        if let what = [4: "logs", 5: "stone", 6: "iron"][npcId] {
+            alert.addAction(UIAlertAction(title: "Give the \(what) I hold", style: .default) { [weak self] _ in
+                self?.gameView.requestDonate()
+                self?.finishDialogue()
+            })
+        }
         if let offers = renderer?.tradeOffers(npcId: Int32(npcId)) {
             for (index, offer) in offers.prefix(4).enumerated() {
                 let title = "\(offer.giveCount) \(itemName(offer.giveItem)) → "
@@ -432,7 +486,8 @@ final class GameViewController: UIViewController {
                 })
             }
         }
-        alert.addAction(UIAlertAction(title: "Done", style: .cancel) { [weak self] _ in
+        // On the iPad there is no way out of an alert without a button.
+        alert.addAction(UIAlertAction(title: "Close", style: .cancel) { [weak self] _ in
             self?.finishDialogue()
         })
         present(alert, animated: true)

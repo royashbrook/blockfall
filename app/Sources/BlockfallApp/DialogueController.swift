@@ -1,26 +1,7 @@
-// #82 villager dialogue: loads content/dialogue/village_npcs.json and shows a simple
-// branching dialogue overlay when the player right-clicks a villager (the engine fires a
-// dialogue event with the villager's npc_id). Quests are driven by the engine; this is the
-// flavour + objective text. A gives_quest node delegates acceptance/turn-in to the engine.
+// #82 villager dialogue: shows a simple branching overlay when the player right-clicks a
+// villager (the engine fires a dialogue event with the villager's npc_id). What they say comes
+// from Dialogue.swift. A gives_quest node delegates acceptance/turn-in to the engine.
 import AppKit
-
-struct DialogueChoice: Codable {
-    let label: String
-    let target: Int
-    enum CodingKeys: String, CodingKey { case label; case target = "goto" }
-}
-struct DialogueNode: Codable {
-    let id: Int
-    let text: String
-    let gives_quest: Int?
-    let choices: [DialogueChoice]
-}
-struct DialogueNPC: Codable {
-    let npc_id: Int
-    let name: String
-    let root: Int?
-    let nodes: [DialogueNode]
-}
 
 // #239: the dim backdrop closes the dialogue on a click outside the panel
 // (the panel is a subview, so its own clicks never reach here).
@@ -39,7 +20,7 @@ final class DialogueController {
     var onDonate: ((Int) -> Void)? = nil
     var onQuest: ((Int) -> Void)? = nil
     private var currentNpcId: Int = 0
-    private var npcs: [DialogueNPC] = []
+    var words = Dialogue()
     private weak var overlay: NSView?
     // Releases the addressed villager on every exit path, including trade handoff.
     var onEnd: (() -> Void)?
@@ -63,24 +44,13 @@ final class DialogueController {
     }
 
     // #239 probe seam: how many NPC trees loaded (0 = dialogue can never open).
-    var loadedNPCCount: Int { npcs.count }
+    var loadedNPCCount: Int { words.npcs.count }
 
-    func load() {
-        guard let url = Bundle.main.resourceURL?
-            .appendingPathComponent("content/dialogue/village_npcs.json"),
-              let data = try? Data(contentsOf: url),
-              let list = try? JSONDecoder().decode([DialogueNPC].self, from: data) else {
-            NSLog("Blockfall: dialogue load failed")
-            return
-        }
-        npcs = list
-    }
+    func load() { words.load() }
 
     func show(npcId: Int, in parent: NSView, title: String? = nil) {
         guard !isOpen else { return }
-        // Fall back to the first NPC if the id is unknown so a villager always says something.
-        let npc = npcs.first(where: { $0.npc_id == npcId }) ?? npcs.first
-        guard let npc = npc else { return }
+        guard let npc = words.npc(npcId) else { return }
 
         let ov = DialogueBackdrop(frame: parent.bounds)
         ov.autoresizingMask = [.width, .height]
@@ -97,13 +67,13 @@ final class DialogueController {
             if e.keyCode == 53, self?.isOpen == true { self?.close(); return nil }
             return e
         }
-        showNode(npc, npc.root ?? 0)
+        showNode(npc, words.start(npc))
     }
 
     private func showNode(_ npc: DialogueNPC, _ nodeId: Int) {
         guard let ov = overlay else { return }
         ov.subviews.forEach { $0.removeFromSuperview() }
-        guard nodeId >= 0, let node = npc.nodes.first(where: { $0.id == nodeId }) else { close(); return }
+        guard nodeId >= 0, let node = words.node(nodeId, of: npc) else { close(); return }
         currentQuestId = node.gives_quest
 
         // #240: prefer the live nameplate title ("Pip the Woodcutter") so the
@@ -122,7 +92,7 @@ final class DialogueController {
         xBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
         xBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
 
-        let textLbl = NSTextField(wrappingLabelWithString: node.text)
+        let textLbl = NSTextField(wrappingLabelWithString: words.text(node))
         textLbl.font = .systemFont(ofSize: 16); textLbl.textColor = .white
         textLbl.alignment = .left
         textLbl.translatesAutoresizingMaskIntoConstraints = false
@@ -134,7 +104,7 @@ final class DialogueController {
         header.widthAnchor.constraint(equalToConstant: 460).isActive = true
 
         var rows: [NSView] = [header, textLbl]
-        let choices = node.choices.isEmpty ? [DialogueChoice(label: "Goodbye.", target: -1)] : node.choices
+        let choices = words.choices(node, of: npc)
         for (i, ch) in choices.enumerated() {
             let b = NSButton(title: ch.label, target: self, action: #selector(choiceClicked(_:)))
             b.tag = ch.target
@@ -155,9 +125,9 @@ final class DialogueController {
         if [4, 5, 6].contains(currentNpcId), onDonate != nil {
             let donationTitle: String
             switch currentNpcId {
-            case 4: donationTitle = "Donate held logs"
-            case 5: donationTitle = "Donate held stone, cobblestone, or stone brick"
-            default: donationTitle = "Donate held iron or raw iron"
+            case 4: donationTitle = "Give the logs I hold"
+            case 5: donationTitle = "Give the stone I hold"
+            default: donationTitle = "Give the iron I hold"
             }
             let db = NSButton(title: donationTitle,
                               target: self, action: #selector(donateClicked(_:)))

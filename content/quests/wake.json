@@ -1,0 +1,44 @@
+[
+  {
+    "id": 201,
+    "title": "Wake the Village",
+    "arc": "wake",
+    "objectives": [
+      {
+        "trigger": "wake_village",
+        "target": "village",
+        "count": 8,
+        "objective_text": "Put a torch where the gold sparks fly."
+      }
+    ],
+    "rewards": [
+      { "item": "torch", "count": 8 },
+      { "item": "berry_cluster", "count": 4 }
+    ],
+    "next_quest": 202
+  },
+  {
+    "id": 202,
+    "title": "The Next Village",
+    "arc": "wake",
+    "objectives": [
+      {
+        "trigger": "find_village",
+        "target": "village",
+        "count": 1,
+        "objective_text": "Follow the gold marker to the next grey village."
+      },
+      {
+        "trigger": "wake_village",
+        "target": "village",
+        "count": 8,
+        "objective_text": "Put a torch where the gold sparks fly."
+      }
+    ],
+    "rewards": [
+      { "item": "torch", "count": 8 },
+      { "item": "oak_planks", "count": 16 }
+    ],
+    "next_quest": 1
+  }
+]

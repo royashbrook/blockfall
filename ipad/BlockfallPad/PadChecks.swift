@@ -19,6 +19,7 @@ enum PadChecks {
 
     static func start(in window: UIWindow) {
         guard active else { return }
+        NetDiscovery.silent = true
         if arguments.contains("--padtime") { window.rootViewController = LookTimer(); return }
         Task {
             if let i = arguments.firstIndex(of: "--padshow") {
@@ -31,6 +32,8 @@ enum PadChecks {
             await damagedWorld(in: window)
             await leavingWithoutASave(in: window)
             await inTheBackground(in: window)
+            await readingAndVillagers(in: window)
+            await playingTogether(in: window)
             await walkingAndRunning(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
@@ -256,6 +259,128 @@ enum PadChecks {
         root.showWorldMenu()
     }
 
+    private static func button(_ title: String, in view: UIView) -> UIButton? {
+        for v in view.subviews where !v.isHidden {
+            if let b = v as? UIButton, b.configuration?.title == title { return b }
+            if let b = button(title, in: v) { return b }
+        }
+        return nil
+    }
+
+    private static func says(_ text: String, in view: UIView) -> Bool {
+        view.subviews.contains { !$0.isHidden && (($0 as? UILabel)?.text?.contains(text) == true || says(text, in: $0)) }
+    }
+
+    /// The backpack, a barrel and a villager stop the clock, and villagers give their quests (#364).
+    private static func readingAndVillagers(in window: UIWindow) async {
+        begin("reading, and villagers")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        root.showGame(saveDir: worlds.appendingPathComponent("Reading"), fresh: true, seed: 24)
+        guard let game = root.currentGame, let renderer = game.renderer, let view = game.gameView else { check(false, "no game"); return }
+        check(!renderer.worldWaits, "control: the clock runs during play")
+        view.toggleInventory(open: true)
+        check(renderer.worldWaits, "it must wait while the backpack is open")
+        view.toggleInventory(open: false)
+        view.setChestPanel(open: true)
+        check(renderer.worldWaits, "and while a barrel is open")
+        view.setChestPanel(open: false)
+        check(!renderer.worldWaits, "and go on after that")
+        for _ in 0..<50 where game.presentedViewController != nil { await pause(0.1) }   // an earlier message going away
+        renderer.onDialogue?(3)
+        await pause(1)
+        let lena = game.presentedViewController as? UIAlertController
+        check(renderer.worldWaits, "and while a villager talks")
+        check(lena?.message?.contains("I love plants") == true, "she must say her own words, she says \(lena?.message ?? "nothing")")
+        check(lena?.actions.contains { $0.title == "What are you cooking?" } == true, "and the player can ask about her quest")
+        picture(of: window, "villager")
+        lena?.dismiss(animated: false)
+        await pause(0.3)
+        root.showWorldMenu()
+    }
+
+    /// From the pause screen into a friend's world, and what the screen says on the way.
+    private static func playingTogether(in window: UIWindow) async {
+        begin("playing together")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        // The friend is another engine in this app, reached over the iPad's own network.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("friend")
+        var cfg = bf_engine_config(), error = BF_OK, port: UInt16 = 41_000
+        cfg.abi_version = BF_ABI_VERSION
+        cfg.start_mode = BF_MODE_CREATIVE
+        cfg.render_distance_chunks = 4
+        cfg.content_dir = persistentCString(Bundle.main.resourcePath! + "/content")
+        cfg.save_dir = persistentCString(folder.path)
+        cfg.player_name = persistentCString("friend")
+        guard let friend = bf_engine_create(&cfg, &error) else { check(false, "no friend"); return }
+        defer { bf_engine_destroy(friend) }
+        _ = bf_world_new(friend, 99)
+        while bf_net_host_start(friend, port) != BF_OK { port += 1 }
+
+        root.showGame(saveDir: worlds.appendingPathComponent("Together"), fresh: true, seed: 24)
+        guard let game = root.currentGame, let renderer = game.renderer else { check(false, "no game"); return }
+        game.handleSceneDidBecomeActive()
+        let ownHome = home(renderer)
+        func wait(_ until: () -> Bool) async -> Bool {
+            for _ in 0..<300 where !until() {
+                var input = bf_frame_input()
+                _ = bf_frame_begin(friend, &input, 0.02)
+                await pause(0.02)
+            }
+            return until()
+        }
+        func press(_ title: String) {
+            guard let b = button(title, in: game.view) else { check(false, "no \"\(title)\" button"); return }
+            b.sendActions(for: .touchUpInside)
+        }
+        game.setPaused(true)
+        press("Play Together")
+        press("Let a Friend Join")
+        check(says("Waiting for a friend", in: game.view), "it must say that it waits")
+        press("Stop Letting Friends In")
+        press("Join a Friend")
+        check(says("Looking for a friend", in: game.view), "it must say that it looks")
+        renderer.together?.discovery.onHostFound?("127.0.0.1", port)   // what Bonjour would find
+        check(says("Found a game", in: game.view), "it must say that it found one")
+        check(await wait { bf_net_peer_count(friend) == 1 && renderer.othersConnected }, "they must be together")
+        check(button("Resume", in: game.view) == nil && !game.gameView.worldIsPaused, "the menus must make way for the friend's world")
+        check(await wait { says("You are in your friend's world", in: game.hud) }, "a message must say so")
+        // Off to another app and back.
+        game.handleSceneWillResignActive(); game.handleSceneDidEnterBackground()
+        await pause(1)
+        game.handleSceneDidBecomeActive()
+        check(await wait { renderer.together?.status.state == BF_NET_JOINED && renderer.othersConnected }, "back from the background they must be together again")
+        _ = bf_net_stop(friend)
+        check(await wait { !renderer.othersConnected }, "the friend must be gone")
+        // Nothing is saved from here on: it says so by itself, and goes on saying it.
+        check(await wait { says("nothing you build here is saved", in: game.togetherOverlay) && !game.togetherOverlay.isHidden },
+              "it must say what it means that the friend has gone")
+        picture(of: window, "friend-left")
+        press("Back")
+        game.setPaused(false)
+        for _ in 0..<2 {
+            check(await wait { says("Nothing you build here is saved", in: game.hud) }, "it must go on saying so")
+            await pause(3.5)
+        }
+        picture(of: window, "alone-in-a-friends-world")
+        // Home in one step, and it is their own world.
+        game.setPaused(true)
+        check(button("Save & Choose World", in: game.pauseOverlay) == nil, "the button may not say that it saves this world")
+        press("Go Home")
+        await pause(0.5)
+        check(root.currentGame != nil && root.currentGame !== game, "it must open their own world at once")
+        check(root.currentGame?.renderer?.together?.visiting == false, "and that is theirs again")
+        check(home(root.currentGame?.renderer) == ownHome && ownHome != "no home", "it must be the world they left, home was \(ownHome)")
+        root.showWorldMenu()
+    }
+
+    private static func home(_ r: Renderer?) -> String {
+        r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
+    }
+
     // ---- walking and running -----------------------------------------------
 
     private static func speedButton(in view: UIView) -> UIButton? {
@@ -352,7 +477,7 @@ enum PadChecks {
     /// Their size in a real window on iPadOS 27.
     private static let realWindowButtons = CGSize(width: 66, height: 43)
 
-    private static let screens = ["worlds", "play", "pack", "barrel", "pause", "settings", "map"]
+    private static let screens = ["worlds", "play", "wake", "message", "pack", "barrel", "pause", "together", "settings", "map"]
 
     private static func layouts(in window: UIWindow) async {
         let runs = screens.map { (TouchControlSize.large, $0, CGSize?.none) }
@@ -368,7 +493,7 @@ enum PadChecks {
                 for size in sizes {
                     window.frame = CGRect(origin: .zero, size: size)
                     window.layoutIfNeeded()
-                    if screen == "play" { refill() }   // the next frame of the game does this
+                    if ["play", "wake", "message"].contains(screen) { refill() }   // the next frame of the game does this
                     await pause(0.05)
                     window.layoutIfNeeded()
                     for problem in problems(in: views(), window: window) {
@@ -446,6 +571,7 @@ enum PadChecks {
         game.gameView.isPaused = true   // the last frame stays, and nothing overwrites the texts below
         game.hud.setTouchControlSize(touch)
         game.hud.setChestClosed()
+        renderer.together?.stop()
         var state = bf_hud_state()
         state.health = 20; state.hunger = 18
         state.inventory_open = screen == "pack" ? 1 : 0
@@ -465,9 +591,36 @@ enum PadChecks {
         village.present = 1; village.tier = 2
         fill(&village.want, "iron")
         game.hud.setVillage(village)
+        game.hud.setPeers([])
 
         switch screen {
         case "play": return { [game.hud] }
+        case "wake":
+            fill(&state.quest_objective, "Put a torch where the gold sparks fly.")
+            village.present = 3
+            game.hud.setVillage(village)
+            refill()
+            check(!says("Tap ", in: game.hud), "no word about torches while there is a walk ahead")
+            village.present = 2
+            game.hud.setVillage(village)
+            game.hud.setPeers([
+                HUDView.PeerMarker(onScreen: true, screenPt: CGPoint(x: 300, y: 380), edgeDir: .zero, distM: 12, color: .systemYellow, label: "Torch"),
+                HUDView.PeerMarker(onScreen: false, screenPt: .zero, edgeDir: CGVector(dx: 0.8, dy: 0.6), distM: 640, color: .systemYellow, label: "Village"),
+            ])
+            refill()
+            check(says("Tap your torches", in: game.hud), "it must say which slot to tap")
+            return { [game.hud] }
+        case "message":
+            // The longest there may be, see BF_MESSAGE_BYTES.
+            fill(&state.achievement_toast, String(repeating: "You got 8 torches and more! ", count: 5).prefix(126) + "!")
+            refill()
+            return { [game.hud] }
+        case "together":
+            game.setPaused(true)
+            game.showTogether()
+            renderer.together?.joinAFriend()
+            renderer.together?.pretendItTakesLong()   // the longest text
+            return { [game.togetherOverlay] }
         case "pack": return { [game.hud.inventoryPanel] }
         case "barrel":
             var barrel = bf_chest_view()
@@ -476,7 +629,7 @@ enum PadChecks {
             return { [game.hud.chestPanel] }
         case "pause":
             game.setPaused(true)
-            game.pauseOverlay.showStatus("Looking for a nearby Blockfall game…")
+            game.pauseOverlay.showStatus("Touch controls: Extra Large")
             return { [game.pauseOverlay] }
         case "settings":
             game.showGraphicsSettings()
@@ -487,8 +640,9 @@ enum PadChecks {
         return { [game.presentedViewController?.view].compactMap { $0 } }
     }
 
-    private static func fill<T>(_ field: inout T, _ text: String) {
+    private static func fill<T>(_ field: inout T, _ text: some StringProtocol) {
         withUnsafeMutableBytes(of: &field) { raw in
+            for i in raw.indices { raw[i] = 0 }
             for (i, byte) in text.utf8.prefix(raw.count - 1).enumerated() { raw[i] = byte }
         }
     }

@@ -39,6 +39,9 @@ recipes, creatures, or mechanics that are not listed here.
 - THE STORY: the Grey spreads through the Dim Barrens, draining color first, then memory, \
 rhythm, and eventually shape. Its source is unknown. Light pushes it back. Long ago, glowing \
 beacons kept the world bright, but they went dark. Your job is to bring color back.
+- FIRST THING TO DO: you begin next to a grey village with eight torches in your hand. Put \
+them down where the gold sparks fly, with the right mouse button. Every torch brings back a patch \
+of color, and the eighth wakes the whole village. Then follow the gold marker to the next one.
 - GETTING STARTED: chop a tree to get logs, turn logs into wooden planks, turn planks into \
 sticks, and craft a crafting table from planks. You craft tools on the crafting table.
 - TOOLS: a pickaxe mines stone and ore, an axe chops wood fast, a shovel digs dirt and sand, \
@@ -46,19 +49,18 @@ and a sword helps at night. Tools come in wood, then stone, then iron (each one 
 You make a tool from sticks plus planks, stone, or iron on a crafting table.
 - MINING AND ORES: dig downward to find ores. Coal and copper are nearer the top; iron and \
 rare sparkly crystal are deeper. Mine ore with a pickaxe. Raw iron becomes iron bars to craft with.
-- LIGHT AND COLOR: craft torches from a stick and coal. Eight torches placed near a village \
-awaken its light ward, restore color to its streets, and lift the Grey music. Crystal makes \
+- LIGHT AND COLOR: craft torches from a stick and coal. Eight torches wake a grey village and \
+bring back all of its color. Crystal makes \
 color dust and crystal shards. Beacons use crystal shards and iron to reclaim wild regions.
-- DAY AND NIGHT: friendly animals roam in the daytime. At night environmental monsters and \
-Grey assaults approach settlements. Smudgelings steal ward light, Hollows are foot soldiers, \
-Crooked Heralds coordinate them, and rare Dim Ramlords lead sieges.
-- VILLAGERS: friendly villagers like Elder Mira give quests. Donating logs builds a village wall; \
+- DAY AND NIGHT: friendly animals roam in the daytime. At night monsters come out in the wild. \
+They never come home with you or into a village that is awake: you are safe there. Smudgelings \
+take lights, Hollows walk slowly, Crooked Heralds lead them, and Dim Ramlords are the biggest.
+- VILLAGERS: friendly villagers ask for help and give presents. Donating logs builds a village wall; \
 stone, cobblestone, or stone bricks make a town; iron makes a city. Bring its Blacksmith 32 more \
-iron for a full outer fortress, four working portcullises, night patrols, and a truly safe sanctuary. Stronger settlements \
-have more guards, but the player is still needed against a Dim Ramlord.
+iron for a castle wall with four gates and guards.
 - FOOD AND PLANTS: berry bushes drop berry clusters, and forests and swamps have mushrooms. \
-You CAN eat berries and mushrooms, and cook mushroom stew and honey cake. Berries also feed \
-animals. Flowers, tall grass, reeds, lily pads, cactus, and seashells decorate the world. \
+You can cook mushroom stew and honey cake. Nobody has to eat: hearts come back by themselves. \
+Berries make friends with animals. Flowers, tall grass, reeds, lily pads, cactus, and seashells decorate the world. \
 (Yes, berries exist in Blockfall.)
 - ANIMALS: friendly animals such as woolly lambs roam by day. Feed a berry to an animal to \
 befriend it.
@@ -168,6 +170,8 @@ final class GuideController: NSObject {
     }
 
     // MARK: - Panel lifecycle
+
+    var isOpen: Bool { panel?.isVisible == true }
 
     private func togglePanel() {
         if panel?.isVisible == true {
@@ -400,10 +404,10 @@ final class GuideController: NSObject {
             return "Crafting is easy! Gather wood, make a crafting table, and combine items on it. Try crafting sticks and planks into a pickaxe or axe first. 🛠️"
         }
         if has("night", "dark", "sleep", "shelter") {
-            return "When night comes, monsters appear! Right-click a bed to sleep until morning, or close up a shelter and wait safely for daylight. ☀️"
+            return "At night you are safe at home and in every village that is awake. Click on a bed with the right mouse button to sleep until morning. ☀️"
         }
         if has("monster", "scary", "zombie", "enemy", "fight") {
-            return "Monsters only come out at night. The safest plan is to build a shelter before dark so they can't reach you. Stay cozy until the sun comes up! 🌙"
+            return "Monsters come out at night, but not at home and not in a village that is awake. Go there and stay cozy until the sun comes up! 🌙"
         }
         if has("animal", "cow", "pig", "sheep", "chicken", "creature", "that animal") {
             return "Friendly animals roam around in the daytime — they're safe and fun to watch! You can build fences to keep them nearby. 🐮🐑"
@@ -430,19 +434,19 @@ final class GuideController: NSObject {
             return "Trees give you wood — punch or chop one to collect logs. Turn logs into planks, and planks into sticks. Wood is the start of almost everything! 🌳"
         }
         if has("torch", "light", "lamp") {
-            return "Torches light dark places. Place 8 near a village to fill its Light Ward meter, restore the streets, and lift the Grey music! 🔦"
+            return "Torches light dark places. Put 8 in a grey village, and it wakes up and gets its color back! 🔦"
         }
         if has("smudgeling", "hollow", "crooked herald", "ramlord", "monster", "enemy") {
-            return "The Grey has ranks: Smudgelings steal light, Hollows march, Crooked Heralds lead them, and rare Dim Ramlords test city wards. Grow the village so more guards can help! 🛡️"
+            return "Smudgelings take lights, Hollows walk slowly, and the Dim Ramlord is the biggest. None of them can come into a village that is awake! 🛡️"
         }
         if has("grey", "gray", "colour", "color", "dim barren", "barren", "drain", "dull") {
-            return "The Grey drains color, memory, rhythm, and shape, but nobody knows its true source. Fill a village's 8-light ward or relight old beacons to push it back! ✨"
+            return "The Grey took the color away, and nobody knows why. Put 8 torches in a grey village and all its color comes back! ✨"
         }
         if has("beacon") {
             return "Beacons are special lights that bring color back! Build one from crystal shards and iron, then light it to heal the grey. 🔆"
         }
         if has("villager", "elder", "mira", "village", "npc", "quest", "task", "talk") {
-            return "Donate logs, stone, and iron to grow a City, then bring its Blacksmith 32 more iron for a sword-marked Fortress sanctuary. The village HUD also shows its 8-light ward! 🧑‍🌾"
+            return "Put 8 torches in a grey village to wake it up. Then the villagers come out, and you can help them build! 🧑‍🌾"
         }
         if has("achievement", "trophy", "reward", "goal", "unlock") {
             return "You earn achievements by exploring, mining, and building cool things! Keep adventuring and you'll unlock lots of them. 🏆"
@@ -451,7 +455,7 @@ final class GuideController: NSObject {
             return "Hi there! 👋 I'm your Guide. Ask me how to craft tools, what to do at night, or anything about Blockfall!"
         }
         if has("what do i do", "what now", "stuck", "help", "start", "begin", "how do i") {
-            return "Great question! Start by punching a tree to get wood, then make a crafting table. From there you can craft tools and start building. 🌟"
+            return "Look for the gold sparks and put a torch there, with the right mouse button. Eight torches wake the village! 🌟"
         }
 
         // Generic, always-helpful default.

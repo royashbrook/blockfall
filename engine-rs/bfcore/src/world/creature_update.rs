@@ -2,7 +2,7 @@ use super::*;
 
 const SOCIAL_LOOK: u32 = 5;
 const SOCIAL_GESTURE: u32 = 6;
-const SOCIAL_GREET: u32 = 7;
+pub(super) const SOCIAL_GREET: u32 = 7;
 const SOCIAL_CHAT: u32 = 8;
 pub(super) const SOCIAL_SIT: u32 = 9;
 const SOCIAL_SWEEP: u32 = 10;
@@ -1045,14 +1045,15 @@ impl<'c> World<'c> {
                 }
                 if dist < 2.2 && c.atk_cd <= 0.0 {
                     let key = (Self::wrap_block(c.home_x), Self::wrap_block(c.home_z));
-                    if let Some(state) = self.villages.get_mut(&key) {
+                    let ours = !self.asks_the_host();
+                    if let Some(state) = self.villages.get_mut(&key).filter(|_| ours) {
                         if state.lights > 0 {
                             state.lights -= 1;
                             let stolen_at = c.assault_goal;
                             c.carrying_light = true;
                             c.assault_goal.y = NO_FLOOR;
                             self.fx(8, stolen_at, 0);
-                            self.toast("A Smudgeling stole a village ward-light — catch it!");
+                            self.toast("A Smudgeling took a light! Catch it!");
                         }
                     }
                 }
@@ -1085,14 +1086,15 @@ impl<'c> World<'c> {
                     if c.siege_charge >= 3.0 {
                         c.siege_charge = 0.0;
                         let key = (Self::wrap_block(c.home_x), Self::wrap_block(c.home_z));
-                        let drained = self.villages.get_mut(&key).map(|state| {
+                        let ours = !self.asks_the_host();
+                        let drained = self.villages.get_mut(&key).filter(|_| ours).map(|state| {
                             let before = state.lights;
                             state.lights = state.lights.saturating_sub(2);
                             before - state.lights
                         });
                         self.fx(8, c.assault_goal, 0);
                         if drained.unwrap_or(0) > 0 {
-                            self.toast("The Dim Ramlord cracks two charges from the village ward!");
+                            self.toast("The Dim Ramlord broke two lights!");
                         }
                     }
                 } else {
@@ -1441,7 +1443,18 @@ impl<'c> World<'c> {
                 && !sleep_allowed
                 && !social_driven
                 && !tether_driven;
-            let dec = if dialogue_held {
+            let cheering = c.cheer > 0.0 && !dialogue_held && !settlement_defense_active;
+            c.cheer = (c.cheer - dt).max(0.0);
+            if cheering && xzd < 6.0 && c.vy == 0.0 && c.climb <= 0.0 && (c.cheer * 1.4 + c.scale * 40.0).fract() < dt * 1.4 {
+                c.vy = 5.0; // a hop for joy
+            }
+            let dec = if cheering {
+                cai::Decision {
+                    desired_heading: to_player.x.atan2(to_player.z),
+                    speed_frac: if xzd > 3.5 { 1.6 } else { 0.0 },
+                    path_goal: (xzd > 3.5).then_some((Self::ifloor(player_px), Self::ifloor(player_pz))),
+                }
+            } else if dialogue_held {
                 c.ai.path.clear();
                 c.ai.speed = 0.0;
                 cai::Decision {
@@ -1577,11 +1590,11 @@ impl<'c> World<'c> {
             // line; this is the belt-and-braces guard so it cannot slip through the gate
             // or a worldgen seam into a protected interior.) A creature already
             // somehow inside is free to leave.
+            // Home and awake villages are safe the same way (#364).
+            let protected = |x, z| self.village_protects(x, z).is_some() || self.is_safe(x, z);
             let into_protected = aggressive
-                && self.village_protects(nv.x, nv.z).is_some()
-                && self
-                    .village_protects(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z))
-                    .is_none();
+                && protected(nv.x, nv.z)
+                && !protected(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z));
             let body_blocked = self.creature_body_blocked(next.x, nv.y, next.z, c.scale);
             if !into_water && !into_protected && !body_blocked {
                 c.pos.x = next.x;
@@ -1679,7 +1692,8 @@ impl<'c> World<'c> {
             // #117 creatures leave prints too: a grounded land creature on fresh snow
             // compresses it. Same fresh-only, O(1) stamp as the player, so the cost is
             // bounded by the (small) creature count, not the trail length.
-            if let Some(fy) = grounded_fy {
+            // A guest has creatures of their own, and those leave the friend's land alone.
+            if let Some(fy) = grounded_fy.filter(|_| !self.guest) {
                 self.stamp_footprint(IVec3 {
                     x: cell_xz.0,
                     y: fy,
@@ -1714,7 +1728,7 @@ impl<'c> World<'c> {
             recovered |= self.return_stolen_village_light(ax, az);
         }
         if recovered {
-            self.toast("The guards recovered a stolen village ward-light.");
+            self.toast("The guards got the light back!");
         }
         for p in guard_fx {
             self.fx(8, p, 0);

@@ -132,6 +132,12 @@ impl<'c> World<'c> {
             _ => (0, 0),
         }
     }
+    pub fn debug_inventory_slot(&self, slot: usize) -> (ItemId, u16) {
+        self.inv.as_ref().map_or((0, 0), |inv| (inv.get(slot).item, inv.get(slot).count))
+    }
+    pub fn debug_break(&mut self, x: i32, y: i32, z: i32) {
+        self.break_block(IVec3 { x, y, z });
+    }
     pub fn debug_creature_count(&self) -> i32 {
         self.creatures.len() as i32
     }
@@ -635,4 +641,60 @@ impl<'c> World<'c> {
         self.yaw = d.x.atan2(d.z);
         true
     }
+}
+
+#[doc(hidden)]
+impl<'c> World<'c> {
+    /// From here on this is somebody else's world, and they are listening.
+    pub fn debug_visit_a_friend(&mut self) {
+        self.guest = true;
+        self.set_news_callback(Box::new(|_| {}));
+    }
+    /// What perform_place does with a torch.
+    pub fn debug_place_torch(&mut self, x: i32, y: i32, z: i32) {
+        let at = IVec3 { x, y, z };
+        self.set_block_internal(at, self.block_id_by_name("torch"));
+        self.note_village_torch(at);
+    }
+}
+
+// To compare two whole worlds (#359).
+impl<'c> World<'c> {
+    pub fn debug_edited(&self) -> std::collections::BTreeMap<(i32, i32, i32), Vec<u8>> {
+        self.edited.iter().filter_map(|&cc| Some(((cc.x, cc.y, cc.z), self.pack_chunk(cc)?))).collect()
+    }
+    pub fn debug_resident(&self) -> std::collections::BTreeMap<(i32, i32, i32), Vec<u8>> {
+        let r = self.stream_r + 2;
+        let c = self.last_center;
+        let mut out = std::collections::BTreeMap::new();
+        for x in -r..=r { for z in -r..=r { for y in CY_MIN..=CY_MAX {
+            let cc = Self::canon_chunk(ChunkCoord { x: c.x + x, y, z: c.z + z });
+            if let Some(p) = self.pack_chunk(cc) { out.insert((cc.x, cc.y, cc.z), p); }
+        }}}
+        out
+    }
+    pub fn debug_generate(&self, x: i32, y: i32, z: i32) -> Option<Vec<u8>> {
+        self.gen_chunk(ChunkCoord { x, y, z }).map(|c| c.pack())
+    }
+    pub fn debug_chests(&self) -> std::collections::BTreeMap<(i32, i32, i32), Vec<(u16, u16, u16)>> {
+        self.chests.iter().filter(|(_, c)| c.filled)
+            .map(|(&k, c)| (k, c.slots.iter().map(|s| (s.item, s.count, s.durability)).collect())).collect()
+    }
+    /// Where, tier, lights, wood, progress, fortified.
+    pub fn debug_villages(&self) -> Vec<(i32, i32, u8, u8, i32, i32, bool)> {
+        let mut all: Vec<_> = self.villages.iter()
+            .map(|(&(x, z), v)| (x, z, v.tier, v.lights, v.wood_cells, v.progress, v.fortified)).collect();
+        all.sort();
+        all
+    }
+    pub fn debug_owed(&self, item: u16) -> i32 {
+        self.owed.iter().filter(|s| s.item == item).map(|s| i32::from(s.count)).sum()
+    }
+    pub fn debug_remove_item(&mut self, id: ItemId, n: u16) {
+        if let Some(inv) = self.inv.as_mut() {
+            inv.remove_item(id, n);
+        }
+    }
+    pub fn debug_edit_count(&self) -> usize { self.edited.len() }
+    pub fn debug_guest(&self) -> bool { self.guest }
 }

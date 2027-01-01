@@ -9,13 +9,13 @@
         "trigger": "befriend_creature",
         "target": "sky_necker",
         "count": 2,
-        "objective_text": "Befriend 2 woolly lambs using berry clusters."
+        "objective_text": "Give berries to 2 lambs."
       },
       {
         "trigger": "place_block",
         "target": "wool_block",
         "count": 4,
-        "objective_text": "Use their wool to place 4 wool blocks."
+        "objective_text": "Put down 4 wool blocks for them."
       }
     ],
     "rewards": [
@@ -31,7 +31,7 @@
   },
   {
     "id": 102,
-    "title": "The Herbalist Needs Mushrooms",
+    "title": "Mushroom Soup",
     "arc": "side",
     "giver_npc": "herbalist_lena",
     "objectives": [
@@ -39,7 +39,7 @@
         "trigger": "collect_item",
         "target": "mushroom",
         "count": 8,
-        "objective_text": "Gather 8 mushrooms from the pine forest floor."
+        "objective_text": "Find 8 mushrooms in the woods."
       }
     ],
     "rewards": [
@@ -55,7 +55,7 @@
   },
   {
     "id": 103,
-    "title": "Mine a Chest Full",
+    "title": "Strong Bricks",
     "arc": "side",
     "giver_npc": "builder_tom",
     "objectives": [
@@ -63,13 +63,13 @@
         "trigger": "mine_block",
         "target": "stone",
         "count": 32,
-        "objective_text": "Mine 32 blocks of stone for the village walls."
+        "objective_text": "Dig 32 stone."
       },
       {
         "trigger": "craft_item",
         "target": "stone_brick",
         "count": 8,
-        "objective_text": "Craft 8 stone bricks from the cobblestone."
+        "objective_text": "Make 8 stone bricks."
       }
     ],
     "rewards": [

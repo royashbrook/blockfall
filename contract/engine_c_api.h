@@ -30,7 +30,7 @@ extern "C" {
 
 /* Bumped on ANY breaking change to this header. App refuses to run on a
  * mismatch (engine reports its compiled-in value via bf_abi_version()). */
-#define BF_ABI_VERSION 31u  /* v31: iPad touch-point world aiming (#352) */
+#define BF_ABI_VERSION 32u  /* v32: whole messages, circles of colour (#364) */
 
 #if defined(_WIN32)
 #  define BF_API __declspec(dllexport)
@@ -136,7 +136,9 @@ BF_API bf_result   bf_world_save(bf_engine e);
 
 /* iPadOS may end an app that holds a file lock while it is suspended, so the iPad app lets
  * go of the save folder in the background. Until bf_world_take_back returns BF_OK the world
- * stands still. A bf_world_save in between holds the folder only while it writes. When
+ * stands still, and others who play in it hear nothing: the engine closes its socket, which
+ * iPadOS would take anyway, and gets back to them afterwards.
+ * A bf_world_save in between holds the folder only while it writes. When
  * another copy has the world open or changed anything in the folder meanwhile, taking it
  * back gives BF_ERR_BUSY, and this engine never saves that world again. [MAIN] */
 BF_API void        bf_world_let_go(bf_engine e);
@@ -248,6 +250,15 @@ typedef struct bf_region_dim {
     float    fog_density;     /* 0..1 cheap distance/Dim fog                  */
 } bf_region_dim;
 
+/* #364 (v32): colour that came back in a circle, around a torch or going through a village.
+ * It is all there up to `full` blocks from the middle and ends at `radius`. x and z are near
+ * the camera, like everything that is drawn. */
+typedef struct bf_colour_circle {
+    float x, z;
+    float full;
+    float radius;
+} bf_colour_circle;
+
 /* One creature/entity to draw (ABI v2, ADR 0005). Engine-owned, borrowed. */
 typedef struct bf_entity_draw {
     bf_vec3  position;
@@ -255,7 +266,7 @@ typedef struct bf_entity_draw {
     bf_vec3  color;       /* base tint                                       */
     float    scale;       /* model scale (world units)                       */
     uint32_t kind;        /* archetype id (renderer may vary the model)      */
-    float    sat;         /* per-region Dim saturation at the entity         */
+    float    sat;         /* Dim saturation at the entity; below 0 it glows  */
     uint32_t _pad;        /* stable renderer animation identity; 0 = unavailable */
 } bf_entity_draw;
 
@@ -328,6 +339,7 @@ typedef struct bf_hud_slot {
     uint16_t   _pad;
 } bf_hud_slot;
 
+#define BF_MESSAGE_BYTES 128 /* room for any message to the player */
 #define BF_HOTBAR_SLOTS    9
 #define BF_INVENTORY_SLOTS 36   /* 9 hotbar + 27 main, Minecraft-faithful    */
 
@@ -356,7 +368,7 @@ typedef struct bf_hud_state {
     float        oxygen;            /* 0..1 air remaining underwater (1 = full) */
     char         look_name[40];     /* name of the block/creature under the crosshair, "" if none */
     /* v5 additions */
-    char         achievement_toast[48]; /* recently-unlocked achievement banner, "" if none */
+    char         achievement_toast[BF_MESSAGE_BYTES]; /* the message on screen, "" if none */
     uint8_t      achievements_done;
     uint8_t      achievements_total;
     uint8_t      weather;          /* 0=clear, 1=rain, 2=snow (for the HUD label) */
@@ -417,8 +429,9 @@ typedef struct bf_render_frame {
 
 /* ---- Frame-tick functions (defined here so bf_render_frame is complete) -- */
 /* [MAIN] Sample continuous input + advance camera/interp. real_dt seconds.
- * Also saves the world after every minute of play, writing on another thread, and
- * reports it with BF_EVT_SAVE_DONE.                                         */
+ * Also saves the world after every minute of play, and a few seconds after a guest
+ * moved things or gave a gift. It writes on another thread, and reports it with
+ * BF_EVT_SAVE_DONE.                                                         */
 BF_API bf_result bf_frame_begin(bf_engine e, const bf_frame_input* in, double real_dt);
 /* [MAIN] Fill `out` with a borrowed view of this frame's render data.
  * Pointers inside remain valid until bf_frame_end(). DO NOT free.           */
@@ -428,9 +441,15 @@ BF_API bf_result bf_frame_acquire_render(bf_engine e, bf_render_frame* out);
 BF_API bf_result bf_entity_role_actions(bf_engine e, bf_entity_role_action_view* out);
 /* [MAIN] Borrow v29 appearance records aligned with frame.entities. */
 BF_API bf_result bf_entity_appearances(bf_engine e, bf_entity_appearance_view* out);
+/* [MAIN] v32: up to `cap` circles of colour near the player, the nearest first. Returns how
+ * many were written. Draw items, props, entities and the camera have their colour already
+ * (a draw item only at its corners). What draws the ground takes the most colourful of the
+ * corners and these circles at each point. */
+BF_API uint32_t bf_colour_circles(bf_engine e, bf_colour_circle* out, uint32_t cap);
 
 /* Fill `out` (capacity `cap`) with the FULL quest progression list and return the
- * total quest count (may exceed cap; only min(count,cap) are written). Powers the
+ * total quest count (may exceed cap; only min(count,cap) are written). Only those of this
+ * world: one that begins grey has other first quests (#364). Powers the
  * quest/achievement overview screen. Order = the quest chain; states reflect what's
  * done / active / upcoming. */
 BF_API uint32_t bf_quest_list(bf_engine e, bf_quest_entry* out, uint32_t cap);
@@ -441,6 +460,9 @@ BF_API uint8_t bf_quest_target_get(bf_engine e, bf_quest_target* out);
 /* #324: accept/inspect/turn in a side quest through the villager currently
  * held by dialogue. Returns 0 for main-arc IDs or invalid dialogue state. */
 BF_API uint8_t bf_side_quest_talk(bf_engine e, uint32_t quest_id);
+/* v32: how far a side quest is: 0 nobody asked yet, 1 the player is on it, 2 they have all
+ * of it and can come back, 3 done. */
+BF_API uint8_t bf_side_quest_state(bf_engine e, uint32_t quest_id);
 /* [MAIN] Release the borrow. After this, pointers from acquire are invalid. */
 BF_API void      bf_frame_end(bf_engine e);
 
@@ -507,12 +529,45 @@ BF_API bf_result bf_set_event_callback(bf_engine e, bf_event_fn fn, void* user);
 /* ==========================================================================
  * 7. NETWORK (co-op) — thin control surface; transport lives in core (§H)
  * ======================================================================== */
-/* [MAIN] Host advertises via Bonjour; clients discover + connect. Detailed
- * snapshot/delta/reconcile is internal (see wire-format.md). */
+/* [MAIN] The app advertises and finds games with Bonjour; what goes over the network is
+ * in formats.md §3. All of it runs in bf_frame_begin, also with real_dt 0, so the others
+ * think a game is gone that does not call it for 10 seconds. Joining saves the player's
+ * own world first and leaves it alone from then on. */
+/* Lets others in. When it does already, nothing changes. BF_ERR_NET when the port is taken,
+ * or when this is somebody else's world. */
 BF_API bf_result bf_net_host_start(bf_engine e, uint16_t port);
+/* Asks to join. bf_net_status_get says how it goes. In a friend's world already this
+ * changes nothing, except where to look for the host when it is lost. BF_ERR_NET while
+ * others are in this player's own world. */
 BF_API bf_result bf_net_client_connect(bf_engine e, const char* host, uint16_t port);
+/* Says goodbye to the others. bf_engine_destroy does too. */
 BF_API bf_result bf_net_stop(bf_engine e);
+/* How many others are in this world now. */
 BF_API uint32_t  bf_net_peer_count(bf_engine e);
+
+typedef enum bf_net_state {
+    BF_NET_OFF         = 0,
+    BF_NET_HOSTING     = 1,   /* others can join, `others` of them are here       */
+    BF_NET_ASKING      = 2,   /* no answer from the host yet                      */
+    BF_NET_JOINED      = 3,   /* in the host's world, `arrived` of it is here     */
+    BF_NET_LOST        = 4,   /* the host is silent; the engine keeps asking, and */
+                              /* what the player builds meanwhile gets there later */
+    /* It is over, or never began, and the game goes on alone. Stays until the next try. */
+    BF_NET_HOST_LEFT   = 10,
+    BF_NET_NO_ANSWER   = 11,
+    BF_NET_STAYED_HOME = 12,  /* the player's own world could not be saved        */
+    BF_NET_OTHER_WORLD = 13,  /* the host came back with another world            */
+    BF_NET_OTHER_VERSION = 14 /* of the game: both should update                  */
+} bf_net_state;
+
+typedef struct bf_net_status {
+    bf_net_state state;
+    uint32_t     others;
+    float        arrived;     /* 0 to 1                                           */
+    bf_bool      other_version; /* as a host: somebody with another version of   */
+                                /* the game tried to join in the last half minute */
+} bf_net_status;
+BF_API void      bf_net_status_get(bf_engine e, bf_net_status* out);
 BF_API bf_result bf_player_appearance_set(bf_engine e, const bf_player_appearance* appearance);
 
 /* Change the horizontal render/stream distance at runtime (pause-menu slider, #85).
@@ -651,7 +706,9 @@ BF_API void bf_chest_close(bf_engine e);
  * ------------------------------------------------------------------------ */
 typedef struct bf_village_view {
     bf_ivec3 anchor;          /* settlement anchor: x in .x, z in .z, .y = 0   */
-    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0)  */
+    uint8_t  present;         /* 1 = a village is in range, 0 = none (rest 0). Not to be   */
+                              /* shown while the quest is to wake one (v32): 2 = the next */
+                              /* torch goes somewhere close by, 3 = it is a walk away     */
     uint8_t  tier;            /* 0 none, 1 wood, 2 stone, 3 iron (complete)    */
     uint8_t  lights;          /* nearby torches counted toward the 8-light ward */
     uint8_t  ward_active;     /* 1 once the ward has restored the settlement    */

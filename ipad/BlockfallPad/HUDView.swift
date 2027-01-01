@@ -50,6 +50,13 @@ final class HUDView: UIView {
     private let questLabel = HUDView.makeLabel(size: 15, alignment: .center, padded: true)
     private let targetLabel = HUDView.makeLabel(size: 14, alignment: .center, padded: true)
     private let villageLabel = HUDView.makeLabel(size: 14, alignment: .left, padded: true)
+    /// What the engine has to tell, for a few seconds, and togetherNote as long as it is so.
+    private let messageLabel = HUDView.makeLabel(size: 15, alignment: .left, padded: true)
+    /// #359 how playing together stands, while there is something to wait for.
+    var togetherNote = ""
+    /// Friends and what to do next, where they are in the world.
+    private let markerView = MarkerView()
+    private var wakingVillage = false   // #364 there is a village to wake
     private let crosshair = UILabel()
     private let pauseButton = HUDView.makeTopButton(title: "Ⅱ")
     private let inventoryButton = HUDView.makeTopButton(title: "PACK")
@@ -70,6 +77,8 @@ final class HUDView: UIView {
     private var minimapWanted = true
     private var fitted: (CGRect, TouchControlSize, CGSize)?
     private var smallTexts = false
+    /// So narrow that a long message needs the room of the texts under it.
+    private var narrowTexts = false
     /// Sizes that follow the window; fitWindow() sets them.
     private lazy var joystickSide = joystick.widthAnchor.constraint(equalToConstant: 160)
     private lazy var jumpWidth = jumpButton.widthAnchor.constraint(equalToConstant: 104)
@@ -138,6 +147,7 @@ final class HUDView: UIView {
         let questTitle = cString(from: &copy.quest_title)
         let questObjective = cString(from: &copy.quest_objective)
         let lookName = cString(from: &copy.look_name)
+        let message = cString(from: &copy.achievement_toast)
         let biome = cString(from: &copy.biome_name)
 
         onMain { [weak self] in
@@ -157,8 +167,15 @@ final class HUDView: UIView {
                 + "\(biome.isEmpty ? "Unknown biome" : biome) · \(phase)   "
                 + "\(Int(self.playerX.rounded())), \(Int(self.playerY.rounded())), "
                 + "\(Int(self.playerZ.rounded())) \(compass)"
-            let quest = self.smallTexts ? questObjective : "\(questTitle)\n\(questObjective)"
-            Self.say(questTitle.isEmpty ? "" : quest, in: self.questLabel)
+            let news = [message, self.togetherNote].filter { !$0.isEmpty }.joined(separator: "\n")
+            Self.say(news, in: self.messageLabel)
+            self.villageLabel.alpha = self.narrowTexts && !news.isEmpty ? 0 : 1
+            // While a village is to be woken, how to do that matters more than what it is called.
+            let hint = self.hint(hotbar.map(\.item), Int(state.selected_slot))
+            let quest = !hint.isEmpty ? "\(questObjective)\n\(hint)"
+                : self.smallTexts ? questObjective : "\(questTitle)\n\(questObjective)"
+            // In the smallest windows there is room for one of them.
+            Self.say(questTitle.isEmpty || ((self.smallTexts || self.narrowTexts) && !news.isEmpty) ? "" : quest, in: self.questLabel)
             Self.say(lookName, in: self.targetLabel)
             self.inventoryVisible = state.inventory_open != 0
             self.inventoryPanel.isHidden = !self.inventoryVisible
@@ -179,7 +196,9 @@ final class HUDView: UIView {
     }
 
     func setQuests(_ rows: [QuestRow]) {}
-    func setPeers(_ markers: [PeerMarker]) {}
+    func setPeers(_ markers: [PeerMarker]) {
+        onMain { [weak self] in self?.markerView.markers = markers }
+    }
     func setVillagers(_ markers: [VillagerMarker], now: CFTimeInterval) {}
     func flashScreenshot() {}
 
@@ -204,20 +223,32 @@ final class HUDView: UIView {
     }
 
     func setVillage(_ village: bf_village_view?) {
-        guard var village, village.present != 0 else {
+        wakingVillage = village?.present == 2
+        guard var village, village.present == 1 else {
             onMain { [weak self] in self.map { Self.say("", in: $0.villageLabel) } }
             return
         }
         let wanted = cString(from: &village.want)
         let text: String
+        let name = ["Village", "Village with a wall", "Town", "City"][min(3, Int(village.tier))]
+        let help = ["wood": "Bring the woodcutter logs", "stone": "Bring the stone mason stone", "iron": "Bring the blacksmith iron",
+                    "garrison": "Bring the blacksmith 32 iron"][wanted] ?? "Your castle!"
         if village.ward_active != 0 {
-            text = "Town ward restored · tier \(village.tier)"
-        } else if village.tier >= 3 {
-            text = "Town built · light \(village.lights)/8 torches"
+            text = "\(name) · \(help)"
         } else {
-            text = "Town tier \(village.tier) · needs \(wanted.isEmpty ? "help" : wanted)"
+            text = "\(name) · \(village.lights) of 8 torches"
         }
         onMain { [weak self] in self.map { Self.say(text, in: $0.villageLabel) } }
+    }
+
+    /// Which button it takes (#364).
+    private func hint(_ hotbar: [UInt16], _ selected: Int) -> String {
+        guard wakingVillage, !inventoryVisible else { return "" }
+        switch TorchStep(hotbar: hotbar, selected: selected) {
+        case .place: return "Tap the ground to put down a torch"
+        case .hold: return "Tap your torches at the bottom"
+        case .make: return "Open PACK and make more torches"
+        }
     }
 
     func resetTouchControls() {
@@ -306,9 +337,11 @@ final class HUDView: UIView {
         // what you look at make way for the controls.
         let small = height < 560 && !wide
         smallTexts = small
+        narrowTexts = !wide && width < 500
         notes.spacing = small ? 3 : 6
         notesUnderButtons.constant = small ? 4 : 8
         for (label, room) in [(statusLabel, notesWidth.constant), (villageLabel, notesWidth.constant),
+                              (messageLabel, notesWidth.constant),
                               (questLabel, wide ? 390 : notesWidth.constant)] {
             label.font = .boldSystemFont(ofSize: small ? 12 : label === villageLabel ? 14 : 15)
             label.preferredMaxLayoutWidth = room - 20
@@ -368,7 +401,9 @@ final class HUDView: UIView {
         minimap.isUserInteractionEnabled = false
         insertSubview(minimap, aboveSubview: lookPad)
 
-        for label in [statusLabel, questLabel, targetLabel, villageLabel] {
+        markerView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(markerView)
+        for label in [statusLabel, questLabel, targetLabel, villageLabel, messageLabel] {
             label.numberOfLines = 0
             label.backgroundColor = UIColor(white: 0.04, alpha: 0.56)
             label.layer.cornerRadius = 10
@@ -384,7 +419,9 @@ final class HUDView: UIView {
         notes.spacing = 6
         notes.isUserInteractionEnabled = false
         notes.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.textColor = .systemYellow
         notes.addArrangedSubview(statusLabel)
+        notes.addArrangedSubview(messageLabel)
         notes.addArrangedSubview(villageLabel)
         addSubview(notes)
 
@@ -469,6 +506,7 @@ final class HUDView: UIView {
             statusLabel.widthAnchor.constraint(equalTo: notes.widthAnchor),
             statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
             villageLabel.widthAnchor.constraint(lessThanOrEqualTo: notes.widthAnchor),
+            messageLabel.widthAnchor.constraint(lessThanOrEqualTo: notes.widthAnchor),
 
             topButtons.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
             topButtonsTop,
@@ -504,6 +542,11 @@ final class HUDView: UIView {
             downButton.centerYAnchor.constraint(equalTo: jumpButton.centerYAnchor),
             downWidth,
             downHeight,
+
+            markerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            markerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            markerView.topAnchor.constraint(equalTo: topAnchor),
+            markerView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             hotbar.centerXAnchor.constraint(equalTo: centerXAnchor),
             hotbar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
@@ -805,6 +848,58 @@ final class HUDView: UIView {
         button.layer.borderWidth = 2
         button.layer.borderColor = UIColor.white.withAlphaComponent(0.55).cgColor
         return button
+    }
+}
+
+/// A gold pin where something is, or an arrow at the edge that points to it.
+private final class MarkerView: UIView {
+    var markers: [HUDView.PeerMarker] = [] {
+        didSet { if !markers.isEmpty || !oldValue.isEmpty { setNeedsDisplay() } }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ rect: CGRect) {
+        // The renderer counts from the bottom, like the Mac. Clear of the controls all around.
+        let room = bounds.inset(by: UIEdgeInsets(top: 190, left: 70, bottom: 230, right: 70))
+        guard room.width > 40, room.height > 40 else { return }
+        for marker in markers {
+            let shape = UIBezierPath(), at: CGPoint
+            if marker.onScreen {
+                at = CGPoint(x: min(max(marker.screenPt.x, 24), bounds.width - 24),
+                             y: min(max(bounds.height - marker.screenPt.y - 30, 40), bounds.height - 24))
+                shape.move(to: CGPoint(x: at.x, y: at.y - 12))
+                shape.addLine(to: CGPoint(x: at.x + 11, y: at.y))
+                shape.addLine(to: CGPoint(x: at.x, y: at.y + 16))
+                shape.addLine(to: CGPoint(x: at.x - 11, y: at.y))
+            } else {
+                let d = CGVector(dx: marker.edgeDir.dx, dy: -marker.edgeDir.dy)
+                let far = min(room.width / 2 / max(abs(d.dx), 0.001), room.height / 2 / max(abs(d.dy), 0.001))
+                at = CGPoint(x: room.midX + d.dx * far, y: room.midY + d.dy * far)
+                shape.move(to: CGPoint(x: at.x + d.dx * 24, y: at.y + d.dy * 24))
+                shape.addLine(to: CGPoint(x: at.x - d.dx * 10 - d.dy * 16, y: at.y - d.dy * 10 + d.dx * 16))
+                shape.addLine(to: CGPoint(x: at.x - d.dx * 10 + d.dy * 16, y: at.y - d.dy * 10 - d.dx * 16))
+            }
+            shape.close()
+            marker.color.setFill()
+            shape.fill()
+            UIColor.black.withAlphaComponent(0.85).setStroke()
+            shape.lineWidth = 2.5
+            shape.stroke()
+            let text = NSAttributedString(string: "\(marker.label)  \(marker.distM)m", attributes: [
+                .font: UIFont.boldSystemFont(ofSize: 15), .foregroundColor: UIColor.white,
+                .strokeColor: UIColor.black, .strokeWidth: -3])
+            let size = text.size()
+            text.draw(at: CGPoint(x: min(max(at.x - size.width / 2, 6), bounds.width - size.width - 6), y: at.y - 34 - size.height / 2))
+        }
     }
 }
 

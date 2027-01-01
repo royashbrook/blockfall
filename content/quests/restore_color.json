@@ -9,7 +9,7 @@
         "trigger": "craft_item",
         "target": "torch",
         "count": 4,
-        "objective_text": "Craft 4 torches to begin pushing back the Grey. A village ward needs 8 placed nearby."
+        "objective_text": "Make 4 torches in your backpack."
       }
     ],
     "rewards": [
@@ -34,7 +34,7 @@
         "trigger": "place_block",
         "target": "torch",
         "count": 8,
-        "objective_text": "Place 8 torches near the village. Watch its Light Ward meter reach 8/8 and restore the streets."
+        "objective_text": "Put 8 torches in a village."
       }
     ],
     "rewards": [
@@ -51,7 +51,7 @@
   },
   {
     "id": 3,
-    "title": "Build a Crafting Table",
+    "title": "A Crafting Table",
     "arc": "restore_color",
     "giver_npc": "builder_tom",
     "objectives": [
@@ -59,7 +59,7 @@
         "trigger": "craft_item",
         "target": "crafting_table",
         "count": 1,
-        "objective_text": "Craft a crafting table using oak planks."
+        "objective_text": "Make a crafting table from 4 planks."
       }
     ],
     "rewards": [
@@ -84,13 +84,13 @@
         "trigger": "craft_item",
         "target": "stone_pickaxe",
         "count": 1,
-        "objective_text": "Craft a stone pickaxe to mine deeper."
+        "objective_text": "Make a stone pickaxe."
       },
       {
         "trigger": "craft_item",
         "target": "stone_shovel",
         "count": 1,
-        "objective_text": "Craft a stone shovel."
+        "objective_text": "Make a stone shovel."
       }
     ],
     "rewards": [
@@ -107,7 +107,7 @@
   },
   {
     "id": 5,
-    "title": "Into the Dim",
+    "title": "Into the Grey",
     "arc": "restore_color",
     "giver_npc": "elder_mira",
     "objectives": [
@@ -115,7 +115,7 @@
         "trigger": "reach_location",
         "target": "dim_barrens",
         "count": 1,
-        "objective_text": "Enter the Grey Dim Barrens, where color, memory, rhythm, and eventually shape drain away."
+        "objective_text": "Walk into the grey land."
       }
     ],
     "rewards": [
@@ -140,7 +140,7 @@
         "trigger": "befriend_creature",
         "target": "gloom_stag",
         "count": 1,
-        "objective_text": "Find a forest, then follow the gold marker to a Gloom Stag and feed it glow dust."
+        "objective_text": "Find a Gloom Stag in the woods and make friends with it."
       }
     ],
     "rewards": [
@@ -165,7 +165,7 @@
         "trigger": "collect_item",
         "target": "color_dust",
         "count": 8,
-        "objective_text": "Mine 8 color dust from glowing color crystals in caves."
+        "objective_text": "Find glowing crystals in a cave and get 8 color dust."
       }
     ],
     "rewards": [
@@ -190,7 +190,7 @@
         "trigger": "calm_boss",
         "target": "stone_basilisk",
         "count": 1,
-        "objective_text": "Head up to the mountains, then follow the red marker to the Stone Colossus."
+        "objective_text": "Find the Stone Colossus in the mountains and calm it down."
       }
     ],
     "rewards": [
@@ -215,7 +215,7 @@
         "trigger": "craft_item",
         "target": "beacon_block",
         "count": 1,
-        "objective_text": "Craft a beacon to channel color back into the land."
+        "objective_text": "Make a beacon."
       }
     ],
     "rewards": [
@@ -240,7 +240,7 @@
         "trigger": "light_beacon",
         "target": "beacon_block",
         "count": 1,
-        "objective_text": "Place and light the beacon at the heart of the Dim Barrens."
+        "objective_text": "Put the beacon in the grey land."
       }
     ],
     "rewards": [
@@ -257,7 +257,7 @@
   },
   {
     "id": 11,
-    "title": "Captain of the Grey",
+    "title": "The Dim Ramlord",
     "arc": "restore_color",
     "giver_npc": "elder_mira",
     "objectives": [
@@ -265,7 +265,7 @@
         "trigger": "calm_boss",
         "target": "dim_ramlord",
         "count": 1,
-        "objective_text": "Follow the red marker into the Grey and calm the Dim Ramlord siege captain."
+        "objective_text": "Find the Dim Ramlord in the grey land and calm it down."
       }
     ],
     "rewards": [
@@ -282,7 +282,7 @@
   },
   {
     "id": 12,
-    "title": "Restore the World",
+    "title": "Color for the World",
     "arc": "restore_color",
     "giver_npc": "elder_mira",
     "objectives": [
@@ -290,7 +290,7 @@
         "trigger": "restore_region",
         "target": "dim_barrens",
         "count": 1,
-        "objective_text": "Light three beacons to restore color to the Dim Barrens forever."
+        "objective_text": "Put one more beacon in the grey land."
       }
     ],
     "rewards": [

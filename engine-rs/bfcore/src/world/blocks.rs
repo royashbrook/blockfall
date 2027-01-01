@@ -29,17 +29,16 @@ impl<'c> World<'c> {
         // An edit can land where nothing is loaded: another player far away, or an old
         // fortress extended while its world opens. Generate the terrain first, or the
         // chunk would hold this one block and be kept that way.
+        self.pave_first(cc);
         if !self.store.is_resident(cc) {
             if let Some(ch) = self.gen_chunk(cc) {
                 self.store.insert(ch);
             }
         }
-        self.store.get_or_create(cc).set(
-            Self::mod16(w.x) as usize,
-            Self::mod16(w.y) as usize,
-            Self::mod16(w.z) as usize,
-            b,
-        );
+        let [x, y, z] = [w.x, w.y, w.z].map(|v| Self::mod16(v) as usize);
+        let chunk = self.store.get_or_create(cc);
+        let was = chunk.get(x, y, z);
+        chunk.set(x, y, z, b);
         self.mark_dirty(cc);
         self.urgent_dirty.insert(cc); // player-visible edit: jump the mesh queue
         self.edited.insert(cc);
@@ -47,9 +46,7 @@ impl<'c> World<'c> {
         // A block changed: re-stamp this chunk's column into the toroidal shadow grid.
         self.shadow.refill_cols.insert((cc.x, cc.z));
         if !from_remote {
-            if let Some(cb) = self.edit_cb.as_mut() {
-                cb(w, b);
-            }
+            self.did(Deed::Edit { at: w, was, now: b, paid: self.paying });
         }
         let dirs = [
             IVec3 { x: 1, y: 0, z: 0 },
@@ -86,6 +83,11 @@ impl<'c> World<'c> {
         b == SNOW_LAYER || b == TRODDEN_SNOW
     }
 
+    /// What a player may build in the place of: nothing much, or something that grew.
+    pub(super) fn makes_way(b: BlockId) -> bool {
+        b == AIR || b == WATER || Self::is_plant(b) || Self::is_snow_overlay(b)
+    }
+
     pub(super) fn solid_block(b: BlockId) -> bool {
         b != AIR && b != WATER && b != 50 && !Self::is_plant(b) && !Self::is_snow_overlay(b)
     }
@@ -113,7 +115,10 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn collide_solid(&self, x: i32, y: i32, z: i32) -> bool {
-        let b = self.block_at(IVec3 { x, y, z });
+        Self::in_the_way(self.block_at(IVec3 { x, y, z }))
+    }
+
+    pub(super) fn in_the_way(b: BlockId) -> bool {
         b != AIR && b != WATER && b != 50 && !Self::is_plant(b) && !Self::is_snow_overlay(b)
     }
 
@@ -223,6 +228,10 @@ impl<'c> World<'c> {
         let gen = self.gen.as_ref()?;
         let mut ch = PaletteChunk::new(cc, 0);
         gen.generate(cc, &mut ch);
+        if let Some(village) = self.first_village {
+            worldgen::worldgen_fill_holes(village, cc, &mut ch, self.seed);
+            worldgen::worldgen_lay_trail(&self.trail, cc, &mut ch, self.seed);
+        }
         self.apply_settlement_growth_to_chunk(cc, &mut ch);
         self.apply_roads_to_chunk(cc, &mut ch);
         Some(ch)

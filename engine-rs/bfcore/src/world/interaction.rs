@@ -130,7 +130,7 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn perform_place(&mut self) {
-        if !self.has_target || self.inv.is_none() {
+        if self.inv.is_none() {
             return;
         }
         let sel = self.inv.as_ref().unwrap().get(self.selected as usize);
@@ -142,30 +142,54 @@ impl<'c> World<'c> {
             .and_then(|c| c.item_by_id(sel.item))
             .map(|d| d.places_block)
             .unwrap_or(0);
-        if pb == 0 {
+        let torch = self.block_name(pb) == "torch";
+        let sparks = self.sparks_in_view().filter(|_| torch);
+        if pb == 0 || (!self.has_target && sparks.is_none()) {
             return;
         }
         // #182 warp totems are capped so the map marker array stays fixed-size.
         // Refuse the placement BEFORE consuming the item (kid-friendly toast).
         if pb == crate::world::WARP_TOTEM && !self.totem_cap_free() {
-            self.toast("You already have 16 totems! Break one to place another.");
+            self.toast("You have 16 totems. Break one to put down a new one.");
+            return;
+        }
+        // Grass and flowers make way: what is put down goes where the player points (#364).
+        let on = self.target;
+        let below = self.block_at(IVec3 { y: on.y - 1, ..on });
+        let grass = matches!(self.block_at(on), 36 | 37 | 38 | 41) && Self::solid_block(below);
+        if grass && (36..=47).contains(&pb) {
+            return; // a flower on a flower would only use one up
+        }
+        let mut place = sparks.unwrap_or(if grass { on } else { self.place });
+        if torch && self.voxel_in_player_box(place) {
+            match self.beside_the_player(place) {
+                Some(p) => place = p,
+                None => return self.toast("There is no room for a torch here."),
+            }
+        }
+        if let Some(why) = self.keep_this_torch(place).filter(|_| torch) {
+            self.toast(why);
             return;
         }
         let solid = !(pb == AIR || pb == WATER || (36..=47).contains(&pb));
         if self.mode == bf_game_mode::BF_MODE_SURVIVAL
             && solid
-            && self.voxel_in_player_box(self.place)
+            && self.voxel_in_player_box(place)
         {
             return;
         }
-        if self.mode == bf_game_mode::BF_MODE_SURVIVAL {
+        // A torch for something on the way to the next village is not used up: a child gets there
+        // with all eight.
+        let paid = self.mode == bf_game_mode::BF_MODE_SURVIVAL && !(torch && self.sleeping_thing(place).is_some());
+        if paid {
             let removed = self.inv.as_mut().unwrap().remove_item(sel.item, 1);
             if !removed {
                 return;
             }
         }
-        let place = self.place;
+        self.paying = if paid { sel.item } else { 0 };
         self.set_block_internal(place, pb);
+        self.paying = 0;
         // #182 placing a warp totem registers a named map marker.
         if pb == crate::world::WARP_TOTEM {
             self.note_totem_placed(place);
@@ -182,7 +206,7 @@ impl<'c> World<'c> {
         }
         self.fx(1, place, 0);
         let pbname = self.block_name(pb);
-        if pbname == "torch" {
+        if torch {
             // #308 quest progress and Grey restoration both require the torch to
             // actually be around a settlement, matching the objective's wording.
             if self.note_village_torch(place) {
@@ -192,15 +216,21 @@ impl<'c> World<'c> {
             self.notify_quest("place_block", &pbname);
         }
         // Glow blocks and ancient beacons remain direct wilderness restorers.
-        if pb == self.glow_id || (self.beacon_id != 0 && pb == self.beacon_id) {
+        if self.lights_up_land(pb) {
             self.notify_quest("light_beacon", &pbname);
             let rc = Self::to_chunk(place);
             if self.region_sat(rc) < 0.99 {
                 self.regions_restored += 1;
                 self.notify_quest("restore_region", "dim_barrens");
             }
-            self.restore_region(rc);
+            if !self.asks_the_host() {
+                self.restore_region(rc); // or else the host does it, for everyone
+            }
         }
+    }
+
+    pub(super) fn lights_up_land(&self, b: BlockId) -> bool {
+        b == self.glow_id || (self.beacon_id != 0 && b == self.beacon_id)
     }
 
     pub(super) fn break_block(&mut self, t: IVec3) {
@@ -249,7 +279,8 @@ impl<'c> World<'c> {
             // debris and enters the inventory on collection (debris.rs), which
             // is also where fx(7) + the collect_item quest notify now fire.
             self.spawn_debris_burst(t, broken, drop);
-            self.set_block_internal(t, AIR);
+            // A guest who breaks a chest has told the host already.
+            self.set_block_remote(t, AIR, broken == CHEST && self.asks_the_host());
             // Doors are one logical object even though the world stores vertical cells.
             // Clear the whole contiguous run so old odd states cannot leave a lone half.
             if broken == 33 || broken == 50 {

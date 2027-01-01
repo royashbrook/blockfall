@@ -267,6 +267,15 @@ final class GameAudio {
         node.play()
     }
 
+    /// #364 the note of the n-th torch in a grey village, 1 to 7: they climb. With the 8th the
+    /// village wakes, and that is a whole tune.
+    func playTorch(_ n: Int) {
+        guard sfxEnabled, isReady, let engine, engine.isRunning, n > 0, n <= wakeTunes.count else { return }
+        let node = idleSfxNode()
+        node.scheduleBuffer(wakeTunes[n - 1], completionHandler: nil)
+        node.play()
+    }
+
     // Footstep for a terrain class (0 soft, 1 hard, 2 sand, 3 snow, 4 wood). Alternates a
     // small left/right pan so a walk reads as a gait rather than one repeated tap.
     func playStep(_ cls: Int) {
@@ -3765,6 +3774,35 @@ final class GameAudio {
         sfxBuffers[.hurt]          = makeHurtBuffer()
         // Build per-material break buffers
         buildBreakMaterialBuffers()
+        wakeTunes = makeWakeTunes()
+    }
+
+    /// #364 seven single notes, the tune they lead up to, and a short one for the small things on
+    /// the way to the next village, from the same voices as the music.
+    private(set) var wakeTunes: [AVAudioPCMBuffer] = []
+    func makeWakeTunes() -> [AVAudioPCMBuffer] {
+        let c4: Float = 261.63, f4: Float = 349.23, g4: Float = 392.00, a4: Float = 440.00
+        let c5: Float = 523.25, d5: Float = 587.33, e5: Float = 659.25, g5: Float = 783.99, a5: Float = 880.00
+        let b5: Float = 987.77, c6: Float = 1046.50, d6: Float = 1174.66, e6: Float = 1318.51
+        func voice(_ notes: [(Float, Float)], _ shape: OscShape, _ vol: Float) -> AVAudioPCMBuffer? {
+            buildSectionedVoice(sections: [SectionSpec(notes: notes.map { MusicalNote(hz: $0.0, dur: $0.1 * 0.92, gap: $0.1 * 0.08) },
+                                                       volScale: 1)], shape: shape, baseVol: vol)
+        }
+        func together(_ voices: [AVAudioPCMBuffer?]) -> AVAudioPCMBuffer? {
+            let sum = Voices(self)
+            voices.compactMap { $0 }.forEach(sum.append)
+            return sum.done.first
+        }
+        let climb = [c5, d5, e5, g5, a5, b5, c6]
+        let single = climb.map { hz in together([voice([(hz, 0.55)], .sine, 0.34), voice([(hz / 2, 0.55)], .triangle, 0.14)]) }
+        let melody: [(Float, Float)] = [(g5, 0.2), (a5, 0.2), (c6, 0.4), (e6, 0.4), (d6, 0.2), (c6, 0.2), (d6, 0.6),
+                                        (a5, 0.2), (c6, 0.2), (d6, 0.4), (c6, 0.2), (a5, 0.2), (g5, 0.4), (c6, 1.4)]
+        let under: [(Float, Float)] = [(c5, 0.8), (g4, 0.8), (a4, 0.6), (f4, 0.6), (g4, 0.8), (e5, 1.6)]
+        let bass: [(Float, Float)] = [(c4 / 2, 0.8), (g4 / 4, 0.8), (f4 / 4, 1.2), (g4 / 4, 0.8), (c4 / 2, 1.6)]
+        let tune = together([voice(melody, .triangle, 0.40), voice(under, .sine, 0.20), voice(bass, .triangle, 0.22)])
+        let short = together([voice([(g5, 0.14), (c6, 0.14), (e6, 0.14), (d6, 0.14), (e6, 0.5)], .triangle, 0.36),
+                              voice([(c5, 0.28), (g4, 0.28), (c5, 0.5)], .sine, 0.18)])
+        return (single + [tune, short]).compactMap { $0 }
     }
 
     // MARK: Pitch-variant pre-render

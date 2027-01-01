@@ -22,7 +22,7 @@ impl<'c> World<'c> {
 
     /// Canonical block position (x/z wrapped, y untouched).
     #[inline]
-    pub(super) fn canon_block(w: IVec3) -> IVec3 {
+    pub(crate) fn canon_block(w: IVec3) -> IVec3 {
         IVec3 {
             x: Self::wrap_block(w.x),
             y: w.y,
@@ -93,12 +93,18 @@ impl<'c> World<'c> {
         }
     }
 
-    pub(super) fn to_chunk(w: IVec3) -> ChunkCoord {
+    pub(crate) fn to_chunk(w: IVec3) -> ChunkCoord {
         ChunkCoord {
             x: Self::floordiv(w.x, KCHUNK_DIM),
             y: Self::floordiv(w.y, KCHUNK_DIM),
             z: Self::floordiv(w.z, KCHUNK_DIM),
         }
+    }
+
+    /// Is this chunk in the land around the player that is loaded?
+    pub(super) fn is_near(&self, cc: ChunkCoord) -> bool {
+        let near = |a: i32, b: i32| Self::wrap_signed_chunk(a - b).abs() <= self.stream_active_r;
+        near(cc.x, self.last_center.x) && near(cc.z, self.last_center.z)
     }
 
     pub(super) fn player_voxel(&self) -> IVec3 {

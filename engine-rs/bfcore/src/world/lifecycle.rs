@@ -1,6 +1,7 @@
 use super::*;
 
 impl<'c> World<'c> {
+    /// Beside the nearest city: home in worlds from before #364.
     pub(super) fn home_column(seed: u64) -> (i32, i32) {
         const SEA_LEVEL: i32 = 6;
         const SPAWN_STEP: i32 = 8;
@@ -71,6 +72,16 @@ impl<'c> World<'c> {
             dirty: HashSet::new(),
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
+            first_village: None,
+            trail: Default::default(),
+            next_village: None,
+            patches: Vec::new(),
+            waves: Vec::new(),
+            colour_here: 1.0,
+            sparkle: 0.0,
+            sparks_at: None,
+            host_told: false,
+            places_waiting: None,
             edited: HashSet::new(),
             gen_queue: Vec::new(),
             last_center: ChunkCoord { x: 0, y: 0, z: 0 },
@@ -127,6 +138,8 @@ impl<'c> World<'c> {
             villages: HashMap::new(),
             fortress_gate_animation: None,
             road_routes: Vec::new(),
+            home_city: None,
+            unpaved: Vec::new(),
             regrow_timer: 3.0,
             rng: 0x1234567,
             regions_restored: 0,
@@ -149,7 +162,11 @@ impl<'c> World<'c> {
             ach_done_count: 0,
             ach_toast: String::new(),
             ach_toast_timer: 0.0,
-            edit_cb: None,
+            toasts_next: Default::default(),
+            news_cb: None,
+            finds_told: HashSet::new(),
+            owed: Vec::new(),
+            paying: 0,
             fx_cb: None,
             step_timer: 0.0,
             remote_avatars: Vec::new(),
@@ -207,16 +224,7 @@ impl<'c> World<'c> {
         self.set_render_distance(chunks);
         self.recompute_stream_set();
     }
-    pub fn set_edit_callback(&mut self, cb: EditCb) {
-        self.edit_cb = Some(cb);
-    }
-    /// Remove the local-edit callback (co-op teardown: stop replicating edits).
-    pub fn clear_edit_callback(&mut self) {
-        self.edit_cb = None;
-    }
-    pub fn apply_remote_edit(&mut self, w: IVec3, b: BlockId) {
-        self.set_block_remote(w, b, true);
-    }
+
     pub fn set_extra(&mut self, x: &'c ContentExtra) {
         self.extra = Some(x);
     }
@@ -396,7 +404,7 @@ impl<'c> World<'c> {
         self.equipment = old.equipment;
         self.selected = old.selected;
         self.inv_open = old.inv_open;
-        self.edit_cb = old.edit_cb;
+        self.news_cb = old.news_cb;
         self.fx_cb = old.fx_cb;
         // The renderer re-uploads when this number changes, so it keeps counting.
         self.shadow.revision = old.shadow.revision;
@@ -407,10 +415,10 @@ impl<'c> World<'c> {
         self.save_dir = Some(dir.to_string());
     }
 
-    /// Step into a host's world. The player's own world is saved first; if that fails
-    /// they stay in it. From here until another world is made or loaded `save` writes
-    /// nothing, because what is on screen belongs to the host.
-    pub fn join_world(&mut self, seed: u64, mode: bf_game_mode) -> bool {
+    /// Step into a host's world, which may have begun grey (#364). The player's own world
+    /// is saved first; if that fails they stay in it. From here until another world is made or
+    /// loaded `save` writes nothing, because what is on screen belongs to the host.
+    pub fn join_world(&mut self, seed: u64, mode: bf_game_mode, began_grey: bool) -> bool {
         if let Some(dir) = self.save_dir.clone() {
             if !self.save(&dir) {
                 self.toast("Your world could not be saved, so you stayed.");
@@ -418,13 +426,40 @@ impl<'c> World<'c> {
             }
         }
         self.mode = mode;
-        self.init_world(seed); // deterministic: matches the host
+        self.make_world(seed, began_grey); // deterministic: matches the host
         self.guest = true;
         true
     }
 
-    // ---- M2: procedural spawn + streaming --------------------------------
+    /// A new world (#364): at the edge of a small grey village, with torches in hand.
+    pub fn new_world(&mut self, seed: u64) {
+        self.make_world(seed, true);
+        self.hand_over_torches();
+    }
+
+    /// A world as they began before #364: at home beside a city, with colour all around.
     pub fn init_world(&mut self, seed: u64) {
+        self.make_world(seed, false);
+    }
+
+    /// Eight in the first slot, which is in hand. What was there moves over.
+    fn hand_over_torches(&mut self) {
+        let torch = self.item_id_by_name("torch");
+        let Some(inv) = self.inv.as_mut().filter(|_| torch != 0) else { return };
+        let first = inv.get(0);
+        self.selected = 0;
+        if let Some(i) = (0..BF_HOTBAR_SLOTS).find(|&i| inv.get(i).item == torch) {
+            let torches = inv.get(i); // Creative has a stack of them
+            inv.set(i, first);
+            inv.set(0, torches);
+        } else {
+            inv.set(0, ItemStack { item: torch, count: 8, durability: 0xFFFF });
+            inv.add(first);
+        }
+    }
+
+    // ---- M2: procedural spawn + streaming --------------------------------
+    pub(super) fn make_world(&mut self, seed: u64, begins_grey: bool) {
         self.clear_world();
         self.seed = seed;
         if self.gen.is_none() {
@@ -441,7 +476,10 @@ impl<'c> World<'c> {
         // blocks). The scan is a one-time cheap height lookup per ring cell.
         // #248: HOME starts beside a city, with the older nearest-settlement and
         // dry-land fallbacks retained for defensive compatibility.
-        let (sx, sz) = Self::home_column(self.seed);
+        // #364: a new world begins at a grey village instead.
+        let start = begins_grey.then(|| worldgen::worldgen_start_place(seed)).flatten();
+        self.begin_at(start.map(|s| s.village));
+        let (sx, sz) = start.map_or_else(|| Self::home_column(seed), |s| s.at);
         // #256: the effective-complete HOME city owns a paved route from the
         // first generated frame; no synthetic raw tier is needed or persisted.
         self.rebuild_road_routes();
@@ -477,12 +515,18 @@ impl<'c> World<'c> {
         }
         // Eye 3.2 above the surface so the feet clear the top block.
         self.pos = V3::new(sx as f32 + 0.5, surface as f32 + 3.2, sz as f32 + 0.5);
+        if start.is_some() {
+            self.pos = self.open_ground(sx, sz, start.map_or(0.0, |s| s.yaw));
+        }
         self.spawn = self.pos;
         // #197: face NORTH on spawn (yaw pi => forward is -z; north is -z / map up),
         // so a fresh spawn reads "N" on the compass instead of the old 0.6 (SE).
-        self.yaw = std::f32::consts::PI;
+        self.yaw = start.map_or(std::f32::consts::PI, |s| s.yaw);
         self.pitch = -0.25;
-        self.restore_homeland(sx, sz);
+        if start.is_none() {
+            self.restore_homeland(sx, sz);
+        }
+        self.colour_here = self.colour_at(self.pos.x, self.pos.z);
         self.last_center = Self::to_chunk(IVec3 {
             x: Self::ifloor(self.pos.x),
             y: Self::ifloor(self.pos.y),
@@ -495,7 +539,8 @@ impl<'c> World<'c> {
         // #233: anchor the movement sweep at spawn so even the first hop away
         // reveals its whole path.
         self.last_reveal_pos = Some((Self::wrap_block(sx), Self::wrap_block(sz)));
-        self.start_quest(0);
+        self.start_quest(self.first_quest());
+        self.follow_villages();
         self.ensure_clear_spawn();
     }
 

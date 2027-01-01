@@ -31,18 +31,11 @@ final class RoomySwitch: UISwitch {
     }
 }
 
-final class PauseOverlay: UIView {
-    var onResume: (() -> Void)?
-    var onMode: (() -> Void)?
-    var onHost: (() -> Void)?
-    var onJoin: (() -> Void)?
-    var onTouchSize: ((TouchControlSize) -> Void)?
-    var onWorlds: (() -> Void)?
-    var onGraphics: (() -> Void)?
-
-    private let status = UILabel()
+/// A card in the middle of a darkened game. It is as big as it likes or as the window allows,
+/// and then it scrolls.
+class CardOverlay: UIView {
+    let stack = UIStackView()
     private var top = NSLayoutConstraint()
-    private let touchSize = UISegmentedControl(items: TouchControlSize.allCases.map(\.title))
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -55,6 +48,133 @@ final class PauseOverlay: UIView {
         card.layer.borderWidth = 3
         card.layer.borderColor = UIColor(red: 0.96, green: 0.72, blue: 0.28, alpha: 1).cgColor
         addSubview(card)
+
+        stack.axis = .vertical
+        stack.alignment = .fill
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(scroll)
+        scroll.addSubview(stack)
+        let wanted = [
+            card.widthAnchor.constraint(equalToConstant: 480),
+            scroll.heightAnchor.constraint(equalTo: stack.heightAnchor, constant: 52),
+        ]
+        // Below what the texts insist on (750), or they would be squashed instead of scrolling.
+        for constraint in wanted { constraint.priority = .init(700) }
+        let safe = safeAreaLayoutGuide
+        let middle = card.centerYAnchor.constraint(equalTo: safe.centerYAnchor)
+        middle.priority = .init(700)
+        top = card.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 8)
+
+        NSLayoutConstraint.activate(wanted + [
+            card.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            middle,
+            top,
+            card.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
+            card.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -16),
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: card.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -44),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 26),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -26),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        top.constant = max(8, windowButtons.height + 4)
+        super.layoutSubviews()
+    }
+
+    func makeButton(_ title: String, color: UIColor, size: CGFloat = 17, height: CGFloat = 48) -> UIButton {
+        let button = UIButton(type: .system)
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.baseBackgroundColor = color
+        config.baseForegroundColor = .white
+        config.cornerStyle = .large
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = .boldSystemFont(ofSize: size)
+            return outgoing
+        }
+        button.configuration = config
+        button.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return button
+    }
+}
+
+/// Play Together (#359): big plain words that say how it stands, and the one or two things to
+/// do now. What they are comes from PlayTogether, which the Mac shares.
+final class TogetherOverlay: CardOverlay {
+    var onClose: (() -> Void)?
+    var together: PlayTogether?
+    private let words = UILabel()
+    private var buttons: [UIButton] = []
+    private var shown = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let title = UILabel()
+        title.text = "Play Together"
+        title.textColor = UIColor(red: 1, green: 0.78, blue: 0.30, alpha: 1)
+        title.font = .boldSystemFont(ofSize: 30)
+        title.textAlignment = .center
+        words.textColor = .white
+        words.font = .systemFont(ofSize: 20, weight: .medium)
+        words.textAlignment = .center
+        words.numberOfLines = 0
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(words)
+        stack.setCustomSpacing(20, after: words)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func refresh() {
+        guard let together else { return }
+        let choices = together.choices
+        let now = together.words + choices.map(\.title).joined()
+        guard now != shown else { return }
+        shown = now
+        words.text = together.words
+        buttons.forEach { $0.removeFromSuperview() }
+        buttons = choices.map { choice in
+            let button = makeButton(choice.title, color: UIColor(red: 0.10, green: 0.42, blue: 0.23, alpha: 1), size: 22, height: 64)
+            button.addAction(UIAction { _ in choice.act() }, for: .touchUpInside)
+            return button
+        }
+        let back = makeButton("Back", color: UIColor(red: 0.32, green: 0.35, blue: 0.43, alpha: 1))
+        back.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
+        buttons.append(back)
+        buttons.forEach(stack.addArrangedSubview)
+    }
+}
+
+final class PauseOverlay: CardOverlay {
+    var onResume: (() -> Void)?
+    var onMode: (() -> Void)?
+    var onTogether: (() -> Void)?
+    var onTouchSize: ((TouchControlSize) -> Void)?
+    var onWorlds: (() -> Void)?
+    var onGraphics: (() -> Void)?
+
+    private let status = UILabel()
+    private let touchSize = UISegmentedControl(items: TouchControlSize.allCases.map(\.title))
+    private lazy var worlds = makeButton("Save & Choose World", color: UIColor(red: 0.42, green: 0.45, blue: 0.54, alpha: 1))
+    /// A friend's world is not saved here, and home is one step away.
+    var visiting = false {
+        didSet { worlds.configuration?.title = visiting ? "Go Home" : "Save & Choose World" }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
 
         let title = UILabel()
         title.text = "Blockfall is paused"
@@ -91,96 +211,29 @@ final class PauseOverlay: UIView {
         status.textAlignment = .center
         status.numberOfLines = 0
 
-        let resume = makeButton("Resume", color: UIColor(red: 0.20, green: 0.64, blue: 0.42, alpha: 1))
+        let resume = makeButton("Resume", color: UIColor(red: 0.20, green: 0.64, blue: 0.42, alpha: 1), height: 52)
         resume.addTarget(self, action: #selector(resumeTapped), for: .touchUpInside)
         let mode = makeButton("Toggle Creative / Survival", color: UIColor(red: 0.25, green: 0.50, blue: 0.84, alpha: 1))
         mode.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
-        let host = makeButton("Host Family Game", color: UIColor(red: 0.56, green: 0.36, blue: 0.76, alpha: 1))
-        host.addTarget(self, action: #selector(hostTapped), for: .touchUpInside)
-        let join = makeButton("Join Nearby Game", color: UIColor(red: 0.78, green: 0.48, blue: 0.22, alpha: 1))
-        join.addTarget(self, action: #selector(joinTapped), for: .touchUpInside)
+        let together = makeButton("Play Together", color: UIColor(red: 0.56, green: 0.36, blue: 0.76, alpha: 1), height: 52)
+        together.addTarget(self, action: #selector(togetherTapped), for: .touchUpInside)
         let graphics = makeButton("Visual Settings", color: UIColor(red: 0.20, green: 0.56, blue: 0.64, alpha: 1))
         graphics.addTarget(self, action: #selector(graphicsTapped), for: .touchUpInside)
-        let worlds = makeButton("Save & Choose World", color: UIColor(red: 0.42, green: 0.45, blue: 0.54, alpha: 1))
         worlds.addTarget(self, action: #selector(worldsTapped), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [
-            title, instructions, touchSizeRow, resume, mode, host, join, graphics, worlds, status,
-        ])
-        stack.axis = .vertical
-        stack.alignment = .fill
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        // The card is as big as it likes or as the window allows, and then it scrolls.
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(scroll)
-        scroll.addSubview(stack)
-        let wanted = [
-            card.widthAnchor.constraint(equalToConstant: 480),
-            scroll.heightAnchor.constraint(equalTo: stack.heightAnchor, constant: 52),
-        ]
-        // Below what the texts insist on (750), or they would be squashed instead of scrolling.
-        for constraint in wanted { constraint.priority = .init(700) }
-        let safe = safeAreaLayoutGuide
-        let middle = card.centerYAnchor.constraint(equalTo: safe.centerYAnchor)
-        middle.priority = .init(700)
-        top = card.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 8)
-
-        NSLayoutConstraint.activate(wanted + [
-            card.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            middle,
-            top,
-            card.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
-            card.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -16),
-            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: card.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -44),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 26),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -26),
-            resume.heightAnchor.constraint(equalToConstant: 52),
-            mode.heightAnchor.constraint(equalToConstant: 48),
-            host.heightAnchor.constraint(equalToConstant: 48),
-            join.heightAnchor.constraint(equalToConstant: 48),
-            graphics.heightAnchor.constraint(equalToConstant: 48),
-            worlds.heightAnchor.constraint(equalToConstant: 48),
-        ])
+        [title, instructions, touchSizeRow, resume, together, mode, graphics, worlds, status]
+            .forEach(stack.addArrangedSubview)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func layoutSubviews() {
-        top.constant = max(8, windowButtons.height + 4)
-        super.layoutSubviews()
-    }
 
     func showStatus(_ message: String) {
         status.text = message
     }
 
-    private func makeButton(_ title: String, color: UIColor) -> UIButton {
-        let button = UIButton(type: .system)
-        var config = UIButton.Configuration.filled()
-        config.title = title
-        config.baseBackgroundColor = color
-        config.baseForegroundColor = .white
-        config.cornerStyle = .large
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .boldSystemFont(ofSize: 17)
-            return outgoing
-        }
-        button.configuration = config
-        return button
-    }
-
     @objc private func resumeTapped() { onResume?() }
     @objc private func modeTapped() { onMode?() }
-    @objc private func hostTapped() { onHost?() }
-    @objc private func joinTapped() { onJoin?() }
+    @objc private func togetherTapped() { onTogether?() }
     @objc private func graphicsTapped() { onGraphics?() }
     @objc private func worldsTapped() { onWorlds?() }
     @objc private func touchSizeChanged() {

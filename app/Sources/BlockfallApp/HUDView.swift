@@ -130,6 +130,13 @@ final class HUDView: NSView {
         if changed { needsDisplay = true }
     }
 
+    /// #364 what to press next, while the next torch goes somewhere close by.
+    var torchStep: TorchStep? {
+        guard villageView?.present == 2 else { return nil }
+        let items = withUnsafeBytes(of: hud.hotbar) { $0.bindMemory(to: bf_hud_slot.self).map(\.item) }
+        return TorchStep(hotbar: items, selected: Int(hud.selected_slot))
+    }
+
     // --- #29: FPS counter ---
     // Derived purely from the time between draw(_:) calls (the renderer already
     // drives one redraw per frame), so no timer is added. We keep an exponential
@@ -357,6 +364,20 @@ final class HUDView: NSView {
         let label:    String    // player, creature objective, or local artisan
     }
     private var peers: [PeerMarker] = []
+
+    /// #359 how playing together stands, while there is something to wait for.
+    var togetherNote = "" { didSet { if togetherNote != oldValue { needsDisplay = true } } }
+    private func drawTogetherNote(in b: NSRect) {
+        guard !togetherNote.isEmpty else { return }
+        let text = NSAttributedString(string: togetherNote, attributes: [
+            .font: NSFont.boldSystemFont(ofSize: fs(16)), .foregroundColor: NSColor.white])
+        let size = text.size()
+        // Under the place of the other messages.
+        let at = NSPoint(x: b.midX - size.width / 2, y: b.maxY - 112 - size.height)
+        NSColor(red: 0.10, green: 0.14, blue: 0.10, alpha: 0.82).setFill()
+        NSBezierPath(roundedRect: NSRect(origin: at, size: size).insetBy(dx: -14, dy: -6), xRadius: 10, yRadius: 10).fill()
+        text.draw(at: at)
+    }
 
     // Renderer pushes the per-frame peer list. We always request a repaint when
     // peers are present (or were present last frame) so markers/arrows track the
@@ -668,6 +689,8 @@ final class HUDView: NSView {
         // inventory / quest log, so the backslash key always gives feedback). Set by
         // the Renderer AFTER the captured frame, so it never appears in the saved PNG.
         drawScreenshotFlash(in: b)
+        // On top of whatever is drawn below.
+        defer { drawTogetherNote(in: b) }
         drawSpeedNote(in: b)
 
         // #109 the chest panel replaces the in-world HUD while a chest is open. It is
@@ -854,7 +877,7 @@ final class HUDView: NSView {
         // Sits under the quest panel when a quest is active so they don't
         // overlap; otherwise tucks into the top-left corner. Compact: a coord
         // line + a cardinal direction badge.
-        do {
+        if torchStep == nil {   // #364: at first only what matters for the village
             let xi = Int(playerX.rounded())
             let yi = Int(playerY.rounded())
             let zi = Int(playerZ.rounded())
@@ -887,7 +910,7 @@ final class HUDView: NSView {
         // labels. Lines: game mode (coloured), FPS, weather, the Grey indicator,
         // and the biome. The box is sized to the widest line and anchored to the
         // top-right with a margin so it never overlaps the top-left quest panel.
-        drawStatusBox(in: b)
+        if torchStep == nil { drawStatusBox(in: b) }
 
         // Always-visible hints (bottom-right) so kids discover the helpers:
         // the Guide companion (G) and the new quest log (#42, L). Stacked.
@@ -896,9 +919,23 @@ final class HUDView: NSView {
             .foregroundColor: NSColor.white.withAlphaComponent(0.8),
             .strokeColor: NSColor.black.withAlphaComponent(0.8), .strokeWidth: -3.0,
         ] }
-        let ghAttrs = hintAttrsFor(fs(12))
-        let guideHint = "❓ Stuck? Press G for the Guide"
-        let questHint = "📜 Press L for the Quest Log"
+        var ghAttrs = hintAttrsFor(fs(12))
+        var guideHint = "❓ Stuck? Press G for the Guide"
+        var questHint = "📜 Press L for the Quest Log"
+        // While a village is to be woken these say which buttons that takes, bigger (#364).
+        if let step = torchStep {
+            ghAttrs = hintAttrsFor(fs(16))
+            guideHint = "Walk: W A S D    Jump: Space    Look: mouse"
+            switch step {
+            case .place: questHint = "Put down a torch: right mouse button"
+            case .hold(let slot): questHint = "Hold your torches: press \(slot + 1)"
+            case .make: questHint = "Make more torches: press E"
+            }
+        } else if villageView?.present == 3 {
+            ghAttrs = hintAttrsFor(fs(16))
+            guideHint = "Walk: W A S D     Jump: Space"
+            questHint = "Go to the gold marker"
+        }
         // #194: bottom-LEFT so they never sit under the corner minimap (#187).
         let qhSz = (questHint as NSString).size(withAttributes: ghAttrs)
         (questHint as NSString).draw(at: NSPoint(x: 14, y: 14), withAttributes: ghAttrs)
@@ -918,15 +955,19 @@ final class HUDView: NSView {
                 .foregroundColor: NSColor(red: 1.0, green: 0.86, blue: 0.30, alpha: 1),
                 .strokeColor: NSColor.black, .strokeWidth: -3.0,
             ]
-            let sz = (toast as NSString).size(withAttributes: attrs)
+            // In as many lines as it takes: a message is never cut off (#364).
+            let text = NSAttributedString(string: toast, attributes: attrs)
+            let sz = text.boundingRect(with: NSSize(width: max(200, min(620 * hudScale, b.width - 80)), height: .greatestFiniteMagnitude),
+                                       options: .usesLineFragmentOrigin).size
             let pad: CGFloat = 16
-            let bx = b.midX - sz.width/2 - pad, by = b.maxY - 96
+            let bx = b.midX - sz.width/2 - pad, by = b.maxY - 72 - sz.height
             let bg = NSRect(x: bx, y: by - 6, width: sz.width + pad*2, height: sz.height + 12)
             NSColor(red: 0.10, green: 0.14, blue: 0.10, alpha: 0.82).setFill()
             NSBezierPath(roundedRect: bg, xRadius: 10, yRadius: 10).fill()
             NSColor(red: 1.0, green: 0.86, blue: 0.30, alpha: 0.8).setStroke()
             let bp = NSBezierPath(roundedRect: bg, xRadius: 10, yRadius: 10); bp.lineWidth = 2; bp.stroke()
-            (toast as NSString).draw(at: NSPoint(x: b.midX - sz.width/2, y: by), withAttributes: attrs)
+            text.draw(with: NSRect(x: b.midX - sz.width/2, y: by, width: ceil(sz.width), height: sz.height),
+                      options: .usesLineFragmentOrigin)
         }
 
         // #95 living-villages donation panel (only when standing near a village).
@@ -936,7 +977,7 @@ final class HUDView: NSView {
     // #95: a compact bottom-center panel showing the nearest village's tier, what the
     // next villager wants, and a progress bar. Hidden when no village is in range.
     private func drawVillagePanel(in b: NSRect) {
-        guard let v = villageView, v.present != 0 else { return }
+        guard let v = villageView, v.present == 1 else { return }   // 2: first it has to wake (#364)
         // Read the requested item name (a C char[16]).
         let want = withUnsafeBytes(of: v.want) { raw -> String in
             String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
@@ -944,23 +985,23 @@ final class HUDView: NSView {
         let tierName: String
         switch v.tier {
         case 0: tierName = "Village"
-        case 1: tierName = "Walled Village"
+        case 1: tierName = "Village with a wall"
         case 2: tierName = "Town"
         default: tierName = "City"
         }
-        // Headline + the build and light-ward hints.
-        let title = "\(tierName)  ·  Tier \(v.tier)/3"
+        // Headline + what to bring, and the torches.
+        let title = tierName
         let hint: String
         switch want {
-        case "wood":  hint = "Bring the Woodcutter LOGS for the wall"
-        case "stone": hint = "Bring the Stone Mason STONE to reinforce it"
-        case "iron":  hint = "Bring the Blacksmith IRON for the gate + lamps"
-        case "garrison": hint = "Bring the Blacksmith 32 IRON for the Fortress Garrison"
-        default:      hint = "⚔ Fortress sanctuary — gates and garrison secure every street"
+        case "wood":  hint = "Bring the woodcutter logs"
+        case "stone": hint = "Bring the stone mason stone"
+        case "iron":  hint = "Bring the blacksmith iron"
+        case "garrison": hint = "Bring the blacksmith 32 iron"
+        default:      hint = "⚔ Your castle! Nothing bad can come in"
         }
         let ward = v.ward_active != 0
-            ? "✦ Light ward shining — streets restored"
-            : "Light ward: \(v.lights)/8 nearby torches"
+            ? "✦ Awake"
+            : "\(v.lights) of 8 torches"
         // Progress fraction: wood tier uses wall cells; later tiers use the resource count.
         let frac: CGFloat
         if v.tier <= 1 && v.wood_cells < v.wood_total {
@@ -994,9 +1035,10 @@ final class HUDView: NSView {
         let barH: CGFloat = 8
         let w = max(max(tSz.width, hSz.width), wSz.width) + pad * 2
         let h = tSz.height + hSz.height + wSz.height + barH + 20
-        let bx = b.midX - w / 2
-        let by: CGFloat = 92   // sit just above the hotbar
-        let box = NSRect(x: bx, y: by, width: w, height: h)
+        // Above the bar, the name of what is in hand, the hearts and the air bubbles. Where big
+        // texts leave no room between those and what the crosshair points at: on the left.
+        var box = NSRect(x: b.midX - w / 2, y: 24 + (48 + 34 + 36) * hudScale, width: w, height: h)
+        if box.maxY > b.midY - 34 * hudScale { box.origin = NSPoint(x: 12, y: b.midY - h / 2) }
         NSColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 0.82).setFill()
         NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10).fill()
         NSColor(red: 0.96, green: 0.86, blue: 0.40, alpha: 0.7).setStroke()
@@ -1079,7 +1121,7 @@ final class HUDView: NSView {
             lines.append(StatusLine(text: "⬛ The Grey",
                                     color: NSColor(white: 0.62, alpha: 1.0), bold: true))
         } else {
-            lines.append(StatusLine(text: "🌈 Restored",
+            lines.append(StatusLine(text: "🌈 In color",
                                     color: NSColor.white.withAlphaComponent(0.85), bold: false))
         }
 

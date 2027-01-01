@@ -283,6 +283,12 @@ impl RoadRoute {
         Some(if a <= b { (a, b) } else { (b, a) })
     }
 
+    /// Is this the road that `new` makes between these two?
+    fn leads(&self, from: (i32, i32), target: (i32, i32)) -> bool {
+        let to = (from.0 + nearest_delta(target.0 - from.0), from.1 + nearest_delta(target.1 - from.1));
+        self.settlement_from == Some(from) && self.settlement_to == Some(to)
+    }
+
     fn caravan_max_progress(&self) -> u32 {
         self.profile.len().saturating_sub(1) as u32 * CARAVAN_FP
     }
@@ -524,11 +530,7 @@ impl RoadRoute {
 
 impl<'c> World<'c> {
     pub(super) fn rebuild_road_routes(&mut self) {
-        let old_states: Vec<CaravanRouteState> = self
-            .road_routes
-            .iter()
-            .filter_map(RoadRoute::caravan_state)
-            .collect();
+        let mut old = std::mem::take(&mut self.road_routes);
         let mut developed = std::collections::BTreeMap::<(i32, i32), u8>::new();
         for &anchor in self.villages.keys() {
             let tier = self.effective_village_tier(anchor.0, anchor.1);
@@ -538,8 +540,12 @@ impl<'c> World<'c> {
         }
         // #248 HOME is always a procedural city and therefore complete even
         // though its raw village tier is intentionally not persisted.
-        if let Some((_typ, ax, az)) = worldgen::worldgen_city_near(0, 0, 4096, self.seed) {
-            developed.insert((ax, az), 3);
+        // Looking for it takes a twentieth of a second, and it never moves.
+        let home = *self.home_city.get_or_insert_with(|| {
+            worldgen::worldgen_city_near(0, 0, 4096, self.seed).map(|(_typ, ax, az)| (ax, az))
+        });
+        if let Some(anchor) = home {
+            developed.insert(anchor, 3);
         }
         // A discovered procedural city joins the road network without adding a
         // save field: visited anchors already live in map.dat and class is derived.
@@ -568,22 +574,14 @@ impl<'c> World<'c> {
                 .and_modify(|old| *old = (*old).max(tier))
                 .or_insert(tier);
         }
-        let mut routes: Vec<RoadRoute> = links
+        // Finding the way takes long, and only depends on where the ends are.
+        self.road_routes = links
             .into_iter()
-            .map(|((from, to), tier)| RoadRoute::new(from, to, tier, self.seed))
+            .map(|((from, to), tier)| match old.iter().position(|route| route.leads(from, to)) {
+                Some(i) => RoadRoute { tier: tier.clamp(2, 3), ..old.swap_remove(i) },
+                None => RoadRoute::new(from, to, tier, self.seed),
+            })
             .collect();
-        for route in &mut routes {
-            if let Some(key) = route.route_key() {
-                if let Some(state) = old_states
-                    .iter()
-                    .copied()
-                    .find(|state| (state.from, state.to) == key)
-                {
-                    route.restore_caravan_state(state);
-                }
-            }
-        }
-        self.road_routes = routes;
     }
 
     pub(super) fn caravan_route_states(&self) -> Vec<CaravanRouteState> {
@@ -900,42 +898,62 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn refresh_resident_roads(&mut self) {
+        self.refresh_roads_soon();
+        self.pave(f32::INFINITY);
+    }
+
+    /// The same over the next frames, the nearest first: it takes a tenth of a second.
+    pub(super) fn refresh_roads_soon(&mut self) {
         let mut columns = HashSet::new();
         for route in &self.road_routes {
             route.affected_chunk_columns(&mut columns);
         }
-        for (cx, cz) in columns {
-            // One player edit protects the entire vertical column. Otherwise a road
-            // fill generated in an adjacent Y chunk could bridge over that saved edit.
-            if (CY_MIN..=CY_MAX).any(|cy| {
-                self.edited.contains(&ChunkCoord {
-                    x: cx,
-                    y: cy,
-                    z: cz,
-                })
-            }) {
+        self.unpaved = columns.into_iter().filter(|&(x, z)| {
+            (CY_MIN..=CY_MAX).any(|y| self.store.is_resident(ChunkCoord { x, y, z }))
+        }).collect();
+        let here = self.last_center;
+        self.unpaved.sort_by_key(|&(x, z)| std::cmp::Reverse(Self::dist2(ChunkCoord { x, y: here.y, z }, here)));
+    }
+
+    /// Put the roads into the land that waits for them, for so many milliseconds.
+    pub(super) fn pave(&mut self, ms: f32) {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f32() * 1000.0 < ms {
+            let Some(column) = self.unpaved.pop() else { return };
+            self.pave_column(column);
+        }
+    }
+
+    /// Before somebody changes a block here, so it does not matter who was first.
+    pub(super) fn pave_first(&mut self, cc: ChunkCoord) {
+        if let Some(i) = self.unpaved.iter().position(|&column| column == (cc.x, cc.z)) {
+            let column = self.unpaved.remove(i);
+            self.pave_column(column);
+        }
+    }
+
+    fn pave_column(&mut self, (x, z): (i32, i32)) {
+        // One player edit protects the entire vertical column. Otherwise a road
+        // fill generated in an adjacent Y chunk could bridge over that saved edit.
+        if (CY_MIN..=CY_MAX).any(|y| self.edited.contains(&ChunkCoord { x, y, z })) {
+            return;
+        }
+        for y in CY_MIN..=CY_MAX {
+            let cc = ChunkCoord { x, y, z };
+            let Some(mut chunk) = self.store.get(cc).cloned() else {
                 continue;
-            }
-            for cy in CY_MIN..=CY_MAX {
-                let cc = ChunkCoord {
-                    x: cx,
-                    y: cy,
-                    z: cz,
-                };
-                let Some(mut chunk) = self.store.get(cc).cloned() else {
-                    continue;
-                };
-                if self.apply_roads_to_chunk(cc, &mut chunk) {
-                    self.store.insert(chunk);
-                    self.dirty_chunk_and_resident_neighbours(cc);
-                    self.shadow.refill_cols.insert((cc.x, cc.z));
-                }
+            };
+            if self.apply_roads_to_chunk(cc, &mut chunk) {
+                self.store.insert(chunk);
+                self.dirty_chunk_and_resident_neighbours(cc);
+                self.shadow.refill_cols.insert((cc.x, cc.z));
             }
         }
     }
 
     pub fn debug_set_village_tier(&mut self, ax: i32, az: i32, tier: u8) {
         self.promote_village(ax, az, tier);
+        self.pave(f32::INFINITY);
     }
 
     pub fn debug_road_route_count(&self) -> usize {
