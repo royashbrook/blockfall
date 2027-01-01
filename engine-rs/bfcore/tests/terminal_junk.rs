@@ -67,9 +67,10 @@ fn opens_again(g: Game, dir: &str, house: (i32, i32, i32), what: &str) -> Game {
     g
 }
 
-fn build(g: &Game) -> (i32, i32, i32) {
+/// Something of the player's, so far east of home.
+fn build(g: &Game, far: i32) -> (i32, i32, i32) {
     let home = g.w().map_markers()[0].pos;
-    let at = (home.x, home.y + 40, home.z);
+    let at = ((home.x + far) & 32767, home.y + 40, home.z);
     g.w().debug_edit(at.0, at.1, at.2, BRICK);
     at
 }
@@ -78,7 +79,7 @@ fn build(g: &Game) -> (i32, i32, i32) {
 #[test]
 fn every_number_at_its_wildest() {
     let (mut g, dir) = made("wildest");
-    let house = build(&g);
+    let house = build(&g, 3000); // the player in this test digs, and would dig it out
     let more = std::env::var("BF_LINES").is_ok();
     let mut slow = Vec::new();
     let mut names: Vec<(String, f64, f64)> = TABLE.iter().map(|n| (n.name.to_string(), n.least, n.most)).collect();
@@ -156,7 +157,7 @@ fn line(dice: &mut Dice, words: &[String]) -> String {
 fn random_lines_by_the_thousand() {
     let lines = std::env::var("BF_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
     let (mut g, dir) = made("junk");
-    let house = build(&g);
+    let house = build(&g, 0);
     let mut words = g.w().terminal_complete("").1;
     words.retain(|w| w != "crash"); // it would work
     let commands = words.clone();
