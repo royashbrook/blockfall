@@ -339,7 +339,7 @@ impl<'c> World<'c> {
             let (Some(x), Some(z), Some(wood_cells), Some(progress)) = (r.i32(), r.i32(), r.i32(), r.i32()) else { return };
             let (Some(tier), Some(lights), Some(fortified)) = (r.u8(), r.u8(), r.u8()) else { return };
             let Some(torches) = Self::read_torches(&mut r) else { return };
-            if self.is_village(x, z) {
+            if self.is_village(x, z) || self.is_on_the_trail((x, z)) {
                 let (tier, torches) = (tier.min(3), Self::torches_around((x, z), &torches));
                 villages.insert((x, z), VillageState { tier, lights, wood_cells, progress, fortified: fortified != 0, torches });
             }

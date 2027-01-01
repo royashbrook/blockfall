@@ -73,6 +73,7 @@ impl<'c> World<'c> {
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
             first_village: None,
+            trail: Default::default(),
             next_village: None,
             patches: Vec::new(),
             waves: Vec::new(),

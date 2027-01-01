@@ -178,13 +178,16 @@ impl<'c> World<'c> {
         {
             return;
         }
-        if self.mode == bf_game_mode::BF_MODE_SURVIVAL {
+        // A torch for something on the way to the next village is not used up: a child gets there
+        // with all eight.
+        let paid = self.mode == bf_game_mode::BF_MODE_SURVIVAL && !(torch && self.sleeping_thing(place).is_some());
+        if paid {
             let removed = self.inv.as_mut().unwrap().remove_item(sel.item, 1);
             if !removed {
                 return;
             }
         }
-        self.paying = if self.mode == bf_game_mode::BF_MODE_SURVIVAL { sel.item } else { 0 };
+        self.paying = if paid { sel.item } else { 0 };
         self.set_block_internal(place, pb);
         self.paying = 0;
         // #182 placing a warp totem registers a named map marker.

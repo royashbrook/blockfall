@@ -11,6 +11,8 @@ use super::*;
 pub(super) const TORCH_REACH: i32 = 48;
 /// Nothing hostile comes this close to the middle of an awake village, or to home.
 const SAFE_R: i32 = 56;
+/// And this close to something woken on the way.
+const SAFE_STEPS: i32 = 16;
 /// And no boss wanders this close.
 const NO_BOSS_R: i32 = 160;
 /// Where a patch ends, and how fast it spreads, in blocks and seconds.
@@ -310,7 +312,9 @@ impl<'c> World<'c> {
 
     fn near_a_safe_place(&self, p: V3, blocks: i32) -> bool {
         let home = (Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
+        // Around something woken on the way it is safe for a few steps.
         Self::within(home, p, blocks)
+            || self.woken_things().any(|at| Self::within(at, p, blocks.min(SAFE_STEPS)))
             || self.villages.iter().any(|(&at, v)| v.lights >= Self::VILLAGE_WARD_LIGHTS && Self::within(at, p, blocks))
     }
 
@@ -331,16 +335,103 @@ impl<'c> World<'c> {
         }
     }
 
+    // ---- on the way to the next village ---------------------------------------------
+
     /// This world began at that village, or at none. What follows from that is worked out once.
     pub(super) fn begin_at(&mut self, village: Option<(i32, i32)>) {
         self.first_village = village;
-        self.next_village = village.map(|at| self.find_the_next_village(at));
+        self.trail = Default::default();
+        self.next_village = None;
+        if let Some(at) = village {
+            let next = self.find_the_next_village(at);
+            self.next_village = Some(next);
+            self.trail = std::sync::Arc::new(next.map_or(Default::default(), |to| worldgen::Trail::new(at, to, self.seed)));
+        }
     }
 
     fn find_the_next_village(&self, first: (i32, i32)) -> Option<(i32, i32)> {
         let skip = |at| at == first || self.is_awake(at);
         let look = |far| worldgen::worldgen_village_near(first.0, first.1, far, self.seed, skip);
         [1000, 2000, 4000].into_iter().find_map(look)
+    }
+
+    /// What was woken on the way is kept like a village with one torch, so it is saved, seen by
+    /// everyone and has its patch of colour like one.
+    pub(super) fn is_on_the_trail(&self, at: (i32, i32)) -> bool {
+        self.trail.stops().iter().any(|stop| stop.at == at)
+    }
+
+    fn woken_things(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.villages.iter().filter(|(&at, v)| v.lights == 1 && v.torches == [at]).map(|(&at, _)| at)
+    }
+
+    /// Whoever dies on the way to the next village starts again at the last thing they woke, if
+    /// that is nearer than home.
+    pub(super) fn start_again_on_the_way(&self) -> Option<V3> {
+        let away = |x: f32, z: f32| Self::wrap_signed_f(x - self.pos.x).hypot(Self::wrap_signed_f(z - self.pos.z));
+        let things = self.woken_things().filter(|_| self.village_to_wake().is_some());
+        let (far, at) = things.map(|at| (away(at.0 as f32, at.1 as f32), at)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let stop = self.trail.stops().iter().find(|s| s.at == at && far < away(self.spawn.x, self.spawn.z))?;
+        Some(self.open_ground_near(at, stop.ground))
+    }
+
+    /// Two steps beside the torch there, on the ground.
+    fn open_ground_near(&self, at: (i32, i32), ground: i32) -> V3 {
+        let free = |&(dx, dz): &(i32, i32)| {
+            (1..=3).all(|y| !Self::in_the_way(self.block_anywhere(IVec3 { x: Self::wrap_block(at.0 + dx), y: ground + y, z: Self::wrap_block(at.1 + dz) })))
+        };
+        let steps = [(2, 0), (-2, 0), (0, 2), (0, -2), (2, 2), (-2, 2), (2, -2), (-2, -2)];
+        let (dx, dz) = steps.into_iter().find(free).unwrap_or((0, 0));
+        V3::new(Self::wrap_block(at.0 + dx) as f32 + 0.5, ground as f32 + 3.2, Self::wrap_block(at.1 + dz) as f32 + 0.5)
+    }
+
+    fn still_sleeps(&self, stop: &worldgen::TrailStop) -> bool {
+        self.villages.get(&stop.at).is_none_or(|v| v.lights == 0)
+    }
+
+    /// What a torch at this place wakes on the way.
+    pub(super) fn sleeping_thing(&self, place: IVec3) -> Option<&worldgen::TrailStop> {
+        let near = |a: i32, b: i32| Self::wrap_signed_block(a - b).abs() <= 8;
+        self.trail.stops().iter().find(|stop| near(stop.at.0, place.x) && near(stop.at.1, place.z) && self.still_sleeps(stop))
+    }
+
+    pub(super) fn wake_a_thing(&mut self, place: IVec3) -> Option<&'static str> {
+        let stop = *self.sleeping_thing(place)?;
+        let woken = self.villages.entry(stop.at).or_default();
+        (woken.lights, woken.torches) = (1, vec![stop.at]);
+        self.add_patches(true);
+        for ((x, y, z), awake, asleep) in stop.blocks(self.seed) {
+            // What somebody built there meanwhile stays.
+            let at = IVec3 { x, y, z };
+            if self.block_anywhere(at) == asleep {
+                self.set_block_internal(at, awake);
+            }
+        }
+        self.fx(22, place, 9);
+        Some(match stop.thing {
+            worldgen::TrailThing::Lamp => "The lamp has its color back! You keep your torch.",
+            worldgen::TrailThing::Well => "The well has its color back! You keep your torch.",
+            worldgen::TrailThing::Tree => "The tree has its color back! You keep your torch.",
+            worldgen::TrailThing::Bridge => "The bridge has its color back! You keep your torch.",
+        })
+    }
+
+    /// The next thing to wake on the way, never one that lies behind the player.
+    fn next_thing(&self) -> Option<&worldgen::TrailStop> {
+        let (from, to) = (self.first_village?, self.village_to_wake()?);
+        if to == from {
+            return None;
+        }
+        let away = |v: f32, a: i32| Self::wrap_signed_f(v - a as f32);
+        let way = (away(to.0 as f32, from.0), away(to.1 as f32, from.1));
+        let along = |x: f32, z: f32| (away(x, from.0) * way.0 + away(z, from.1) * way.1) / way.0.hypot(way.1);
+        let here = along(self.pos.x, self.pos.z);
+        // Beside the way, or on the way to another village than the first one after home, it
+        // still is no detour as long as it lies ahead.
+        self.trail.stops().iter().find(|stop| {
+            let there = along(stop.at.0 as f32, stop.at.1 as f32);
+            self.still_sleeps(stop) && there > here - 40.0 && there < way.0.hypot(way.1)
+        })
     }
 
     // ---- what to do next -----------------------------------------------------
@@ -426,6 +517,10 @@ impl<'c> World<'c> {
     /// Where the gold sparks are: the nearest good place that has no torch near it yet. It
     /// stays there until a torch stands there, however the player walks.
     pub(super) fn aim_sparks(&mut self) {
+        if let Some(stop) = self.next_thing() {
+            self.sparks_at = Some(IVec3 { x: stop.at.0, y: stop.ground + 1, z: stop.at.1 });
+            return;
+        }
         let Some(village) = self.village_to_wake().filter(|&at| Self::within(at, self.pos, SAFE_R + 24)) else {
             self.sparks_at = None;
             return;
@@ -449,6 +544,11 @@ impl<'c> World<'c> {
         self.sparks_at = next(true).or_else(|| next(false));
     }
 
+    /// From far away the sparks are bigger, so they show where to go from one thing to the next.
+    fn sparks_size(away: f32) -> f32 {
+        (away / 30.0).clamp(1.0, 5.0)
+    }
+
     /// Where a torch goes that is aimed at the sparks themselves, however high: to the ground
     /// below them. Not through a wall or a hill.
     pub(super) fn sparks_in_view(&self) -> Option<IVec3> {
@@ -463,7 +563,7 @@ impl<'c> World<'c> {
         let t = (x * d.x + z * d.z) / (d.x * d.x + d.z * d.z).max(1e-6);
         let up = self.pos.y + d.y * t - p.y as f32;
         let beside = (d.x * t - x).hypot(d.z * t - z);
-        if !(0.0..=SPARKS_REACH).contains(&t) || beside > 1.0 + t * 0.03 || !(-0.5..=SPARKS_HIGH + 1.0).contains(&up) {
+        if !(0.0..=SPARKS_REACH).contains(&t) || beside > 1.0 + t * 0.03 || !(-0.5..=SPARKS_HIGH * Self::sparks_size(t) + 1.0).contains(&up) {
             return None;
         }
         let wall = |c: IVec3| {
@@ -493,6 +593,9 @@ impl<'c> World<'c> {
 
     /// Does a torch at this place bring back colour?
     fn torch_helps(&self, place: IVec3) -> bool {
+        if self.sleeping_thing(place).is_some() {
+            return true;
+        }
         let near = worldgen::worldgen_settlement_near(place.x, place.z, TORCH_REACH, self.seed);
         near.is_some_and(|(_, ax, az)| !self.is_awake((Self::wrap_block(ax), Self::wrap_block(az))))
     }
@@ -526,7 +629,15 @@ impl<'c> World<'c> {
     pub(super) fn fill_wake_target(&self, out: &mut bf_quest_target) -> bool {
         let Some(village) = self.village_to_wake() else { return false };
         let (at, label) = match self.sparks_at {
-            Some(p) => (V3::new(p.x as f32 + 0.5, p.y as f32, p.z as f32 + 0.5), "Torch"),
+            Some(p) => {
+                let thing = self.next_thing().filter(|_| self.wake_step() == 3).map(|stop| match stop.thing {
+                    worldgen::TrailThing::Lamp => "Lamp",
+                    worldgen::TrailThing::Well => "Well",
+                    worldgen::TrailThing::Tree => "Tree",
+                    worldgen::TrailThing::Bridge => "Bridge",
+                });
+                (V3::new(p.x as f32 + 0.5, p.y as f32, p.z as f32 + 0.5), thing.unwrap_or("Torch"))
+            }
             None => {
                 let y = worldgen::worldgen_surface_height(village.0, village.1, self.seed) + 4;
                 (V3::new(village.0 as f32 + 0.5, y as f32, village.1 as f32 + 0.5), "Village")
@@ -551,14 +662,18 @@ impl<'c> World<'c> {
         let gold = V3::new(1.0, 0.78, 0.22);
         let mut bits: Vec<(V3, V3, f32)> = Vec::new();
         if let Some(p) = self.sparks_at {
+            let away = Self::wrap_signed_f(p.x as f32 - cam.x).hypot(Self::wrap_signed_f(p.z as f32 - cam.z));
+            let size = Self::sparks_size(away);
             for i in 0..14 {
                 let up = (t * 0.45 + i as f32 / 14.0).fract();
                 let turn = i as f32 * 2.4 + t * 1.6;
-                let wide = 0.45 * (1.0 - up * 0.6);
-                let at = V3::new(p.x as f32 + 0.5 + turn.cos() * wide, p.y as f32 + up * SPARKS_HIGH, p.z as f32 + 0.5 + turn.sin() * wide);
-                bits.push((at, gold, 0.17 * (1.0 - up * 0.7)));
+                let wide = 0.45 * size * (1.0 - up * 0.6);
+                let at = V3::new(p.x as f32 + 0.5 + turn.cos() * wide, p.y as f32 + up * SPARKS_HIGH * size, p.z as f32 + 0.5 + turn.sin() * wide);
+                bits.push((at, gold, 0.17 * size * (1.0 - up * 0.7)));
             }
-        } else if let Some(v) = self.village_to_wake() {
+        }
+        if let Some(v) = self.village_to_wake().filter(|_| self.wake_step() == 3) {
+            let v = self.sparks_at.map_or(v, |p| (p.x, p.z));
             let (dx, dz) = (Self::wrap_signed_f(v.0 as f32 - cam.x), Self::wrap_signed_f(v.1 as f32 - cam.z));
             let far = dx.hypot(dz).max(0.01);
             for i in 0..5 {
@@ -629,6 +744,9 @@ impl<'c> World<'c> {
 
     pub fn debug_first_village(&self) -> Option<(i32, i32)> {
         self.first_village
+    }
+    pub fn debug_trail(&self) -> Vec<worldgen::TrailStop> {
+        self.trail.stops().to_vec()
     }
     pub fn debug_colour_at(&self, x: f32, z: f32) -> f32 {
         self.colour_at(x, z)

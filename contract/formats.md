@@ -60,6 +60,11 @@ quest gets an id above all others. The ones that only a world that began grey ha
 202; it does not have quest 2. Its last part (#364) is what waits until there is room in the
 backpack: `BFOW`, `uint32 n`, then per stack `uint16 item, count, durability`.
 
+On the way from the first village to the next one stand small things to wake, all of drained
+stone and dirt. While they sleep they are in no file: they follow from the seed, like the filled
+cave openings there and in both villages. One that was woken is an entry in `villages.dat` at the
+place of its torch, with one light and one torch, and its blocks are changed like by a player.
+
 `save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
 was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`
 length, bytes. It holds complete new versions of the files a save replaces. A loader

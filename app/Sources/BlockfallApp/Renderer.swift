@@ -1156,7 +1156,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         case 21:                           // #364 a village wakes, the last torch is at pos
             audio?.playTorch(8)
             ambientBirdSystem.flyUp(from: SIMD3<Float>(Float(ev.pos.x), Float(ev.pos.y), Float(ev.pos.z)))
-        case 22: audio?.playTorch(Int(ev.j))   // #364 the j-th torch brings colour back
+        case 22: audio?.playTorch(Int(ev.j))   // #364 the j-th torch brings colour back, 9: on the way
         default: break
         }
     }

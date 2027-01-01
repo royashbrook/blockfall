@@ -3777,7 +3777,8 @@ final class GameAudio {
         wakeTunes = makeWakeTunes()
     }
 
-    /// #364 seven single notes and the tune they lead up to, from the same voices as the music.
+    /// #364 seven single notes, the tune they lead up to, and a short one for the small things on
+    /// the way to the next village, from the same voices as the music.
     private(set) var wakeTunes: [AVAudioPCMBuffer] = []
     func makeWakeTunes() -> [AVAudioPCMBuffer] {
         let c4: Float = 261.63, f4: Float = 349.23, g4: Float = 392.00, a4: Float = 440.00
@@ -3799,7 +3800,9 @@ final class GameAudio {
         let under: [(Float, Float)] = [(c5, 0.8), (g4, 0.8), (a4, 0.6), (f4, 0.6), (g4, 0.8), (e5, 1.6)]
         let bass: [(Float, Float)] = [(c4 / 2, 0.8), (g4 / 4, 0.8), (f4 / 4, 1.2), (g4 / 4, 0.8), (c4 / 2, 1.6)]
         let tune = together([voice(melody, .triangle, 0.40), voice(under, .sine, 0.20), voice(bass, .triangle, 0.22)])
-        return (single + [tune]).compactMap { $0 }
+        let short = together([voice([(g5, 0.14), (c6, 0.14), (e6, 0.14), (d6, 0.14), (e6, 0.5)], .triangle, 0.36),
+                              voice([(c5, 0.28), (g4, 0.28), (c5, 0.5)], .sine, 0.18)])
+        return (single + [tune, short]).compactMap { $0 }
     }
 
     // MARK: Pitch-variant pre-render

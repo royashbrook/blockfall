@@ -85,6 +85,26 @@ fn who_comes_later_finds_the_colour_there() {
     p.end();
 }
 
+/// The things on the way to the next village are the same for all, and so is what was woken.
+#[test]
+fn everyone_sees_what_was_woken_on_the_way() {
+    let (mut p, _) = gather("way", 2);
+    let trail = p.games[0].w().debug_trail();
+    assert!(trail.len() >= 2 && p.games.iter().all(|g| g.w().debug_trail() == trail), "{trail:?}");
+    for (who, s) in [(2, trail[0]), (0, trail[1])] {
+        // Near enough for the host to believe it.
+        p.games[who].w().debug_set_camera(s.at.0 as f32 + 0.5, s.ground as f32 + 20.0, s.at.1 as f32 + 9.5, 0.0, 0.0);
+        p.play(0.5);
+        p.games[who].w().debug_place_torch(s.at.0, s.ground + 1, s.at.1);
+        let at = (s.middle.0 as f32, s.middle.1 as f32);
+        p.until(20.0, "its colour for everyone", |p| colours(p, at).iter().all(|&c| c > 0.95));
+        let ((x, y, z), awake, _) = s.blocks(SEED).into_iter().find(|b| b.0 .1 > s.ground).unwrap();
+        // Whoever is far away hears of the blocks as well.
+        p.until(20.0, "and awake for everyone", |p| p.games.iter().all(|g| g.w().debug_block_at(x, y, z) == awake));
+    }
+    p.end();
+}
+
 /// The reward for waking the village comes once, also when the host quits and comes back. Who
 /// comes when it is awake already goes on with the next village.
 #[test]

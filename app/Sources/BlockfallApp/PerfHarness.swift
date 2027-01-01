@@ -1377,12 +1377,12 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         }
         func torches() -> UInt16 { frame().hud.hotbar.0.count }
         /// Put one down at the marker, looking at it from a side where nothing is in the way.
-        func putTorch(_ before: () -> Void = {}) {
+        func putTorch(always: Bool = false, _ before: () -> Void = {}) {
             var t = bf_quest_target()
             guard bf_quest_target_get(e, &t) == 1 else { return }
             let me = frame().camera.position, had = torches()
             let toward = atan2(t.position.x - me.x, t.position.z - me.z)
-            for turn in 0..<8 where torches() == had {
+            for turn in 0..<(always ? 1 : 8) where torches() == had {
                 let yaw = toward + Float(turn) * 0.785
                 let stand = { bf_debug_set_camera(e, t.position.x - sin(yaw) * 4.5, t.position.y + 1.7, t.position.z - cos(yaw) * 4.5, yaw, -0.36) }
                 stand(); _ = play(0.15); stand(); _ = play(0.05)
@@ -1433,6 +1433,27 @@ func runPerfTest(seconds: Double, jsonPath: String?, shotPath: String? = nil) ->
         picture("6-awake")
         _ = play(5)
         picture("7-next")
+        // On the way to the next village: what shows where to go, one thing before and after,
+        // and from there the one after that.
+        for n in 1...2 {
+            for step in ["far", "near"] {
+                var t = bf_quest_target()
+                guard bf_quest_target_get(e, &t) == 1 else { break }
+                let p = frame().camera.position
+                let d = SIMD2(t.position.x - p.x, t.position.z - p.z), away = simd_length(d)
+                if step == "near" {
+                    bf_debug_set_camera(e, t.position.x - d.x / away * 9, t.position.y + 2.2, t.position.z - d.y / away * 9, atan2(d.x, d.y), -0.1)
+                } else {
+                    // As high as the land there, looking along the way.
+                    bf_debug_set_camera(e, p.x, p.y + (n == 1 ? 3 : 0), p.z, atan2(d.x, d.y), 0)
+                }
+                _ = play(step == "near" ? 8 : 1)
+                picture("8-way-\(n)-\(step)")
+            }
+            putTorch(always: true)
+            _ = play(2.5)
+            picture("8-way-\(n)-woken")
+        }
         for (name, all) in [("standing still", calm), ("the wave", wave)] {
             func worst(_ of: (PerfFrameStats) -> Double) -> String { String(format: "%.1f", all.map(of).max() ?? 0) }
             func middle(_ of: (PerfFrameStats) -> Double) -> String { String(format: "%.1f", all.map(of).sorted()[all.count / 2]) }

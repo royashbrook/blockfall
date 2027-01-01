@@ -27,6 +27,11 @@ fn begin(name: &str, seed: u64) -> (Kid, (i32, i32)) {
 
 /// Put a torch on the ground there, the way a player does: aim and click.
 fn torch(kid: &mut Kid, x: i32, z: i32) {
+    assert_eq!(put(kid, x, z), 1, "a torch went down at {x} {z}");
+}
+
+/// The same, and how many that took out of the hand.
+fn put(kid: &mut Kid, x: i32, z: i32) -> i32 {
     let w = kid.game.w();
     let seed = w.world_seed();
     let y = worldgen_surface_height(x, z, seed);
@@ -39,7 +44,7 @@ fn torch(kid: &mut Kid, x: i32, z: i32) {
     kid.act(bf_action_kind::BF_ACT_PLACE, 0);
     w.debug_set_camera(px, py, pz, yaw, -0.2);
     kid.look();
-    assert_eq!(kid.torches(), had - 1, "a torch went down at {x} {z}");
+    had - kid.torches()
 }
 
 /// Open spots around the middle of the village, far enough apart.
@@ -273,10 +278,26 @@ fn there_is_always_one_next_thing_to_do() {
     for _ in 0..300 {
         kid.step(&idle());
     }
+    // First to one small thing after the other, and each torch comes back.
+    let trail = w.debug_trail();
+    for (n, stop) in trail.iter().enumerate() {
+        let m = kid.marker().expect("a marker on the way");
+        assert!(near(&m, stop.at) < 1.0 && m.distance < 400.0, "thing {n}: {} away", m.distance);
+        w.debug_set_camera(stop.at.0 as f32 + 5.5, stop.ground as f32 + 3.0, stop.at.1 as f32 + 0.5, 0.0, 0.0);
+        for _ in 0..60 {
+            kid.step(&idle());
+        }
+        assert_eq!(text(&kid.marker().unwrap().label), "Torch", "beside it");
+        assert_eq!(put(&mut kid, stop.at.0, stop.at.1), 0, "the torch comes back");
+        for _ in 0..40 {
+            kid.step(&idle());
+        }
+        assert!(w.debug_colour_at(stop.middle.0 as f32, stop.middle.1 as f32) > 0.9, "thing {n} has its colour");
+    }
     let next = kid.marker().expect("a marker to the next village");
     let (tx, tz) = (next.position.x as i32, next.position.z as i32);
     let (typ, nx, nz) = worldgen_settlement_near(tx & 32767, tz & 32767, 4, 24).expect("it points at a village");
-    assert!(!worldgen_is_city(typ) && (nx, nz) != village && next.distance > 300.0 && next.distance < 1100.0, "{} away", next.distance);
+    assert!(!worldgen_is_city(typ) && (nx, nz) != village && next.distance > 60.0 && next.distance < 1100.0, "{} away", next.distance);
     assert!(kid.torches() == 8, "with eight new torches in hand, not {}", kid.torches());
     assert!(kid.quest().1.contains("village"), "{:?}", kid.quest());
     // There, it is the same again.

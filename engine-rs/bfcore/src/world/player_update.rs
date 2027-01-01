@@ -20,7 +20,7 @@ impl<'c> World<'c> {
         } else {
             self.spawn.y
         };
-        self.pos = V3::new(self.spawn.x, y, self.spawn.z);
+        self.pos = self.start_again_on_the_way().unwrap_or(V3::new(self.spawn.x, y, self.spawn.z));
         self.vy = 0.0;
         self.health = 20.0;
         self.oxygen = 1.0;

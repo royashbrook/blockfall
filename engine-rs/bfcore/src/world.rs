@@ -655,6 +655,7 @@ pub struct World<'c> {
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,
+    trail: std::sync::Arc<worldgen::Trail>, // what there is to wake on the way to the next one
     next_village: Option<Option<(i32, i32)>>, // the grey one to go to after it, once looked for
     patches: Vec<wake::Circle>,               // colour around the torches of grey villages
     waves: Vec<wake::Circle>,                 // colour going through villages that just woke

@@ -332,6 +332,7 @@ impl<'c> World<'c> {
                 break;
             }
             self.gen_inflight.insert(cc);
+            let trail = self.trail.clone();
             let job = move || {
                 let mut g = TerrainGen::new();
                 g.seed(seed);
@@ -339,6 +340,7 @@ impl<'c> World<'c> {
                 g.generate(cc, &mut ch);
                 if let Some(village) = village {
                     worldgen::worldgen_fill_holes(village, cc, &mut ch, seed);
+                    worldgen::worldgen_lay_trail(&trail, cc, &mut ch, seed);
                 }
                 let _ = tx.send(GenResult { cc, chunk: ch });
             };
