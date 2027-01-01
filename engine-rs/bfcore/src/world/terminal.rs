@@ -7,8 +7,9 @@
 //! What always holds:
 //! - Before the first command of a line that could go badly the world is saved in full. If that
 //!   fails the command does not run. A line that comes later by itself (`after 5s ...`) is fine
-//!   with a save that is not older than SAVED_LATELY. The ways back (undo, reset, putback) need
-//!   no save: on a full disk there is none, and that is when they are needed.
+//!   with a save that is not older than SAVED_LATELY. Only the ways back (undo, reset, putback)
+//!   are done without a save when it fails: on a full disk there is none, and that is when they
+//!   are needed.
 //! - What changes the whole picture happens at most every CALM_SECONDS, however it is asked for
 //!   (docs/VISUAL_STYLE_GUIDE.md, "Nothing flashes").
 //! - Commands reach this world and nothing else: there is no way from here to files, other
@@ -391,16 +392,18 @@ impl<'c> World<'c> {
         if self.guest && command.writes {
             return Done::No(commands::NOT_AS_A_GUEST.into());
         }
-        if command.careful && !(command.name == "set" && rest.ends_with("normal")) {
+        if command.visible && !paused && !self.picture_may_change() {
+            return Done::Wait;
+        }
+        let mut unsaved = None;
+        if command.careful {
             // These two are about what is there now, and not when the line began.
             match self.saved_for_job(matches!(command.name, "save" | "crash")) {
                 Ok(true) => {}
                 Ok(false) => return Done::Wait,
-                Err(why) => return Done::No(why),
+                Err(why) if commands::is_a_way_back(command.name, &args, rest) => unsaved = Some(why),
+                Err(why) => return Done::No(format!("I save the world before something like this, and that did not work: {why} So I did nothing.")),
             }
-        }
-        if command.visible && !paused && !self.picture_may_change() {
-            return Done::Wait;
         }
         let mut words = args;
         if command.name == "help" {
@@ -416,6 +419,9 @@ impl<'c> World<'c> {
         }
         if command.visible {
             self.terminal.changed_at = (self.terminal.now, self.terminal.ticks);
+        }
+        if let Some(why) = unsaved {
+            self.terminal.say(LineKind::Note, &format!("I could not save the world first: {why}"));
         }
         match (command.run)(self, &words) {
             Ok(text) => {
@@ -453,27 +459,26 @@ impl<'c> World<'c> {
         tick == self.terminal.ticks || self.terminal.now - at >= CALM_SECONDS
     }
 
-    /// Ok(true): the world is saved for the job that is running. Ok(false): not yet.
+    /// Ok(true): the world is saved for the job that is running. Ok(false): not yet. Err: why not.
     fn saved_for_job(&mut self, anew: bool) -> Result<bool, String> {
         let Some(job) = self.terminal.jobs.front() else { return Ok(true) };
         if !anew && (job.saved || (!job.typed && self.terminal.now - self.terminal.saved_at < SAVED_LATELY)) {
             return Ok(true);
         }
-        let not_saved = |why: &str| format!("I save the world before something like this, and that did not work: {why} So I did nothing.");
         let Some(id) = self.terminal.saving_for_job else {
             // One that is being written already may hold less than what is here now.
             if self.is_saving() {
                 let _ = self.look_after_saving();
                 return Ok(false);
             }
-            let id = self.start_saving().map_err(|why| not_saved(&why))?;
+            let id = self.start_saving()?;
             self.terminal.saving_for_job = Some(id);
             return Ok(false);
         };
         let _ = self.look_after_saving();
         let Some(result) = self.how_was_save(id) else { return Ok(false) };
         self.terminal.saving_for_job = None;
-        result.map_err(|why| not_saved(&why))?;
+        result?;
         self.terminal.saved_at = self.terminal.now;
         if let Some(job) = self.terminal.jobs.front_mut() {
             job.saved = true;

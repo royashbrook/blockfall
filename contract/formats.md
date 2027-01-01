@@ -75,8 +75,8 @@ first save after that, which has them in `numbers.dat` as offered. When all numb
 where both exist, `numbers.on` counts.
 
 `undo.dat` (magic `BFUN`, #368) has the last steps that `undo` in the terminal can take back, so
-that it also works after leaving the world: `int32 n`, then per step a name, and what is different
-before and after it. That is n chunks (`uint8` 1 if only the land made it, then both as they are
+that it also works after leaving the world: the `uint64` seed of the world, as a file from another
+one is refused, `int32 n`, then per step a name, and what is different before and after it. That is n chunks (`uint8` 1 if only the land made it, then both as they are
 sent to a guest, each after its `uint32` length), n villages, n regions with their colour and n
 totems. It is written with the save that holds what the step did, and only when the steps have
 changed, for at most 1000 chunks in all. `undo` only touches what is still as the command left

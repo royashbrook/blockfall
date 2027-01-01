@@ -217,35 +217,71 @@ private func light(of view: NSView, over game: Float, picture: String? = nil) ->
 /// while somebody holds down a key.
 private func thePanelItself(_ device: MTLDevice, _ folder: String?) -> Bool {
     let signs = String(repeating: "#", count: 115), letters = String(repeating: "M", count: 115)
-    let wild: [(String, String, String, Selector?)] = [
-        ("nobody types", signs, "", nil),
-        ("Return held down", signs, "", #selector(NSResponder.insertNewline(_:))),
-        ("Return held down, big letters", letters, "", #selector(NSResponder.insertNewline(_:))),
-        ("a command typed again and again", signs, "say x", #selector(NSResponder.insertNewline(_:))),
-        ("Tab held down", signs, "set gravity", #selector(NSResponder.insertTab(_:))),
-        ("the page key held down", signs, "", #selector(NSResponder.pageUp(_:))),
+    /// What the line gets while somebody writes in it.
+    func line(_ text: String, _ key: Selector, back: Selector? = nil) -> (TerminalView) -> Void {
+        var n = 0
+        return { view in
+            n += 1
+            view.input.stringValue = text
+            _ = view.control(view.input, textView: view.text, doCommandBy: n / 10 % 2 == 0 ? key : back ?? key)
+        }
+    }
+    /// Real keys, after a click into the lines above it: up for a while, and down again.
+    func lines(_ up: (Int, UInt16), _ down: (Int, UInt16)) -> (TerminalView) -> Void {
+        var n = 0
+        return { view in
+            n += 1
+            let (key, code) = n / 10 % 2 == 0 ? up : down
+            view.window?.makeFirstResponder(view.text)
+            let sign = String(UnicodeScalar(key)!)
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .function, timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil,
+                             characters: sign, charactersIgnoringModifiers: sign, isARepeat: true, keyCode: code).map { view.window?.firstResponder?.keyDown(with: $0) }
+        }
+    }
+    let big = CGSize(width: 1920, height: 1200)
+    let pageKeys = lines((NSPageUpFunctionKey, 116), (NSPageDownFunctionKey, 121))
+    // The name, a row of the page that fills the panel, the window, and the key. With a page key
+    // every other page is nearly empty.
+    let wild: [(String, String, CGSize, Bool, ((TerminalView) -> Void)?)] = [
+        ("nobody types", signs, Room.size, false, nil),
+        ("Return held down", signs, Room.size, false, line("", #selector(NSResponder.insertNewline(_:)))),
+        ("Return held down, big letters", letters, Room.size, false, line("", #selector(NSResponder.insertNewline(_:)))),
+        ("a command typed again and again", signs, Room.size, false, line("say x", #selector(NSResponder.insertNewline(_:)))),
+        ("Tab held down", signs, Room.size, false, line("set gravity", #selector(NSResponder.insertTab(_:)))),
+        ("the page keys held down", signs, Room.size, true, line("", #selector(NSResponder.pageUp(_:)), back: #selector(NSResponder.pageDown(_:)))),
+        ("the page keys after a click into the lines", signs, Room.size, true, pageKeys),
+        ("the same in a big window", signs + signs, big, true, pageKeys),
+        ("the arrow keys after a click into the lines", signs + signs, big, true, lines((NSUpArrowFunctionKey, 126), (NSDownArrowFunctionKey, 125))),
     ]
     var ok = true
-    for (n, (name, row, line, key)) in wild.enumerated() {
+    for (n, (name, row, size, pages, press)) in wild.enumerated() {
         let room = Room(device)
         room.settle()
         guard let terminal = room.renderer.terminal else { return false }
-        let view = TerminalView(frame: NSRect(origin: .zero, size: Room.size), terminal: terminal, textScale: 1)
+        let view = TerminalView(frame: NSRect(origin: .zero, size: size), terminal: terminal, textScale: 1)
         let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
         window.contentView = view
         view.layoutSubtreeIfNeeded()
-        // Half of the pages are empty for the page key, the others wipe everything.
-        let rows = key == #selector(NSResponder.pageUp(_:)) ? "b = repeat 20 say \(row); repeat 20 say .; after 0.1 b" : "b = repeat 20 say \(row); after 0.1 a"
-        ["a = clear; after 0.1 b", rows, "b"].forEach(room.type)
+        if pages {
+            let many = Int(size.height * 0.42 / 16)
+            for _ in 0..<12 {
+                room.type("repeat \(many) say \(row); repeat \(many) say .")
+                for _ in 0..<10 { _ = room.frame() }
+            }
+            let start = CACurrentMediaTime()
+            while CACurrentMediaTime() - start < 1.5 { _ = room.frame() }
+        } else {
+            ["a = clear; after 0.1 b", "b = repeat 20 say \(row); after 0.1 a", "b"].forEach(room.type)
+        }
         var meter = FlashMeter(), frames = 0, next = 0.0
         let start = CACurrentMediaTime()
         while CACurrentMediaTime() - start < 5 || (frames < 100 && CACurrentMediaTime() - start < 60) {
             _ = room.frame()
             let t = CACurrentMediaTime() - start
-            if let key, t >= next {
+            if let press, t >= next {
                 next = t + 1.0 / 30
-                view.input.stringValue = line
-                _ = view.control(view.input, textView: view.text, doCommandBy: key)
+                press(view)
+                RunLoop.main.run(until: Date())
             }
             view.layoutSubtreeIfNeeded()
             frames += 1

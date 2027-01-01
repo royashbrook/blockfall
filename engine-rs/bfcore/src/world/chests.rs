@@ -173,6 +173,20 @@ impl<'c> World<'c> {
             .unwrap_or_else(|| self.unopened_has_contents(w))
     }
 
+    /// Does somebody keep things in this chest, or other ones than it was born with?
+    pub(super) fn is_somebodys_chest(&self, w: IVec3) -> bool {
+        let same = |a: &ItemStack, b: &ItemStack| (a.item, a.count) == (b.item, b.count);
+        self.chests.get(&(w.x, w.y, w.z)).filter(|c| c.filled && c.has_contents())
+            .is_some_and(|c| !c.slots.iter().zip(&self.roll_chest_loot(w)).all(|(a, b)| same(a, b)))
+    }
+
+    /// A chest went with its block.
+    pub(super) fn forget_chest(&mut self, w: IVec3) {
+        if self.chests.remove(&(w.x, w.y, w.z)).is_some() {
+            self.tell(News::Chest(w));
+        }
+    }
+
     fn dirty_chest_if_occupancy_changed(&mut self, w: IVec3, was_nonempty: bool) {
         let w = Self::canon_block(w);
         if self.chest_has_contents(w) == was_nonempty {

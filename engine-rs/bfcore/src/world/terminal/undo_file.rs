@@ -2,8 +2,8 @@
 //!
 //! `undo.dat` is written with the save that holds what they did, so the two always fit
 //! together. Should it ever be older than the world, `undo` still only touches what is as the
-//! command left it. An older game does not look at it. A damaged one costs the undo, and
-//! nothing else.
+//! command left it. An older game does not look at it. A damaged one, or one from a world with
+//! another seed, costs the undo, and nothing else.
 
 use super::blocks::{Coloured, Undo};
 use super::*;
@@ -110,15 +110,70 @@ impl<'c> World<'c> {
         });
         let steps: Vec<Vec<u8>> = kept.map(write).collect();
         let mut out = b"BFUN".to_vec();
+        out.extend_from_slice(&self.seed.to_le_bytes());
         put_pos(&mut out, &[steps.len() as i32]);
         steps.iter().rev().for_each(|s| out.extend_from_slice(s));
         Some(out)
     }
 
+    /// undo.dat was in the save.
     pub(in crate::world) fn open_undo(&mut self, bytes: &[u8]) {
         let mut r = ByteReader::new(bytes);
-        let steps = r.magic(b"BFUN").then(|| (0..r.i32()?).map(|_| read(&mut r)).collect::<Option<Vec<_>>>()).flatten();
+        // What fits one world would tear holes into another one.
+        let ours = r.magic(b"BFUN") && r.u64() == Some(self.seed);
+        let steps = ours.then(|| (0..r.i32()?).map(|_| read(&mut r)).collect::<Option<Vec<_>>>()).flatten();
         self.terminal.undos_in_save = true;
         self.terminal.undos = steps.unwrap_or_default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step that changed so many chunks, beginning with this one.
+    fn step(at: ChunkCoord, n: i32) -> Undo {
+        let coords = (0..n).map(|i| ChunkCoord { x: at.x + i % 40, z: at.z + i / 40, ..at });
+        Undo { what: "fill".into(), chunks: coords.map(|cc| (cc, PaletteChunk::new(cc, AIR), PaletteChunk::new(cc, BRICK))).collect(), ..Undo::default() }
+    }
+
+    fn kept(steps: Vec<Undo>) -> Vec<usize> {
+        let mut w = World::new(None);
+        w.seed = 7;
+        w.terminal.undos = steps;
+        w.terminal.undos_unsaved = true;
+        w.terminal.undos_in_save = true;
+        let file = w.undo_dat().unwrap();
+        let mut back = World::new(None);
+        back.seed = 7;
+        back.open_undo(&file);
+        back.terminal.undos.iter().map(|u| u.chunks.len()).collect()
+    }
+
+    /// The newest ones, for a thousand chunks in all.
+    #[test]
+    fn the_file_does_not_get_too_big() {
+        let here = ChunkCoord { x: 3, y: 1, z: 3 };
+        assert_eq!(kept(vec![step(here, 2), step(here, 3)]), [2, 3]);
+        assert_eq!(kept(vec![step(here, 300), step(here, 401), step(here, 600)]), [600]);
+        assert_eq!(kept(vec![step(here, 300), step(here, 400), step(here, 600)]), [400, 600]);
+        assert_eq!(kept(vec![step(here, 1000)]), [1000]);
+        assert!(kept(vec![step(here, 2), step(here, 1001)]).is_empty());
+    }
+
+    /// Chunks are only where chunks can be, and before and after are about the same one.
+    #[test]
+    fn a_file_with_impossible_places_is_refused() {
+        for y in [CY_MIN, CY_MAX] {
+            assert_eq!(kept(vec![step(ChunkCoord { x: WRAP_CHUNKS - 1, y, z: 0 }, 1)]), [1], "control");
+        }
+        let good = ChunkCoord { x: 3, y: 1, z: 3 };
+        for bad in [(3, CY_MIN - 1, 3), (3, CY_MAX + 1, 3), (-1, 1, 3), (WRAP_CHUNKS, 1, 3), (3, 1, -1), (3, 1, WRAP_CHUNKS), (i32::MAX, i32::MIN, 0)] {
+            let bad = ChunkCoord { x: bad.0, y: bad.1, z: bad.2 };
+            assert!(kept(vec![step(good, 2), step(bad, 1)]).is_empty(), "{bad:?}");
+        }
+        let mut two = step(good, 1);
+        two.chunks[0].2 = PaletteChunk::new(ChunkCoord { x: 4, ..good }, BRICK);
+        assert!(kept(vec![two]).is_empty());
     }
 }

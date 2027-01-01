@@ -59,8 +59,8 @@ commands! {
     "list" "[word]" READS "shows the numbers of the game", "list moving", &[Words(GROUPS), NumberNames], |w, a| w.list(a);
     "get" "number" READS "shows one number", "get gravity", &[NumberNames], |w, a| w.get(a);
     "set" "number value" CAREFUL_SHOWS "changes a number", "set jump 30", &[NumberNames, Words(VALUES)], |w, a| w.set(a);
-    "reset" "number, or all" SHOWS "makes a number normal again", "reset all", &[Words(&["all"]), NumberNames], |w, a| w.reset(a);
-    "putback" "" SHOWS "puts back the numbers that were on when the game stopped", "putback", &[], |w, _| w.put_back();
+    "reset" "number, or all" CAREFUL_SHOWS "makes a number normal again", "reset all", &[Words(&["all"]), NumberNames], |w, a| w.reset(a);
+    "putback" "" CAREFUL_SHOWS "puts back the numbers that were on when the game stopped", "putback", &[], |w, _| w.put_back();
     "time" "day, night, noon, 18, stop, go" SHOWS "sets the clock", "time night", &[Words(TIMES)], |w, a| w.time(a);
     "weather" "clear, clouds, rain, storm, auto" SHOWS "makes the weather", "weather rain", &[Words(WEATHERS)], |w, a| w.set_weather(a);
     "tp" "home, village, ruin, there, up, or x y z" SHOWS "takes you there at once", "tp village", &[Words(PLACES)], |w, a| w.tp(a);
@@ -79,7 +79,7 @@ commands! {
     "mark" "a, or b" READS "remembers the block you look at, as a corner", "mark a", &[Words(&["a", "b"])], |w, a| w.mark(a);
     "copy" "size, or a b" READS "remembers the blocks between two corners", "copy a b", &[Words(&["a", "b"]), Words(&["a", "b"])], |w, a| w.copy(a);
     "paste" "" CAREFUL_SHOWS "puts them down where you look", "paste", &[], |w, a| w.paste(a);
-    "undo" "" SHOWS "takes back the last big change, even tomorrow", "undo", &[], |w, _| w.undo();
+    "undo" "" CAREFUL_SHOWS "takes back the last big change, even tomorrow", "undo", &[], |w, _| w.undo();
     "village" "[wake, sleep, 1, 2, 3, castle]" CAREFUL_SHOWS "makes the nearest village grow", "village castle", &[Words(VILLAGE)], |w, a| w.village(a);
     "color" "[on, off] [size]" CAREFUL_SHOWS "brings the color back around you, or takes it away", "color on 5", &[Words(ON_OFF)], |w, a| w.color(a);
     "where" "" READS "says where you are and what you look at", "where", &[], |w, _| Ok(w.where_am_i());
@@ -107,6 +107,17 @@ const PLACES: &[&str] = &["home", "village", "ruin", "there", "up", "a", "b"];
 const WHO: &[&str] = &["all", "monsters", "animals", "people", "me"];
 const VILLAGE: &[&str] = &["wake", "sleep", "1", "2", "3", "castle"];
 const ON_OFF: &[&str] = &["on", "off"];
+
+/// A way back: to how it was, or to normal. These are done even when the world can't be saved.
+pub(super) fn is_a_way_back(name: &str, args: &[String], rest: &str) -> bool {
+    let words = args.iter().map(String::as_str).chain(rest.split_whitespace()).filter(|w| *w != "=");
+    match name {
+        "undo" | "reset" | "putback" => true,
+        // `set gravity normal`, and nothing more or less.
+        "set" => words.skip(1).map(str::to_lowercase).eq(["normal"]),
+        _ => false,
+    }
+}
 
 /// Every command a player can type.
 pub(super) fn names() -> Vec<String> {

@@ -7,10 +7,21 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// The lines. Keys that turn pages work here too after a click, and each page is another picture.
+private final class LinesView: NSTextView {
+    var mayMove: () -> Bool = { true }
+
+    override func doCommand(by what: Selector) {
+        let name = NSStringFromSelector(what)
+        if ["page", "scroll", "move"].contains(where: name.hasPrefix), !mayMove() { return }
+        super.doCommand(by: what)
+    }
+}
+
 final class TerminalView: NSView, NSTextFieldDelegate {
     var onClose: (() -> Void)?
     let input = NSTextField()
-    let text = NSTextView()
+    let text: NSTextView = LinesView()
     private let panel = NSView(), scroll = NSScrollView(), prompt = NSTextField(labelWithString: ">")
     private let terminal: Terminal
     private let font: NSFont
@@ -42,6 +53,7 @@ final class TerminalView: NSView, NSTextFieldDelegate {
         text.autoresizingMask = [.width]
         text.textContainer?.widthTracksTextView = true
         text.setAccessibilityLabel("Terminal")
+        (text as? LinesView)?.mayMove = { [weak self] in self?.mayTurnPage() ?? true }
         scroll.documentView = text
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true

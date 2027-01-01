@@ -241,6 +241,65 @@ fn back_to_normal_needs_no_save() {
     let _ = std::fs::remove_dir_all(&copy);
 }
 
+/// The ways back save the world too, as long as that works: if the game dies of them, what was
+/// built a moment ago is there.
+#[test]
+fn every_way_back_saves_first() {
+    for line in ["set gravity 5", "set gravity 5 normal", "set gravity normal", "gravity = normal", "reset all", "undo", "putback"] {
+        let mut dir = made_world("first-save");
+        let mut g = Game::load(&dir);
+        let (x, y, z) = g.home();
+        run(&mut g, "set gravity 3; set jump 9");
+        run(&mut g, &format!("fill {x} {} {z} {x} {} {z} glass", y + 50, y + 50));
+        if line == "putback" {
+            let died = as_if_it_died(&dir);
+            g.close();
+            let _ = std::fs::remove_dir_all(&dir);
+            dir = died;
+            g = Game::load(&dir);
+            assert_eq!(g.save(), bf_result::BF_OK);
+        }
+        g.w().debug_edit(x + 3, y + 45, z, BRICK);
+        run(&mut g, line);
+        let copy = as_if_it_died(&dir);
+        g.close();
+        let g = Game::load(&copy);
+        assert_eq!(g.w().debug_block_at(x + 3, y + 45, z), BRICK, "{line}");
+        g.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&copy);
+    }
+}
+
+/// undo.dat of another world fits nowhere here.
+#[test]
+fn undo_of_another_world_does_nothing() {
+    let dir = made_world("one-world");
+    let mut g = Game::load(&dir);
+    let at = house(&g)[0];
+    let all = format!("{} {} {} {} {} {}", at.0 - 9, at.1 - 4, at.2 - 9, at.0 + 20, at.1 + 9, at.2 + 20);
+    run(&mut g, &format!("fill {all} glass"));
+    assert_eq!(g.save(), bf_result::BF_OK);
+    g.close();
+    let other = scratch("other-world");
+    let _ = std::fs::remove_dir_all(&other);
+    let g = Game::new_world(&other, SEED + 1);
+    for i in 0..9 {
+        g.w().debug_edit(at.0 + i, at.1, at.2, 25);
+    }
+    assert_eq!(g.save(), bf_result::BF_OK);
+    g.close();
+    std::fs::copy(format!("{dir}/undo.dat"), format!("{other}/undo.dat")).unwrap();
+    let mut g = Game::load(&other);
+    assert!(g.w().lost().is_empty());
+    run(&mut g, "undo");
+    assert!(said(&g).contains("nothing to undo"), "{}", said(&g));
+    assert!((0..9).all(|i| g.w().debug_block_at(at.0 + i, at.1, at.2) == 25));
+    g.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
 /// The worst day: they fill the house with glass, the game dies, and everything is saved.
 #[test]
 fn undo_works_after_leaving() {

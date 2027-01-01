@@ -49,7 +49,37 @@ pub(in crate::world) struct BigChange {
 enum Work {
     Paint { low: IVec3, high: IVec3, paint: Paint },
     /// Taking a change back: the chunks before and after it.
-    Back(Vec<(PaletteChunk, PaletteChunk)>),
+    Back(Vec<(PaletteChunk, PaletteChunk)>, Found),
+}
+
+/// What there was to see where a change was taken back. The player hears of it.
+#[derive(Default)]
+struct Found {
+    /// Chests that stay, because somebody keeps things in them.
+    chests: u64,
+    /// A hole that the command had made is full again. And: there was something in it.
+    filled: bool,
+    built_in: bool,
+    /// The player has helped a village on since then. What it built stays.
+    grown: bool,
+}
+
+impl Found {
+    fn in_words(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.grown {
+            out.push("The village has grown since then, so what it built stays.".to_string());
+        }
+        match self.chests {
+            0 => {}
+            1 => out.push("One chest stays. Somebody keeps things in it.".into()),
+            n => out.push(format!("{} chests stay. Somebody keeps things in them.", count(n))),
+        }
+        if self.filled && self.built_in {
+            out.push("Careful, the hole is full again, also around what was built in it.".into());
+        }
+        out
+    }
 }
 
 /// What a command did. To take it back is to take back the difference: what the player did
@@ -77,10 +107,14 @@ pub(super) struct Coloured {
     pub(super) ward: bool,
 }
 
+/// Has the player helped a village on since a command? Then its walls are not the command's.
+fn has_grown(now: &VillageState, after: &VillageState) -> bool {
+    (now.tier, now.fortified) != (after.tier, after.fortified)
+}
+
 /// A village without what a command did to it.
 fn without(now: VillageState, before: &VillageState, after: &VillageState) -> VillageState {
-    // Somebody has built on since then: the walls are theirs.
-    let built_on = (now.tier, now.fortified) != (after.tier, after.fortified);
+    let built_on = has_grown(&now, after);
     let back = |now: i32, before: i32, after: i32| now.saturating_sub(after).saturating_add(before).max(0);
     let lights = back(now.lights.into(), before.lights.into(), after.lights.into());
     let mut torches = now.torches;
@@ -213,12 +247,18 @@ impl<'c> World<'c> {
         self.out_of_walls();
         let blocks = if big.changed == 1 { "1 block".to_string() } else { format!("{} blocks", count(big.changed)) };
         let painted = matches!(big.work, Work::Paint { .. });
-        let text = match big.changed {
+        let found = if let Work::Back(_, found) = &big.work { found.in_words() } else { Vec::new() };
+        let mut text = match big.changed {
             0 if painted => "Nothing had to change.".to_string(),
+            0 if !found.is_empty() => String::new(),
             0 => format!("It is all as it was before `{}`.", big.what),
             _ if painted => format!("{blocks} changed. `undo` puts them back."),
             _ => format!("{blocks} put back as they were before `{}`.", big.what),
         };
+        for more in found {
+            text += if text.is_empty() { "" } else { " " };
+            text += &more;
+        }
         if painted && big.changed > 0 {
             big.undo.totems = self.totems_follow_blocks();
             self.remember(big.undo);
@@ -234,6 +274,7 @@ impl<'c> World<'c> {
         let old = self.chunk_or_make(cc);
         let mut new = old.clone();
         let mut changed = 0;
+        let mut chests = Vec::new(); // that go
         let origin = IVec3 { x: at.x * KCHUNK_DIM, y: at.y * KCHUNK_DIM, z: at.z * KCHUNK_DIM };
         let mut put = |x: i32, y: i32, z: i32, b: BlockId| {
             let [x, y, z] = [x - origin.x, y - origin.y, z - origin.z].map(|v| v as usize);
@@ -242,7 +283,7 @@ impl<'c> World<'c> {
                 changed += 1;
             }
         };
-        match &big.work {
+        match &mut big.work {
             Work::Paint { low, high, paint } => {
                 let part = |low: i32, high: i32, from: i32| low.max(from)..=high.min(from + KCHUNK_DIM - 1);
                 for z in part(low.z, high.z, origin.z) {
@@ -255,7 +296,7 @@ impl<'c> World<'c> {
                                 Paint::Ball(b, r) => {
                                     let off = |v: i32, a: i32, b: i32| v as f32 - (a as f32 + b as f32) * 0.5;
                                     let (dx, dy, dz) = (off(x, low.x, high.x), off(y, low.y, high.y), off(z, low.z, high.z));
-                                    (dx * dx + dy * dy + dz * dz <= r * r).then_some(*b)
+                                    (dx * dx + dy * dy + dz * dz <= *r * *r).then_some(*b)
                                 }
                                 Paint::Only { from, to } => (here == *from).then_some(*to),
                                 Paint::Paste(c) => Some(c.at(x - low.x, y - low.y, z - low.z)),
@@ -267,14 +308,28 @@ impl<'c> World<'c> {
                     }
                 }
             }
-            Work::Back(chunks) => {
+            Work::Back(chunks, found) => {
                 let (before, after) = chunks.iter().find(|c| c.0.coord() == cc)?;
                 // What the player did there since stays as it is.
                 for (x, y, z) in (0..16).flat_map(|z| (0..16).flat_map(move |y| (0..16).map(move |x| (x, y, z)))) {
-                    let (was, made) = (before.get(x, y, z), after.get(x, y, z));
-                    if was != made && old.get(x, y, z) == made {
-                        put(origin.x + x as i32, origin.y + y as i32, origin.z + z as i32, was);
+                    let (was, made, now) = (before.get(x, y, z), after.get(x, y, z), old.get(x, y, z));
+                    if was == made {
+                        continue;
                     }
+                    if now != made {
+                        found.built_in |= made == AIR && now != WATER;
+                        continue;
+                    }
+                    let w = IVec3 { x: origin.x + x as i32, y: origin.y + y as i32, z: origin.z + z as i32 };
+                    if made == CHEST {
+                        if self.is_somebodys_chest(w) {
+                            found.chests += 1;
+                            continue;
+                        }
+                        chests.push(w);
+                    }
+                    found.filled |= made == AIR;
+                    put(w.x, w.y, w.z, was);
                 }
             }
         }
@@ -282,6 +337,7 @@ impl<'c> World<'c> {
             return None;
         }
         self.put_chunk(new.clone());
+        chests.into_iter().for_each(|w| self.forget_chest(w));
         Some((old, new, changed))
     }
 
@@ -356,6 +412,9 @@ impl<'c> World<'c> {
             return Err("There is nothing to undo.".into());
         };
         self.terminal.undos_unsaved = true;
+        let grown = undo.villages.iter().any(|(at, before, after)| {
+            has_grown(before, after) && self.villages.get(at).is_some_and(|now| has_grown(now, after))
+        });
         self.villages_back(&undo.villages);
         for c in undo.colours {
             let awake = |v: &((i32, i32), &VillageState)| v.1.lights >= Self::VILLAGE_WARD_LIGHTS;
@@ -370,6 +429,9 @@ impl<'c> World<'c> {
         }
         // What nobody built is made anew, and the save never hears of it.
         let (mut chunks, natural) = (undo.chunks, undo.natural);
+        if grown {
+            chunks.clear();
+        }
         chunks.retain(|(cc, ..)| {
             let anew = natural.contains(cc) && !self.edited.contains(cc);
             if let Some(ch) = anew.then(|| self.gen_chunk(*cc)).flatten() {
@@ -382,7 +444,7 @@ impl<'c> World<'c> {
         self.terminal.big = Some(BigChange {
             what: undo.what.clone(),
             chunks: chunks.iter().map(|c| c.0).collect(),
-            work: Work::Back(chunks.into_iter().map(|(_, a, b)| (a, b)).collect()),
+            work: Work::Back(chunks.into_iter().map(|(_, a, b)| (a, b)).collect(), Found { grown, ..Found::default() }),
             changed: 0,
             undo: Undo { totems: undo.totems, ..Undo::default() },
         });

@@ -694,6 +694,146 @@ fn undo_takes_back_only_what_the_command_did() {
     assert_eq!(p.w.raw_village_tier(at.0, at.1), 2);
 }
 
+/// What is in a chest is somebody's, also when a command made the chest.
+#[test]
+fn undo_leaves_a_chest_that_somebody_uses() {
+    for left_the_world in [false, true] {
+        let p = &mut place();
+        let at = |x: i32| IVec3 { x, y: 30, z: 5 };
+        p.run("fill 3 30 5 8 30 5 chest");
+        let mut things = [ItemStack::default(); CHEST_SLOTS];
+        // Nobody has touched the first. Somebody looks into the next, and empties the one after it.
+        p.w.ensure_chest(at(4));
+        p.w.set_chest_contents(at(5), Some(things));
+        things[3] = ItemStack { item: p.w.item_id_by_name("iron_sword"), count: 1, durability: 77 };
+        p.w.set_chest_contents(at(6), Some(things));
+        if left_the_world {
+            assert!(p.w.save(&p.dir));
+            let mut back = flat();
+            assert!(back.load(&p.dir));
+            back.set_save_dir(&p.dir);
+            (p.w, p.read) = (back, 0);
+        }
+        let text = p.run("undo");
+        let stand: Vec<i32> = (3..=8).filter(|x| p.w.block_at(at(*x)) == CHEST).collect();
+        assert_eq!(stand, [6], "{text}");
+        let slot = p.w.chest_contents(at(6)).unwrap()[3];
+        assert_eq!((slot.item, slot.count, slot.durability), (things[3].item, 1, 77));
+        assert!(text.contains("5 blocks put back") && text.contains("One chest stays"), "{text}");
+        assert!(p.w.known_chests().len() == 1, "the others are forgotten with their block");
+    }
+}
+
+/// The walls are the people's once the player has helped them to better ones.
+#[test]
+fn undo_leaves_the_walls_of_a_village_that_has_grown() {
+    for (level, then) in [(1, 2), (1, 3), (2, 3), (1, 4)] {
+        let p = &mut at_a_village();
+        p.w.set_number("trees.many", 0.0);
+        let at = p.w.first_village.unwrap();
+        let land = |p: &Place| (-20..=20).flat_map(|x| (0..40).flat_map(move |y| (-20..=20).map(move |z| (x, y, z))))
+            .map(|(x, y, z)| p.w.block_at(IVec3 { x: at.0 + x, y, z: at.1 + z })).collect::<Vec<_>>();
+        p.run(&format!("village {level}"));
+        p.w.raise_village(at.0, at.1, then); // as its people do with what they are given
+        p.wait(1.0);
+        let before = land(p);
+        let text = p.run("undo");
+        p.wait(1.0);
+        let gone = land(p).iter().zip(&before).filter(|(a, b)| a != b).count();
+        assert_eq!(gone, 0, "{level} and then {then}: {text}");
+        assert!(text.contains("has grown since"), "{text}");
+        assert_eq!((p.w.raw_village_tier(at.0, at.1), p.w.city_is_fortified(at.0, at.1)), (then.min(3), then == 4));
+    }
+}
+
+#[test]
+fn undo_says_that_a_hole_is_full_again() {
+    let p = &mut place();
+    p.run("fill 0 3 0 9 7 9 air");
+    assert!(!p.run("undo").contains("hole"), "nobody was in there");
+    p.run("fill 0 3 0 9 7 9 air");
+    p.w.set_block_internal(IVec3 { x: 4, y: 3, z: 4 }, BRICK);
+    let text = p.run("undo");
+    assert!(text.contains("the hole is full again") && p.w.block_at(IVec3 { x: 4, y: 3, z: 4 }) == BRICK, "{text}");
+}
+
+/// Somebody else may have changed the colour since, with a torch or a village that woke.
+#[test]
+fn undo_leaves_colour_that_is_another_one_now() {
+    let p = &mut place();
+    let key = |dx: i32| World::region_key(ChunkCoord { x: dx * KREGION_CHUNKS, y: 0, z: 0 });
+    p.w.region_sat.clear();
+    p.run("color on 1");
+    assert_eq!((p.w.region_sat.get(&key(0)), p.w.region_sat.get(&key(1))), (Some(&1.0), Some(&1.0)));
+    p.w.region_sat.insert(key(1), 0.5);
+    p.run("undo");
+    assert_eq!((p.w.region_sat.get(&key(0)), p.w.region_sat.get(&key(1))), (None, Some(&0.5)));
+}
+
+/// A folder that nothing can be written in, as when the disk is full.
+fn full(dir: &str, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if yes { 0o555 } else { 0o755 })).unwrap();
+}
+
+/// A save that failed has saved no undo either, so the next one has to.
+#[test]
+fn undo_is_in_the_save_after_a_failed_one() {
+    for by_itself in [false, true] {
+        let p = &mut place();
+        p.run("fill 3 glass");
+        full(&p.dir, true);
+        if by_itself {
+            p.w.start_saving().unwrap();
+            assert!(p.w.finish_saving().is_err());
+        } else {
+            assert!(!p.w.save(&p.dir));
+        }
+        full(&p.dir, false);
+        assert!(p.w.save(&p.dir));
+        let mut back = flat();
+        assert!(back.load(&p.dir));
+        assert_eq!(back.terminal.undos.len(), 1, "by itself: {by_itself}");
+    }
+}
+
+/// Numbers put back while the disk was full are written down as soon as there is room again.
+#[test]
+fn numbers_are_written_down_when_there_is_room_again() {
+    let p = &mut place();
+    let marker = format!("{}/numbers.on", p.dir);
+    p.w.terminal.offered = vec![("jump".into(), 30.0)];
+    assert!(p.w.save(&p.dir));
+    let mut back = flat();
+    assert!(back.load(&p.dir) && back.numbers_offered() == 1);
+    back.set_save_dir(&p.dir);
+    p.w = back;
+    full(&p.dir, true);
+    p.run("putback");
+    full(&p.dir, false);
+    assert!(p.w.numbers.jump == 30.0 && !std::path::Path::new(&marker).exists());
+    assert!(p.w.save(&p.dir));
+    // Or nobody would know at the next start that the game died with them on.
+    assert!(std::path::Path::new(&marker).exists());
+}
+
+#[test]
+fn falling_water_stops_where_the_save_would_get_too_big() {
+    let p = &mut place();
+    p.w.set_number("water.falls", 1000.0);
+    let pour = |p: &mut Place, x: i32| {
+        p.w.set_block_internal(IVec3 { x: x + 1, y: 40, z: 40 }, WATER);
+        let many = p.w.edited.len();
+        p.w.flow_water(IVec3 { x, y: 40, z: 40 });
+        let low = (0..=40).find(|y| p.w.block_at(IVec3 { x, y: *y, z: 40 }) == WATER).unwrap();
+        (low, p.w.edited.len() - many)
+    };
+    let (low, more) = pour(p, 24);
+    assert!(low < 16 && more > 0, "control: it falls to the ground");
+    p.w.edited.extend((0..MOST_CHUNKS as i32).map(|i| ChunkCoord { x: i % 2048, y: 9, z: 900 + i / 2048 }));
+    assert_eq!(pour(p, 40), (32, 0), "to the end of the part that is changed already");
+}
+
 /// A save holds all of a big change, and no save begins in the middle of one by itself.
 #[test]
 fn a_save_has_all_of_a_big_change() {

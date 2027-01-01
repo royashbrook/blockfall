@@ -38,6 +38,7 @@ final class TerminalOverlay: UIView, UITextFieldDelegate {
         text.indicatorStyle = .white
         text.textContainerInset = UIEdgeInsets(top: 4, left: 2, bottom: 4, right: 2)
         text.accessibilityLabel = "Terminal"
+        text.allowsKeyboardScrolling = false   // a page key that is held down would make it flash
 
         let prompt = UILabel()
         prompt.text = ">"
