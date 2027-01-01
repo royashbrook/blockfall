@@ -24,6 +24,14 @@ that the script makes and deletes. It makes no sound:
 ./ci/check-ipad.sh
 ```
 
+### How fast the looks are on a real iPad
+
+In Xcode, choose **Product → Scheme → Edit Scheme → Run → Arguments**, add `--padtime`, and run the
+app on the iPad. It shows a plain screen with the word "Measuring" for up to a few minutes, then a
+number: the milliseconds the slowest look needs for a frame. Below 14 is smooth. It uses a world of its
+own and changes no settings. Take the argument out again afterwards. Nothing inside the app can start
+this, because the looks take turns in every frame and must never be seen doing that.
+
 ## Simulator cleanup
 
 Always shut down the simulated device and quit Simulator immediately after

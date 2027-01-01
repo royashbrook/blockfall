@@ -275,9 +275,9 @@ final class GameViewController: UIViewController {
     func showGraphicsSettings() {
         guard let renderer, presentedViewController == nil else { return }
         hud.resetTouchControls()
-        present(GraphicsSettingsViewController(renderer: renderer) { [weak self] visible in
+        present(GraphicsSettingsViewController(renderer: renderer, onMinimapChanged: { [weak self] visible in
             self?.hud.setMinimapVisible(visible)
-        }, animated: true)
+        }), animated: true)
     }
 
     func showWorldMap() {

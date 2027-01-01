@@ -1383,6 +1383,26 @@ pub unsafe extern "C" fn bf_set_difficulty(e: bf_engine, difficulty: i32) {
     }
 }
 
+/// Light around a place, for what is not part of the land (#362). A pure read.
+#[no_mangle]
+pub unsafe extern "C" fn bf_light_box(e: bf_engine, origin: bf_ivec3, out: *mut u8, cap: u32) -> bf_result {
+    let Some(e) = engine_ref(e) else {
+        set_err("null engine");
+        return bf_result::BF_ERR_BAD_ARG;
+    };
+    if out.is_null() || (cap as usize) < crate::world::LIGHT_BOX_BYTES {
+        set_err("light box: no room");
+        return bf_result::BF_ERR_BAD_ARG;
+    }
+    if !e.world_ready {
+        return bf_result::BF_ERR_NOT_READY;
+    }
+    // SAFETY: the caller gives `cap` writable bytes at `out`, checked against the size above.
+    let out = std::slice::from_raw_parts_mut(out, cap as usize);
+    e.world.fill_light_box(IVec3 { x: origin.x, y: origin.y, z: origin.z }, out);
+    bf_result::BF_OK
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn bf_debug_set_camera(
     e: bf_engine,

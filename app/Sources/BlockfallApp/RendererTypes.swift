@@ -1,3 +1,4 @@
+import CBlockcore
 import MetalKit
 import simd
 
@@ -350,7 +351,7 @@ struct PrecipUniforms {
     var wallClock: Float         = 0                       // 4 — animation time (seconds)
     var mode:      Float         = 0                       // 4 — 0=clear, 1=rain, 2=snow
     var boxSize:   Float         = 0                       // 4 — full edge length of spawn volume (world units)
-    var pad0:      Float         = 0                       // 4
+    var light:     Float         = 0                       // 4 — how light the day is
 }
 
 /// Uniforms for the ambient-life sprite pass (birds / fireflies). 96 bytes.
@@ -361,4 +362,110 @@ struct AmbientLifeUniforms {
     var wallClock:     Float         = 0                       // 4 — animation time
     var horizonOn:     Float         = 0   // #180 horizon curvature enable (0 = flat)
     var aspect:        Float         = 1                       // drawable width / height
+}
+
+/// The passes a look draws its own way (#362). Everything else is shared by all looks.
+struct ScenePipelines {
+    let terrain, sky, water, weather, underwater, prop, nearLeaves, hand, bright, composite: MTLRenderPipelineState
+
+    init(_ device: MTLDevice, _ lib: MTLLibrary, colorFormat: MTLPixelFormat, look: Bool = false) {
+        func make(_ vertex: String, _ fragment: String, _ format: MTLPixelFormat = .rgba16Float,
+                  depth: Bool = true, blend: Bool = false) -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: vertex)
+            d.fragmentFunction = lib.makeFunction(name: fragment)
+            d.colorAttachments[0].pixelFormat = format
+            if depth { d.depthAttachmentPixelFormat = .depth32Float }
+            if blend {
+                d.colorAttachments[0].isBlendingEnabled = true
+                d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+                d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                d.colorAttachments[0].sourceAlphaBlendFactor = .one
+                d.colorAttachments[0].destinationAlphaBlendFactor = .zero
+            }
+            do { return try device.makeRenderPipelineState(descriptor: d) }
+            catch { fatalError("\(fragment) pipeline failed: \(error)") }
+        }
+        // Classic draws land and water from one shader each, as always: apart, a few of its pixels change (#362).
+        terrain = look ? make("landVmain", "landFmain") : make("vmain", "fmain")
+        sky = make("skyVmain", "skyFmain")
+        // The chunk meshes again: only water and glass, blended over what is behind them.
+        water = make(look ? "waterVmain" : "vmain", "waterFmain", blend: true)
+        weather = make("precipVert", "precipFrag", blend: true)
+        underwater = make("underwaterVmain", "underwaterFmain", blend: true)
+        prop = make("propInstVmain", "propFmain")
+        nearLeaves = look ? make("propInstVmain", "propRaggedFmain") : prop
+        hand = make("viewModelVmain", "viewModelFmain")
+        bright = make("fullscreenVert", "bloomBrightFrag", depth: false)
+        composite = make("fullscreenVert", "compositeFrag", colorFormat, depth: false)
+    }
+}
+
+/// Plants as shared corners. A round leaf is 48 triangles, and drawn one by one the
+/// graphics chip would work out 144 corners where only 36 differ. The numbers in here point every
+/// corner at the first one that is the same, so the shader and the picture stay as they are.
+struct PlantCorners {
+    let buffer: MTLBuffer
+    private let offsets: [Int]
+
+    init(_ device: MTLDevice) {
+        var numbers: [UInt16] = [], offsets: [Int] = []
+        for row in 0..<Renderer.propRowCount {
+            offsets.append(numbers.count * 2)
+            let each = Renderer.propRowVertsPerShape[row], shape = Renderer.propPartShape(Renderer.propTypeRows[row])
+            var first: [[Int]: Int] = [:]
+            for v in 0..<Renderer.propRowVertexCounts[row] {
+                let key = [v / each] + PlantCorners.corner(v % each, shape: Int(shape + 0.5), of: each)
+                numbers.append(UInt16(first[key] ?? v))
+                first[key] = first[key] ?? v
+            }
+        }
+        self.offsets = offsets
+        buffer = device.makeBuffer(bytes: numbers, length: numbers.count * 2, options: .storageModeShared)!
+    }
+
+    func draw(_ enc: MTLRenderCommandEncoder, row: Int, count: Int) {
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: Renderer.propRowVertexCounts[row], indexType: .uint16,
+                                  indexBuffer: buffer, indexBufferOffset: offsets[row], instanceCount: count)
+    }
+
+    /// Which corner of its shape a vertex is. Counts the way propRevVert in the shader does.
+    private static func corner(_ v: Int, shape: Int, of each: Int) -> [Int] {
+        let quad = v / 6, x = [0, 1, 1, 0, 1, 0][v % 6], y = [0, 0, 1, 0, 1, 1][v % 6]
+        if shape == 0 { return [0, quad, [0, 1, 2, 0, 2, 3][v % 6]] }
+        let around = shape == 1 && each >= 144 ? 8 : 6, up = shape == 1 ? (around == 8 ? 3 : 2) : 1
+        if v < around * up * 6 { return [1, quad % around + x, quad / around + y] }
+        let lid = (v - around * up * 6) / 3, c = (v - around * up * 6) % 3
+        return [2, lid / around, c == 0 ? -1 : lid % around + c - 1]
+    }
+}
+
+/// Tells what can not be in the picture, for plants, which come by the chunk.
+struct PictureCone {
+    let eye, forward, right, up: SIMD3<Float>
+    let wide, tall: Float           // half the picture at distance 1
+    private let slackX, slackY: Float
+
+    init(eye: SIMD3<Float>, forward: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, tall: Float, aspect: Float) {
+        (self.eye, self.forward, self.right, self.up) = (eye, forward, right, up)
+        (self.tall, wide) = (tall, tall * aspect)
+        // The tallest plant, a big cactus, reaches 5 blocks from its own block.
+        slackX = 6 * (1 + wide * wide).squareRoot()
+        slackY = 6 * (1 + tall * tall).squareRoot()
+    }
+
+    /// The way from the eye to a plant, the short way around the world and with the bent horizon.
+    func way(to p: bf_vec3) -> SIMD3<Float> {
+        var d = SIMD3<Float>(p.x, p.y, p.z) - eye
+        d += 0.5
+        d.x -= 32768 * (d.x / 32768).rounded()
+        d.z -= 32768 * (d.z / 32768).rounded()
+        d.y -= Renderer.horizonK * (d.x * d.x + d.z * d.z)
+        return d
+    }
+    func mayShow(_ d: SIMD3<Float>) -> Bool {
+        let z = simd_dot(d, forward), ahead = max(z, 0)
+        guard z > -6, abs(simd_dot(d, right)) < ahead * wide + slackX else { return false }
+        return abs(simd_dot(d, up)) < ahead * tall + slackY
+    }
 }
