@@ -7,16 +7,17 @@ impl<'c> World<'c> {
             return 1e9;
         }
         let bd = self.content.and_then(|c| c.block_by_id(b));
-        let hardness = bd.map(|d| d.hardness as f32).unwrap_or(6.0);
+        let hardness = self.numbers.own(Own::Hard, b).map(|v| v as f32)
+            .unwrap_or_else(|| bd.map(|d| d.hardness as f32).unwrap_or(6.0));
         let req = bd.map(|d| d.required_tier).unwrap_or(0);
-        let mut t = 0.15 + hardness * 0.05;
+        let mut t = self.numbers.dig_time + hardness * self.numbers.dig_hard;
         if let (Some(inv), Some(content)) = (self.inv.as_ref(), self.content) {
             let it = content.item_by_id(inv.get(self.selected as usize).item);
             let tier = it.map(|d| d.tool_tier).unwrap_or(0);
             if tier > 0 && tier >= req {
-                t *= 0.35;
+                t *= self.numbers.dig_tool;
             } else if req > 0 && tier < req {
-                t *= 4.0;
+                t *= self.numbers.dig_wrong;
             }
         }
         t
@@ -52,7 +53,7 @@ impl<'c> World<'c> {
     // remesh + co-op replication, so the print shows for everyone and persists with the
     // edited chunk. Cheap and bounded: O(1) per step, no separate print list to cap.
     pub(super) fn stamp_footprint(&mut self, cell: IVec3) {
-        if self.block_at(cell) == SNOW_LAYER {
+        if self.block_at(cell) == SNOW_LAYER && self.may_change_by_itself(Self::to_chunk(cell)) {
             self.set_block_internal(cell, TRODDEN_SNOW);
         }
     }
@@ -96,9 +97,7 @@ impl<'c> World<'c> {
         } else {
             sel.durability
         };
-        if dur > 0 {
-            dur -= 1;
-        }
+        dur = dur.saturating_sub(self.numbers.tool_wear as u16);
         let target = self.target;
         if dur == 0 {
             let mut newsel = sel;
@@ -274,6 +273,7 @@ impl<'c> World<'c> {
             if broken == 51 {
                 drop = self.item_id_by_name("oak_log");
             }
+            drop = self.gives(broken, drop);
             // #170 blockfall: the block bursts into physical debris that falls,
             // bounces, and magnets to the player. The drop item rides on the
             // debris and enters the inventory on collection (debris.rs), which
@@ -323,6 +323,7 @@ impl<'c> World<'c> {
                     .and_then(|c| c.block_by_id(ab))
                     .map(|d| d.drop_item)
                     .unwrap_or(0);
+                let adrop = self.gives(ab, adrop);
                 // #170 a popped prop bursts too; its drop rides the debris.
                 self.spawn_debris_burst(above, ab, adrop);
                 self.set_block_internal(above, AIR);
@@ -371,7 +372,7 @@ impl<'c> World<'c> {
             td.z * frac(o.z, step.z),
         );
         let mut prev = v;
-        for _ in 0..128 {
+        for _ in 0..self.numbers.reach {
             if self.block_at(v) != AIR {
                 self.has_target = true;
                 // #179: canonical voxels so chest keys / edits keyed off the

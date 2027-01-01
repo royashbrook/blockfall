@@ -20,10 +20,19 @@ impl<'c> World<'c> {
         NO_FLOOR
     }
 
+    /// May a tree with its leaves be here? See may_change_by_itself.
+    fn tree_may_grow(&self, wx: i32, surf: i32, wz: i32) -> bool {
+        let corner = |x: i32, y: i32, z: i32| Self::to_chunk(IVec3 { x: wx + x, y: surf + y, z: wz + z });
+        let (low, high) = (corner(0, 1, 0).y, corner(0, self.numbers.tree_height + 4, 0).y);
+        [(-2, -2), (-2, 2), (2, -2), (2, 2)].iter().all(|&(x, z)| {
+            (low..=high).all(|y| self.may_change_by_itself(ChunkCoord { y, ..corner(x, 1, z) }))
+        })
+    }
+
     pub(super) fn grow_small_tree(&mut self, wx: i32, surf: i32, wz: i32) {
         const LOG: BlockId = 21;
         const LEAFB: BlockId = 5;
-        let h = 4 + (self.rand01() * 2.0) as i32;
+        let h = self.numbers.tree_height + (self.rand01() * 2.0) as i32;
         let top = surf + h;
         for y in (surf + 1)..=top {
             self.set_block_internal(IVec3 { x: wx, y, z: wz }, LOG);
@@ -59,15 +68,16 @@ impl<'c> World<'c> {
         if self.regrow_timer > 0.0 {
             return;
         }
-        self.regrow_timer = 5.0;
+        self.regrow_timer = self.numbers.trees_every;
         let px = Self::ifloor(self.pos.x);
         let pz = Self::ifloor(self.pos.z);
         let mut grew = 0;
         let mut attempt = 0;
-        while attempt < 12 && grew < 2 {
+        let area = self.numbers.trees_area;
+        while attempt < self.numbers.trees_tries && grew < self.numbers.trees_many {
             attempt += 1;
-            let wx = px + (self.rand01() * 96.0) as i32 - 48;
-            let wz = pz + (self.rand01() * 96.0) as i32 - 48;
+            let wx = px + (self.rand01() * area) as i32 - (area * 0.5) as i32;
+            let wz = pz + (self.rand01() * area) as i32 - (area * 0.5) as i32;
             if self.region_sat(Self::to_chunk(IVec3 { x: wx, y: 0, z: wz })) < 0.5 {
                 continue;
             }
@@ -106,7 +116,7 @@ impl<'c> World<'c> {
                     }
                 }
             }
-            if near_tree {
+            if near_tree || !self.tree_may_grow(wx, surf, wz) {
                 continue;
             }
             self.grow_small_tree(wx, surf, wz);

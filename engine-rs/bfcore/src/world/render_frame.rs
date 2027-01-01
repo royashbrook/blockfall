@@ -221,12 +221,12 @@ impl<'c> World<'c> {
         let fwd = self.forward_dir();
         let flat = normalize(V3::new(fwd.x, 0.0, fwd.z));
         let rightv = normalize(cross(flat, V3::new(0.0, 1.0, 0.0)));
-        let bob_y = (self.bob_phase * 2.0).sin() * 0.06 * self.bob_amt;
-        let bob_x = self.bob_phase.cos() * 0.045 * self.bob_amt;
+        let bob_y = (self.bob_phase * 2.0).sin() * 0.06 * self.bob_amt * self.numbers.bob;
+        let bob_x = self.bob_phase.cos() * 0.045 * self.bob_amt * self.numbers.bob;
         let eye = self.pos + V3::new(0.0, bob_y, 0.0) + rightv * bob_x;
         let ctr = eye + fwd;
         let view = look_at(eye, ctr, V3::new(0.0, 1.0, 0.0));
-        let proj = perspective(1.20, 1.6, 0.05, 1024.0);
+        let proj = perspective(1.20 / self.numbers.zoom, 1.6, 0.05, 1024.0);
         out.camera.view.m = view;
         out.camera.proj.m = proj;
         out.camera.position = bf_vec3 {
@@ -239,7 +239,9 @@ impl<'c> World<'c> {
             y: fwd.y,
             z: fwd.z,
         };
-        let t = Self::day_time(self.world_clock);
+        // As it is, or a calm version of it when the terminal plays with the world (#368).
+        let air = self.sky.shown(self.air(eye));
+        let t = air.phase;
         out.camera.time_of_day = t;
         let ang = t * 6.2831853;
         out.camera.sun_dir = bf_vec3 {
@@ -247,16 +249,7 @@ impl<'c> World<'c> {
             y: -ang.sin() - 0.25,
             z: 0.90,
         };
-        out.camera.underwater = if self.block_at(IVec3 {
-            x: Self::ifloor(eye.x),
-            y: Self::ifloor(eye.y),
-            z: Self::ifloor(eye.z),
-        }) == WATER
-        {
-            1.0
-        } else {
-            0.0
-        };
+        out.camera.underwater = if air.water { 1.0 } else { 0.0 };
         // Cold area scan.
         {
             let mut cold = false;
@@ -277,8 +270,7 @@ impl<'c> World<'c> {
             // world_clock), see time.rs. State for the HUD:
             //   0 = Clear, 1 = Rain, 2 = Snow, 3 = Partly Cloudy, 4 = Overcast.
             // Precip only under heavy coverage, so rain never falls from blue sky.
-            let cover = Self::weather_cover(self.seed, self.world_clock);
-            let precip = cover > 0.78 && Self::weather_precip(self.seed, self.world_clock);
+            let (cover, precip) = (air.cover, air.rain);
             self.weather = if precip {
                 if cold {
                     2
@@ -311,7 +303,7 @@ impl<'c> World<'c> {
             let depth = (surf - Self::ifloor(eye.y)) as f32;
             out.camera.underground = ((depth - 3.0) / 8.0).clamp(0.0, 1.0);
         }
-        out.camera.local_sat = self.colour_here;
+        out.camera.local_sat = air.colour;
         out.interp_alpha = 0.0;
         out.draws = draws.as_ptr();
         out.draw_count = draws.len() as u32;
@@ -448,7 +440,7 @@ impl<'c> World<'c> {
                     } else if social != 0 {
                         cr.social.progress()
                     } else if artisan {
-                        cr.routine.progress()
+                        cr.routine.progress(&self.numbers)
                     } else {
                         0.0
                     },

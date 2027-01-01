@@ -1,8 +1,5 @@
 use super::*;
 
-// Worldgen's largest tree has 16 trunk logs plus three 3-log branches (25).
-// Keep the walk bounded, with a little room for joined branch geometry.
-const MAX_NATURAL_TREE_LOGS: usize = 32;
 
 #[derive(Clone)]
 pub(super) struct FallingBlock {
@@ -33,7 +30,7 @@ impl<'c> World<'c> {
     }
 
     fn spawn_falling(&mut self, w: IVec3, b: BlockId, as_item: bool, vel: V3) {
-        if self.falling.len() > 200 {
+        if self.falling.len() > self.numbers.falling_most as usize {
             return;
         }
         let spin = self.rand01() * 6.2831853;
@@ -84,13 +81,13 @@ impl<'c> World<'c> {
         }
         self.set_block_internal(t, WATER);
         let mut w = t;
-        for _ in 0..64 {
+        for _ in 0..self.numbers.water_falls {
             let below = IVec3 {
                 x: w.x,
                 y: w.y - 1,
                 z: w.z,
             };
-            if self.block_at(below) != AIR {
+            if self.block_at(below) != AIR || !self.may_change_by_itself(Self::to_chunk(below)) {
                 break;
             }
             self.set_block_internal(w, AIR);
@@ -122,9 +119,11 @@ impl<'c> World<'c> {
         };
         let mut stack = vec![base];
         let mut seen = HashSet::from([(base.x, base.y, base.z)]);
+        // Worldgen's largest tree has 16 trunk logs plus three 3-log branches (25), and
+        // tree.logs a little room for joined branch geometry.
         let mut checked = 0;
         while let Some(w) = stack.pop() {
-            if checked >= MAX_NATURAL_TREE_LOGS {
+            if checked >= self.numbers.tree_logs {
                 break;
             }
             checked += 1;
@@ -166,7 +165,7 @@ impl<'c> World<'c> {
         let mut seen: HashSet<(i32, i32, i32)> = HashSet::new();
         seen.insert((base.x, base.y, base.z));
         while let Some(w) = stack.pop() {
-            if logs.len() >= MAX_NATURAL_TREE_LOGS {
+            if logs.len() >= self.numbers.tree_logs as usize {
                 break;
             }
             logs.push(w);
@@ -200,7 +199,7 @@ impl<'c> World<'c> {
         let mut leaves_removed = 0;
         let logs_copy = logs.clone();
         for lw in &logs_copy {
-            if leaves_removed >= 160 {
+            if leaves_removed >= self.numbers.tree_leaves {
                 break;
             }
             for dx in -3..=3 {
@@ -230,10 +229,11 @@ impl<'c> World<'c> {
 
     pub(super) fn update_falling(&mut self, dt: f32) {
         let n = self.falling.len();
+        let gravity = self.numbers.gravity_blocks;
         for i in 0..n {
             let (px, py, pz) = {
                 let fb = &mut self.falling[i];
-                fb.vel.y -= 26.0 * dt;
+                fb.vel.y -= gravity * dt;
                 fb.pos = Self::wrap_v3_xz(fb.pos + fb.vel * dt);
                 fb.spin += fb.spin_rate * dt;
                 fb.life -= dt;
@@ -251,12 +251,13 @@ impl<'c> World<'c> {
                     (fb.as_item, fb.block)
                 };
                 if as_item {
-                    let id = self.item_that_places(block);
+                    let id = self.gives(block, self.item_that_places(block));
+                    let count = self.drops(block);
                     if id != 0 {
                         if let Some(inv) = self.inv.as_mut() {
                             inv.add(ItemStack {
                                 item: id,
-                                count: 1,
+                                count,
                                 durability: 0xFFFF,
                             });
                         }

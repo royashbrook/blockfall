@@ -161,11 +161,17 @@ final class PauseOverlay: CardOverlay {
     var onResume: (() -> Void)?
     var onMode: (() -> Void)?
     var onTogether: (() -> Void)?
+    var onTerminal: (() -> Void)?
     var onTouchSize: ((TouchControlSize) -> Void)?
     var onWorlds: (() -> Void)?
     var onGraphics: (() -> Void)?
 
     private let status = UILabel()
+    /// "3 numbers changed", with a button that resets them (#368). Only there when it is so.
+    private let numbers = UILabel()
+    private lazy var numbersButton = makeButton("Reset", color: UIColor(red: 0.32, green: 0.35, blue: 0.43, alpha: 1), size: 15, height: 44)
+    private lazy var numbersRow = FittingRow([numbers, numbersButton], widthForOneLine: 300, spacing: 12)
+    private var numbersAct: () -> Void = {}
     private let touchSize = UISegmentedControl(items: TouchControlSize.allCases.map(\.title))
     private lazy var worlds = makeButton("Save & Choose World", color: UIColor(red: 0.42, green: 0.45, blue: 0.54, alpha: 1))
     /// A friend's world is not saved here, and home is one step away.
@@ -217,15 +223,32 @@ final class PauseOverlay: CardOverlay {
         mode.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
         let together = makeButton("Play Together", color: UIColor(red: 0.56, green: 0.36, blue: 0.76, alpha: 1), height: 52)
         together.addTarget(self, action: #selector(togetherTapped), for: .touchUpInside)
+        let terminal = makeButton("Terminal", color: UIColor(red: 0.08, green: 0.32, blue: 0.24, alpha: 1))
+        terminal.addAction(UIAction { [weak self] _ in self?.onTerminal?() }, for: .touchUpInside)
+        numbers.textColor = UIColor.white.withAlphaComponent(0.82)
+        numbers.font = .systemFont(ofSize: 15, weight: .medium)
+        numbers.numberOfLines = 0
+        numbersButton.addAction(UIAction { [weak self] _ in self?.numbersAct() }, for: .touchUpInside)
+        // Below the width that the card wants (700), or under the text it would make the card narrow.
+        numbersButton.setContentHuggingPriority(.init(600), for: .horizontal)
+        numbersRow.isHidden = true
         let graphics = makeButton("Visual Settings", color: UIColor(red: 0.20, green: 0.56, blue: 0.64, alpha: 1))
         graphics.addTarget(self, action: #selector(graphicsTapped), for: .touchUpInside)
         worlds.addTarget(self, action: #selector(worldsTapped), for: .touchUpInside)
 
-        [title, instructions, touchSizeRow, resume, together, mode, graphics, worlds, status]
+        [title, instructions, touchSizeRow, resume, together, terminal, numbersRow, mode, graphics, worlds, status]
             .forEach(stack.addArrangedSubview)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func showNumbers(_ note: (text: String, button: String, act: () -> Void)?) {
+        numbersRow.isHidden = note == nil
+        guard let note else { return }
+        numbers.text = note.text
+        numbersButton.configuration?.title = note.button
+        numbersAct = note.act
+    }
 
     func showStatus(_ message: String) {
         status.text = message

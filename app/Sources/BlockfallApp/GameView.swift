@@ -33,6 +33,7 @@ final class GameView: MTKView {
     // #182 world map: 'M' opens the full-screen map overlay (the overlay itself
     // handles M/Esc to close, so this only fires to OPEN it).
     var onOpenMap: (() -> Void)?
+    var onOpenTerminal: (() -> Void)?      // #368, the key left of 1
 
     // Screenshot request: set by the backslash key (keyCode 42), consumed by the
     // Renderer's draw loop AFTER the frame is presented (so the drawable is valid).
@@ -157,6 +158,13 @@ final class GameView: MTKView {
         queue(BF_ACT_SET_HYPERSPEED, on ? 1 : 0)
     }
 
+    /// The engine says how the sun is held, or that it is free again.
+    func noteTimeMode(_ mode: Int32) {
+        guard mode != timeMode else { return }
+        timeMode = mode
+        onTimeModeChanged?(mode)
+    }
+
     func setTimeMode(_ mode: Int32) {
         timeMode = mode
         queue(BF_ACT_SET_TIME_MODE, mode)
@@ -197,6 +205,10 @@ final class GameView: MTKView {
         // While paused, no game key should act — 'E' especially would re-capture the
         // mouse and make the pause overlay buttons unclickable.
         guard !gamePaused else { return }
+        if TerminalView.opens(e.keyCode) {
+            if !invOpen && !chestOpen && !questLogOpen { onOpenTerminal?() }
+            return
+        }
         if e.keyCode == 37 { toggleQuestLog(); return }    // 'L' — quest log (#42)
         if e.keyCode == 14 { toggleInventory(); return }   // 'E' — inventory
         if e.keyCode == 8 { queue(BF_ACT_MODE_TOGGLE); return } // 'C' — creative/survival

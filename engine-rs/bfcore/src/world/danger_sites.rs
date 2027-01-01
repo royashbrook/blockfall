@@ -27,7 +27,7 @@ impl<'c> World<'c> {
     pub(super) fn maintain_danger_sites(&mut self, dt: f32) {
         // Re-arm cooldown for a cleared ruin, and how far the player must be for the
         // cooldown to tick / a respawn to be allowed.
-        const REARM_COOLDOWN: f32 = 300.0; // several minutes
+
         const AWAY_DIST: f32 = 64.0;
         if self.gen.is_none() || self.store.resident_count() < 20 {
             return;
@@ -74,7 +74,7 @@ impl<'c> World<'c> {
             None => return,
         };
         let boss_site = worldgen::worldgen_danger_site_is_boss(site_type);
-        let encounter_size = if boss_site { 1 } else { 3 };
+        let encounter_size = if boss_site { 1 } else { self.numbers.ruin_guards };
         // Only spawn once the ruin's chunk is actually resident (avoids spawning into
         // ungenerated space).
         if !self.store.is_resident(Self::to_chunk(IVec3 {
@@ -102,7 +102,7 @@ impl<'c> World<'c> {
                 let already_rewarded = {
                     let st = self.ruin_sites.get_mut(&key).expect("site present");
                     st.cleared = true;
-                    st.rearm_cd = REARM_COOLDOWN;
+                    st.rearm_cd = self.numbers.ruin_back;
                     st.rewarded
                 };
                 // Reward the player for clearing the ruin, once per site (never on a
@@ -166,7 +166,7 @@ impl<'c> World<'c> {
             c.hp = (d.max_health as i32).max(20);
             c.color = Self::color_for("boss", d.id);
         }
-        self.creatures.push(c);
+        self.add_creature(c);
         true
     }
 
@@ -217,7 +217,7 @@ impl<'c> World<'c> {
             })
             .unwrap_or_default();
         if !pool.is_empty() {
-            let pick = (self.rand01() * pool.len() as f32) as usize % pool.len();
+            let Some(pick) = self.pick_kind(&pool) else { return false };
             let d = &pool[pick];
             c.name = d.name.clone();
             c.model = d.model;
@@ -247,7 +247,7 @@ impl<'c> World<'c> {
                 "monster".into()
             };
         }
-        self.creatures.push(c);
+        self.add_creature(c);
         true
     }
 }

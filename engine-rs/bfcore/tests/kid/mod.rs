@@ -35,6 +35,17 @@ impl Kid {
     pub fn new_world(name: &str, seed: u64) -> Kid {
         let game = Game::open(&scratch(name), bf_game_mode::BF_MODE_SURVIVAL, 4);
         assert_eq!(unsafe { bf_world_new(game.e, seed) }, bf_result::BF_OK);
+        Kid::sits_down(game, seed)
+    }
+
+    /// Another day, in the world of a folder.
+    pub fn comes_back(dir: &str, seed: u64) -> Kid {
+        let game = Game::open(dir, bf_game_mode::BF_MODE_SURVIVAL, 4);
+        assert_eq!(unsafe { bf_world_load(game.e) }, bf_result::BF_OK);
+        Kid::sits_down(game, seed)
+    }
+
+    fn sits_down(game: Game, seed: u64) -> Kid {
         game.w().debug_set_sync_streaming(true);
         let mut kid = Kid {
             game, dice: Dice(seed | 1), seconds: 0.0, hud: unsafe { std::mem::zeroed() }, local_sat: 0.0,

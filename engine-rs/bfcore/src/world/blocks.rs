@@ -36,6 +36,7 @@ impl<'c> World<'c> {
             }
         }
         let [x, y, z] = [w.x, w.y, w.z].map(|v| Self::mod16(v) as usize);
+        self.terminal_remembers(cc);
         let chunk = self.store.get_or_create(cc);
         let was = chunk.get(x, y, z);
         chunk.set(x, y, z, b);

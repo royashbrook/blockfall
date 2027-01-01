@@ -21,8 +21,8 @@ impl<'c> World<'c> {
         match self.region_sat.get(&Self::region_key(cc)) {
             Some(&v) => v,
             // In a world that begins with waking a village grey is really grey (#364).
-            None if self.first_village.is_some() => 0.04,
-            None => DIM_SAT,
+            None if self.first_village.is_some() => self.numbers.grey_colour,
+            None => self.numbers.grey_colour_old,
         }
     }
 

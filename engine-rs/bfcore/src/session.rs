@@ -72,6 +72,8 @@ enum PktType {
     Bye = 13,
     /// Host: u16 which other client has left.
     Left = 14,
+    /// Host: every number of its world that is not normal, see World::pack_numbers (#368).
+    Numbers = 15,
 }
 
 /// Whoever is silent for this many seconds is gone. Everyone says 20 times a second where
@@ -129,6 +131,7 @@ impl PktType {
             12 => Some(PktType::Answer),
             13 => Some(PktType::Bye),
             14 => Some(PktType::Left),
+            15 => Some(PktType::Numbers),
             _ => None,
         }
     }
@@ -260,6 +263,7 @@ pub struct NetSession {
     // As a host.
     guests: HashMap<u16, Guest>,
     places: Vec<u8>, // as the guests know them
+    numbers: Vec<u8>, // the same
     places_timer: f64,
     gone: Vec<u16>, // guests who left, for the transport to forget
     visitors: Vec<Visitor>, // whoever did something last is last
@@ -301,6 +305,7 @@ impl NetSession {
             visit: if role == NetRole::Host { random() } else { 0 },
             guests: HashMap::new(),
             places: Vec::new(),
+            numbers: Vec::new(),
             places_timer: 0.0,
             gone: Vec::new(),
             visitors: Vec::new(),
@@ -549,6 +554,10 @@ impl NetSession {
                 world.take_places(r.p);
                 Some(())
             }
+            (NetRole::Client, PktType::Numbers) => {
+                world.take_numbers(r.p);
+                Some(())
+            }
             _ => None,
         };
     }
@@ -587,6 +596,7 @@ impl NetSession {
         self.guests.insert(peer, guest);
         self.send_to(peer, NetChannel::ReliableOrdered, &w.buf);
         self.send_to(peer, NetChannel::ReliableOrdered, &Self::places(world));
+        self.send_to(peer, NetChannel::ReliableOrdered, &Self::numbers(world));
         for some in world.known_chests().chunks(500) {
             self.send_to(peer, NetChannel::ReliableOrdered, &Self::chests(some, world));
         }
@@ -941,13 +951,18 @@ impl NetSession {
         }
     }
 
-    /// Tell the guests when a village has grown or a place was found.
+    /// Tell the guests when a village has grown, a place was found or a number was changed.
     fn send_places(&mut self, dt: f64, world: &World) {
         self.places_timer += dt;
         if self.guests.is_empty() || self.places_timer < 1.0 {
             return;
         }
         self.places_timer = 0.0;
+        let numbers = Self::numbers(world);
+        if numbers != self.numbers {
+            self.send_to_all(NetChannel::ReliableOrdered, &numbers);
+            self.numbers = numbers;
+        }
         let places = Self::places(world);
         if places != self.places {
             self.send_to_all(NetChannel::ReliableOrdered, &places);
@@ -958,6 +973,12 @@ impl NetSession {
     fn places(world: &World) -> Vec<u8> {
         let mut w = PktWriter::new(PktType::Places);
         w.buf.extend_from_slice(&world.pack_places());
+        w.buf
+    }
+
+    fn numbers(world: &World) -> Vec<u8> {
+        let mut w = PktWriter::new(PktType::Numbers);
+        w.buf.extend_from_slice(&world.pack_numbers());
         w.buf
     }
 

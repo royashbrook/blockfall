@@ -91,7 +91,7 @@ impl<'c> World<'c> {
             }
         }
 
-        damage * (1.0 - (f32::from(points) * 0.08).min(0.60))
+        damage * (1.0 - (f32::from(points) * self.numbers.armor).min(0.60))
     }
 }
 

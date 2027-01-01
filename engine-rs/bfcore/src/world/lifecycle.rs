@@ -72,6 +72,11 @@ impl<'c> World<'c> {
             dirty: HashSet::new(),
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
+            numbers: Numbers::default(),
+            terminal: terminal::Terminal::new(),
+            sky: calm::Sky::default(),
+            sounds_left: calm::MOST_SOUNDS,
+            all_loot_exists: false,
             first_village: None,
             trail: Default::default(),
             next_village: None,
@@ -92,6 +97,8 @@ impl<'c> World<'c> {
             unsaved: HashSet::new(),
             saved_in: None,
             saving: None,
+            saves: 0,
+            last_save: (0, Ok(())),
             since_autosave: 0.0,
             damaged: Vec::new(),
             lost: Vec::new(),
@@ -179,6 +186,7 @@ impl<'c> World<'c> {
             place: IVec3::default(),
             touch_aim: None,
             stream_r: render_units_to_chunk_radius(6),
+            view_setting: 6,
             stream_active_r: 2,
             hyperspeed: false,
             surf_cy_cache: HashMap::new(),
@@ -217,7 +225,9 @@ impl<'c> World<'c> {
         self.mode = m;
     }
     pub fn set_render_distance(&mut self, chunks: i32) {
-        self.stream_r = render_units_to_chunk_radius(chunks);
+        self.view_setting = chunks;
+        let units = if self.numbers.view_far > 0 { self.numbers.view_far } else { chunks };
+        self.stream_r = render_units_to_chunk_radius(units);
         self.stream_active_r = self.stream_active_r.clamp(2, self.stream_r);
     }
     pub fn apply_render_distance(&mut self, chunks: i32) {
@@ -267,6 +277,10 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn fx(&mut self, code: i32, p: IVec3, extra: i32) {
+        // The ones above ask for something, and happen once: a talk, a torch, a village.
+        if code < 20 && !self.may_sound() {
+            return;
+        }
         if let Some(cb) = self.fx_cb.as_mut() {
             cb(code, p, extra);
         }
@@ -280,6 +294,7 @@ impl<'c> World<'c> {
         self.inv = Some(Inventory::new(BF_INVENTORY_SLOTS, Some(c)));
         self.glow_id = self.block_id_by_name("glow_block");
         self.beacon_id = self.block_id_by_name("beacon_block");
+        self.all_loot_exists = self.loot_exists();
         self.give_starter_items();
     }
 
@@ -383,23 +398,27 @@ impl<'c> World<'c> {
     pub(super) fn clear_world(&mut self) {
         // Its folder may be used again right away, so no thread may still be writing.
         let _ = self.finish_saving();
+        self.close_numbers();
         for rec in self.meshes.values().filter(|r| r.has_buffers) {
             self.gpu_free(rec.vbuf.handle);
             self.gpu_free(rec.ibuf.handle);
         }
         let old = std::mem::replace(self, World::new(None));
+        self.terminal = old.terminal.for_another_world();
+        self.saves = old.saves;
         self.gen = old.gen;
         self.alloc = old.alloc;
         self.has_alloc = old.has_alloc;
         self.mode = old.mode;
         self.time_mode = old.time_mode;
         self.hyperspeed = old.hyperspeed;
-        self.stream_r = old.stream_r;
+        self.set_render_distance(old.view_setting);
         self.sync_stream = old.sync_stream;
         self.content = old.content;
         self.extra = old.extra;
         self.glow_id = old.glow_id;
         self.beacon_id = old.beacon_id;
+        self.all_loot_exists = old.all_loot_exists;
         self.inv = old.inv;
         self.equipment = old.equipment;
         self.selected = old.selected;

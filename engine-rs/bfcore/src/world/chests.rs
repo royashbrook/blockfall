@@ -7,6 +7,36 @@ const MOST_CHESTS: usize = 100_000;
 
 // #109 per-chest container state, keyed in the world by the chest block's world
 // position. Contents roll lazily from seed+position, then persist through chests.dat.
+/// What can be in a chest: name, the fewest and the most.
+type Loot = &'static [(&'static str, u16, u16)];
+const EPIC_LOOT: Loot = &[
+    ("iron_sword", 1, 1),
+    ("iron_pickaxe", 1, 1),
+    ("iron_ingot", 2, 5),
+    ("crystal_shard", 2, 5),
+    ("color_dust", 4, 8),
+    ("glow_dust", 3, 6),
+    ("honey_cake", 2, 4),
+    ("crystal_lamp", 1, 2),
+];
+const RUIN_LOOT: Loot = &[
+    ("iron_ingot", 1, 2),
+    ("crystal_shard", 1, 3),
+    ("color_dust", 2, 5),
+    ("glow_dust", 1, 3),
+    ("honey_cake", 1, 2),
+    ("torch", 4, 8),
+    ("coal", 1, 3),
+];
+const COMMON_LOOT: Loot = &[
+    ("oak_planks", 4, 8),
+    ("torch", 2, 6),
+    ("berry_cluster", 2, 4),
+    ("stick", 4, 8),
+    ("coal", 1, 3),
+    ("mushroom", 1, 2),
+];
+
 #[derive(Clone)]
 pub(super) struct ChestData {
     pub(super) slots: [ItemStack; CHEST_SLOTS],
@@ -77,42 +107,9 @@ impl<'c> World<'c> {
                     && Self::wrap_signed_block(az - w.z).abs() <= 6
             })
             .unwrap_or(false);
-        let table: &[(&str, u16, u16)] = if is_epic {
-            &[
-                ("iron_sword", 1, 1),
-                ("iron_pickaxe", 1, 1),
-                ("iron_ingot", 2, 5),
-                ("crystal_shard", 2, 5),
-                ("color_dust", 4, 8),
-                ("glow_dust", 3, 6),
-                ("honey_cake", 2, 4),
-                ("crystal_lamp", 1, 2),
-            ]
-        } else if is_ruin {
-            &[
-                ("iron_ingot", 1, 2),
-                ("crystal_shard", 1, 3),
-                ("color_dust", 2, 5),
-                ("glow_dust", 1, 3),
-                ("honey_cake", 1, 2),
-                ("torch", 4, 8),
-                ("coal", 1, 3),
-            ]
-        } else {
-            &[
-                ("oak_planks", 4, 8),
-                ("torch", 2, 6),
-                ("berry_cluster", 2, 4),
-                ("stick", 4, 8),
-                ("coal", 1, 3),
-                ("mushroom", 1, 2),
-            ]
-        };
+        let table = if is_epic { EPIC_LOOT } else if is_ruin { RUIN_LOOT } else { COMMON_LOOT };
         for slot in 0..CHEST_SLOTS {
-            let h = Self::chest_hash(self.seed, w, slot as u64 + 1);
-            if h % 3 == 0 {
-                continue;
-            }
+            let Some(h) = self.chest_slot_roll(w, slot) else { continue };
             let (name, lo, hi) = table[(h >> 8) as usize % table.len()];
             let id = self.item_id_by_name(name);
             if id == 0 {
@@ -127,6 +124,24 @@ impl<'c> World<'c> {
             };
         }
         out
+    }
+
+    /// The dice for one slot of a chest. None: it stays empty.
+    fn chest_slot_roll(&self, w: IVec3, slot: usize) -> Option<u64> {
+        Some(Self::chest_hash(self.seed, w, slot as u64 + 1)).filter(|h| h % 3 != 0)
+    }
+
+    pub(super) fn loot_exists(&self) -> bool {
+        [EPIC_LOOT, RUIN_LOOT, COMMON_LOOT].iter().flat_map(|t| t.iter()).all(|l| self.item_id_by_name(l.0) != 0)
+    }
+
+    /// Is there anything in a chest that nobody has opened? What it is depends on where the
+    /// chest stands, and finding that out takes long. That there is something does not.
+    fn unopened_has_contents(&self, w: IVec3) -> bool {
+        if self.all_loot_exists {
+            return (0..CHEST_SLOTS).any(|slot| self.chest_slot_roll(w, slot).is_some());
+        }
+        self.roll_chest_loot(w).iter().any(|slot| !slot.is_empty())
     }
 
     pub(super) fn ensure_chest(&mut self, w: IVec3) {
@@ -155,7 +170,21 @@ impl<'c> World<'c> {
             .get(&(w.x, w.y, w.z))
             .filter(|data| data.filled)
             .map(ChestData::has_contents)
-            .unwrap_or_else(|| self.roll_chest_loot(w).iter().any(|slot| !slot.is_empty()))
+            .unwrap_or_else(|| self.unopened_has_contents(w))
+    }
+
+    /// Does somebody keep things in this chest, or other ones than it was born with?
+    pub(super) fn is_somebodys_chest(&self, w: IVec3) -> bool {
+        let same = |a: &ItemStack, b: &ItemStack| (a.item, a.count) == (b.item, b.count);
+        self.chests.get(&(w.x, w.y, w.z)).filter(|c| c.filled && c.has_contents())
+            .is_some_and(|c| !c.slots.iter().zip(&self.roll_chest_loot(w)).all(|(a, b)| same(a, b)))
+    }
+
+    /// A chest went with its block.
+    pub(super) fn forget_chest(&mut self, w: IVec3) {
+        if self.chests.remove(&(w.x, w.y, w.z)).is_some() {
+            self.tell(News::Chest(w));
+        }
     }
 
     fn dirty_chest_if_occupancy_changed(&mut self, w: IVec3, was_nonempty: bool) {
@@ -465,6 +494,31 @@ mod tests {
             .expect("given item is in inventory");
         assert!(world.chest_deposit(pos, inv_slot));
         assert!(!world.dirty.contains(&cc), "filled-to-filled deposit does not remesh");
+    }
+
+    /// A player can put a million chests into a world (#368), and the mesher asks each of them.
+    #[test]
+    fn a_hundred_thousand_chests_are_asked_in_no_time() {
+        let mut content = ContentRegistry::new();
+        assert!(content.load(CONTENT));
+        let mut world = World::new(None);
+        world.set_content(&content);
+        world.seed = 11;
+        // The same answer as the loot itself gives, also beside ruins and boss places.
+        let boss = (-12..12).flat_map(|x| (-12..12).map(move |z| IVec3 { x: 6621 + x, y: 18, z: 30886 + z }));
+        let mut empty = 0;
+        for w in boss.chain((0..1500).map(|i| IVec3 { x: i * 37 % 32768, y: i % 90, z: i * 101 % 32768 })) {
+            let full = world.roll_chest_loot(w).iter().any(|slot| !slot.is_empty());
+            assert_eq!(world.chest_has_contents(w), full, "{w:?}");
+            empty += usize::from(!full);
+        }
+        println!("{empty} of them are empty");
+        let start = std::time::Instant::now();
+        let full = (0..100_000).filter(|i| world.chest_has_contents(IVec3 { x: i % 100, y: i / 10_000, z: i / 100 % 100 })).count();
+        assert!(full > 90_000);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500), "it takes {:?}", start.elapsed());
+        // Without the items there is no loot to be had.
+        assert!(!World::new(None).chest_has_contents(IVec3 { x: 1, y: 2, z: 3 }));
     }
 
     #[test]

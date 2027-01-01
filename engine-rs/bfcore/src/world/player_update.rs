@@ -1,20 +1,19 @@
 use super::*;
 
-/// How fast the player goes, in blocks a second: walking and running, in Survival and in
-/// Creative, where it is also how fast you fly. Nothing else says how fast (#371).
-const SURVIVAL_WALK: f32 = 5.0;
-const SURVIVAL_RUN: f32 = 8.5;
-const CREATIVE_WALK: f32 = 8.0;
-const CREATIVE_RUN: f32 = 42.5;
-
 impl<'c> World<'c> {
+    /// In Creative, and wherever the number fly is on.
+    fn is_flying(&self) -> bool {
+        self.mode == bf_game_mode::BF_MODE_CREATIVE || self.numbers.flying != 0
+    }
+
+    /// How fast the player goes, in blocks a second: walking and running, and both for whoever
+    /// flies. Nothing else says how fast (#371), and the four numbers are in numbers.rs (#368).
     pub(super) fn player_speed(&self, run: bool) -> f32 {
-        let creative = self.mode == bf_game_mode::BF_MODE_CREATIVE;
-        match (creative, run) {
-            (false, false) => SURVIVAL_WALK,
-            (false, true) => SURVIVAL_RUN,
-            (true, false) => CREATIVE_WALK,
-            (true, true) => CREATIVE_RUN,
+        match (self.is_flying(), run) {
+            (false, false) => self.numbers.walk_speed,
+            (false, true) => self.numbers.run_speed,
+            (true, false) => self.numbers.fly_speed,
+            (true, true) => self.numbers.fly_fast,
         }
     }
 
@@ -22,10 +21,10 @@ impl<'c> World<'c> {
         if self.hurt_cd > 0.0 {
             return;
         }
-        let dmg = self.absorb_armor_damage(dmg);
+        let dmg = self.absorb_armor_damage(dmg) * self.numbers.hurt;
         self.health = (self.health - dmg).max(0.0);
-        self.hurt_cd = 0.6;
-        self.regen_cd = 5.0;
+        self.hurt_cd = self.numbers.hurt_pause;
+        self.regen_cd = self.numbers.health_wait;
         let pv = self.player_voxel();
         self.fx(9, pv, 0);
     }
@@ -39,7 +38,7 @@ impl<'c> World<'c> {
         };
         self.pos = self.start_again_on_the_way().unwrap_or(V3::new(self.spawn.x, y, self.spawn.z));
         self.vy = 0.0;
-        self.health = 20.0;
+        self.health = self.numbers.health_most;
         self.oxygen = 1.0;
         self.hurt_cd = 1.5;
         self.regen_cd = 0.0;
@@ -85,11 +84,46 @@ impl<'c> World<'c> {
 
     // ---- per-frame update ------------------------------------------------
     pub fn update(&mut self, input: &bf_frame_input, dt: f64) {
+        self.terminal_tick(dt);
         // #260 dt=0 is the single-player pause contract. Do not run threshold-driven
         // maintenance or AI at all: several of those paths can mutate without time passing.
         if dt == 0.0 {
             return;
         }
+        let speed = self.numbers.game_speed;
+        let clock = self.world_clock;
+        if speed == 1.0 {
+            self.step(input, dt);
+        } else {
+            self.other_speed(input, dt.min(0.1) * speed);
+        }
+        self.keep_the_sky_calm(dt, clock);
+    }
+
+    /// The world runs faster or slower than the clock on the wall. Faster is more steps, as
+    /// many as there is time for: the picture must go on, or nobody could turn this off again.
+    fn other_speed(&mut self, input: &bf_frame_input, mut seconds: f64) {
+        const STEP: f64 = 0.05;
+        const PATIENCE: std::time::Duration = std::time::Duration::from_millis(40);
+        let start = std::time::Instant::now();
+        let mut input = *input;
+        // Looking around is not a matter of time, also when it stands still.
+        self.look(&input);
+        (input.look_yaw_delta, input.look_pitch_delta) = (0.0, 0.0);
+        while seconds > 0.0 && start.elapsed() < PATIENCE {
+            self.step(&input, seconds.min(STEP));
+            seconds -= STEP;
+        }
+    }
+
+    fn look(&mut self, input: &bf_frame_input) {
+        self.yaw += input.look_yaw_delta;
+        self.pitch += input.look_pitch_delta;
+        let lim = 1.5533;
+        self.pitch = self.pitch.clamp(-lim, lim);
+    }
+
+    fn step(&mut self, input: &bf_frame_input, dt: f64) {
         let mut dt = dt;
         if dt > 0.1 {
             dt = 0.1;
@@ -98,7 +132,7 @@ impl<'c> World<'c> {
         self.player_action_timer = (self.player_action_timer - dtf).max(0.0);
         self.moving =
             (input.move_forward.abs() + input.move_strafe.abs() + (input.jump as f32).abs()) > 0.1;
-        self.world_clock += dt;
+        self.move_the_sun(dt);
         self.pay_what_is_owed();
         self.pave(2.0);
         // Hold the sun fixed when always-day / always-night is active (no-op in auto).
@@ -121,17 +155,19 @@ impl<'c> World<'c> {
         } else if let Some(next) = self.toasts_next.pop_front() {
             self.toast(&next);
         }
-        if self.regen_cd <= 0.0 && self.health < 20.0 {
-            self.health = (self.health + 1.2 * dtf).min(20.0);
+        let health_most = self.numbers.health_most;
+        if self.regen_cd <= 0.0 && self.health < health_most {
+            self.health = (self.health + self.numbers.health_back * dtf).min(health_most);
         }
+        self.health = self.health.min(health_most);
         // Oxygen / drowning.
         let head_under = self.block_at(self.player_voxel()) == WATER;
         if head_under {
-            self.oxygen = (self.oxygen - dtf / 16.0).max(0.0);
+            self.oxygen = (self.oxygen - dtf / self.numbers.breath).max(0.0);
             if self.oxygen <= 0.0 {
                 self.drown_cd -= dtf;
                 if self.drown_cd <= 0.0 {
-                    self.health = (self.health - 2.0).max(0.0);
+                    self.health = (self.health - self.numbers.drown).max(0.0);
                     let pv = self.player_voxel();
                     self.fx(9, pv, 0);
                     self.drown_cd = 1.0;
@@ -139,38 +175,37 @@ impl<'c> World<'c> {
                 }
             }
         } else {
-            self.oxygen = (self.oxygen + dtf * 0.7).min(1.0);
+            self.oxygen = (self.oxygen + dtf * self.numbers.breath_back).min(1.0);
             self.drown_cd = 0.0;
         }
         if self.health <= 0.0 {
             self.oxygen = 1.0;
             self.respawn();
         }
-        if self.pos.y < -40.0 {
+        // Out of the world, at the bottom, or with the wildest numbers anywhere at all.
+        if !(-40.0..1e6).contains(&self.pos.y) || !self.pos.x.is_finite() || !self.pos.z.is_finite() {
             self.oxygen = 1.0;
             self.vy = 0.0;
             self.respawn();
         }
 
-        self.yaw += input.look_yaw_delta;
-        self.pitch += input.look_pitch_delta;
-        let lim = 1.5533;
-        self.pitch = self.pitch.clamp(-lim, lim);
+        self.look(input);
 
         let fwd = self.forward_dir();
         let flat = normalize(V3::new(fwd.x, 0.0, fwd.z));
         let right = normalize(cross(flat, V3::new(0.0, 1.0, 0.0)));
+        let flying = self.is_flying();
         // #184 hyperspeed: creative-only 100x sprint for circumnavigating the torus
         // (and stress-testing streaming). Applies whether or not sprint is held so
         // the toggle alone is enough.
         let hyper = if self.hyperspeed && self.mode == bf_game_mode::BF_MODE_CREATIVE {
-            100.0
+            self.numbers.fly_hyper
         } else {
             1.0
         };
         let speed = self.player_speed(input.sprint != 0) * hyper * dtf;
         let hmove = flat * (input.move_forward * speed) + right * (input.move_strafe * speed);
-        if self.mode == bf_game_mode::BF_MODE_CREATIVE {
+        if flying {
             self.pos = self.pos + hmove;
             if input.jump != 0 || input.fly_ascend != 0 {
                 self.pos.y += speed;
@@ -200,19 +235,19 @@ impl<'c> World<'c> {
                 }) == WATER;
             if in_water {
                 if input.jump != 0 {
-                    self.vy = 5.2;
+                    self.vy = self.numbers.swim_up;
                 } else if input.sneak != 0 {
-                    self.vy = -4.6;
+                    self.vy = -self.numbers.swim_down;
                 } else {
-                    self.vy = (self.vy - 6.0 * dtf).max(-2.0);
+                    self.vy = (self.vy - self.numbers.sink * dtf).max(-self.numbers.sink_most);
                 }
             } else {
                 if input.jump != 0 && self.on_ground {
-                    self.vy = 8.4;
+                    self.vy = self.numbers.jump;
                     let pv = self.player_voxel();
                     self.fx(3, pv, 0);
                 }
-                self.vy = (self.vy - 28.0 * dtf).max(-64.0);
+                self.vy = (self.vy - self.numbers.gravity * dtf).max(-self.numbers.fall_most);
             }
             let dy = self.vy * dtf;
             self.pos.y += dy;

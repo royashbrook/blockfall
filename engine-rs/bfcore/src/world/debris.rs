@@ -15,21 +15,18 @@
 
 use super::*;
 
-// Hard cap on live debris. Spawning beyond it collapses the oldest settled
-// fragment straight to inventory-or-despawn so the pool never grows past this.
-const DEBRIS_CAP: usize = 256;
-// Physics.
-const DEBRIS_GRAVITY: f32 = 26.0; // matches FallingBlock gravity
-const DEBRIS_RESTITUTION: f32 = 0.35; // vertical bounce energy kept
+// How many there can be is the number pieces.most. Spawning beyond it collapses the oldest
+// settled fragment straight to inventory-or-despawn so the pool never grows past it.
+// Physics. Gravity is gravity.blocks, and bounce is the vertical energy kept.
 const DEBRIS_FRICTION: f32 = 0.8; // tangential velocity kept per bounce
 const DEBRIS_RADIUS: f32 = 0.12; // collision half-extent of a fragment
 const DEBRIS_BOUNCE_MIN: f32 = 1.2; // below this impact speed, stop bouncing
 const DEBRIS_SETTLE_SPEED: f32 = 0.35; // grounded + slower than this = settled
                                        // Collection.
 const DEBRIS_ARM_DELAY: f32 = 0.5; // burst reads before the magnet kicks in
-const DEBRIS_MAGNET_R: f32 = 2.5; // blocks from player centre
+
 const DEBRIS_COLLECT_R: f32 = 0.9; // contact: item enters the inventory
-const DEBRIS_MAGNET_ACCEL: f32 = 34.0; // accelerating pull toward the player
+
 const DEBRIS_AUTO_COLLECT_AGE: f32 = 60.0; // settled + old = quietly collected
 
 #[derive(Clone)]
@@ -42,6 +39,8 @@ pub(super) struct Debris {
     pub(super) spin_dir: f32,
     /// The item this fragment yields on collection (0 = purely visual).
     pub(super) item: ItemId,
+    /// How many of it.
+    pub(super) many: u16,
     pub(super) color: V3,
     /// Fragment size (entity scale). Seeded slight variety around 0.25.
     pub(super) scale: f32,
@@ -125,13 +124,15 @@ impl<'c> World<'c> {
     /// = one drop, same as the old direct-to-inventory path), the rest are
     /// visual chips. Velocities are a pure function of (world seed, block pos).
     pub(super) fn spawn_debris_burst(&mut self, t: IVec3, block: BlockId, item: ItemId) {
+        let many = self.drops(block);
+        let item = if many == 0 { 0 } else { item };
         let mut r = DebrisRng::new(self.seed, t);
-        let n = 6 + (r.next01() * 4.0) as usize % 4; // #176: 6..9, richer burst
+        let n = self.numbers.pieces as usize + (r.next01() * 4.0) as usize % 4; // #176: 6..9, richer burst
         let color = Self::debris_color(block);
         let ctr = V3::new(t.x as f32 + 0.5, t.y as f32 + 0.5, t.z as f32 + 0.5);
         for i in 0..n {
             // Room in the pool first: collapse the oldest settled fragment.
-            while self.debris.len() >= DEBRIS_CAP {
+            while self.debris.len() >= self.numbers.pieces_most as usize {
                 self.collapse_oldest_debris();
             }
             // Outward + up-biased pop: fragments fan around the block with
@@ -145,6 +146,7 @@ impl<'c> World<'c> {
                 spin: r.next01() * 6.2831853,
                 spin_dir: if r.next01() < 0.5 { -1.0 } else { 1.0 },
                 item: if i == 0 { item } else { 0 },
+                many,
                 color,
                 // #176: wider spread (0.12..0.30) plus an occasional CHUNK (~0.42)
                 // so bursts read as varied rubble, not uniform pebbles. The item
@@ -178,12 +180,12 @@ impl<'c> World<'c> {
                 best = i;
             }
         }
-        let item = self.debris[best].item;
+        let (item, count) = (self.debris[best].item, self.debris[best].many);
         if item != 0 {
             if let Some(inv) = self.inv.as_mut() {
                 inv.add(ItemStack {
                     item,
-                    count: 1,
+                    count,
                     durability: 0xFFFF,
                 });
             }
@@ -196,15 +198,13 @@ impl<'c> World<'c> {
     fn collect_debris(&mut self, i: usize) -> bool {
         let item = self.debris[i].item;
         if item != 0 {
-            let added = match self.inv.as_mut() {
-                Some(inv) => inv.add(ItemStack {
-                    item,
-                    count: 1,
-                    durability: 0xFFFF,
-                }),
-                None => true,
+            let count = self.debris[i].many;
+            let left = match self.inv.as_mut() {
+                Some(inv) => Self::add_to(inv, ItemStack { item, count, durability: 0xFFFF }),
+                None => 0,
             };
-            if !added {
+            self.debris[i].many = left;
+            if left > 0 {
                 return false;
             }
             let at = self.debris[i].pos;
@@ -245,8 +245,9 @@ impl<'c> World<'c> {
                         s.item == charm && s.count > 0
                     })
                 });
-            if has { DEBRIS_MAGNET_R * 3.0 } else { DEBRIS_MAGNET_R }
+            if has { self.numbers.magnet * 3.0 } else { self.numbers.magnet }
         };
+        let (gravity, bounce) = (self.numbers.gravity_blocks, self.numbers.bounce);
         let mut i = 0;
         while i < self.debris.len() {
             let mut d = self.debris[i].clone();
@@ -272,7 +273,7 @@ impl<'c> World<'c> {
                 // Accelerating pull; wake a settled fragment so it zips over.
                 d.settled = false;
                 let dir = to * (1.0 / dist.max(1e-4));
-                d.vel = d.vel + dir * (DEBRIS_MAGNET_ACCEL * dt);
+                d.vel = d.vel + dir * (self.numbers.magnet_pull * dt);
             }
 
             // Timed auto-collect: an old settled fragment quietly enters the
@@ -288,7 +289,7 @@ impl<'c> World<'c> {
             }
 
             if !d.settled {
-                d.vel.y -= DEBRIS_GRAVITY * dt;
+                d.vel.y -= gravity * dt;
 
                 // Axis-separated point-vs-voxel sweep with a small radius.
                 // Horizontal hits reflect with restitution; the vertical hit
@@ -302,7 +303,7 @@ impl<'c> World<'c> {
                 };
                 let nx = d.pos.x + d.vel.x * dt;
                 if self.debris_solid(nx + sx, d.pos.y, d.pos.z) {
-                    d.vel.x = -d.vel.x * DEBRIS_RESTITUTION;
+                    d.vel.x = -d.vel.x * bounce;
                 } else {
                     d.pos.x = nx;
                 }
@@ -313,7 +314,7 @@ impl<'c> World<'c> {
                 };
                 let nz = d.pos.z + d.vel.z * dt;
                 if self.debris_solid(d.pos.x, d.pos.y, nz + sz) {
-                    d.vel.z = -d.vel.z * DEBRIS_RESTITUTION;
+                    d.vel.z = -d.vel.z * bounce;
                 } else {
                     d.pos.z = nz;
                 }
@@ -330,7 +331,7 @@ impl<'c> World<'c> {
                         // never clips into the ground.
                         d.pos.y = (ny - DEBRIS_RADIUS).floor() + 1.0 + DEBRIS_RADIUS;
                         if -d.vel.y > DEBRIS_BOUNCE_MIN {
-                            d.vel.y = -d.vel.y * DEBRIS_RESTITUTION;
+                            d.vel.y = -d.vel.y * bounce;
                             d.vel.x *= DEBRIS_FRICTION;
                             d.vel.z *= DEBRIS_FRICTION;
                         } else {
@@ -360,7 +361,7 @@ impl<'c> World<'c> {
                 }
 
                 // Safety: a fragment that fell out of the world despawns.
-                if d.pos.y < -80.0 {
+                if !(-80.0..1e6).contains(&d.pos.y) || !d.pos.x.is_finite() || !d.pos.z.is_finite() {
                     self.debris.swap_remove(i);
                     continue;
                 }

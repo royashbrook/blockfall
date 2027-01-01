@@ -35,6 +35,7 @@ enum PadChecks {
             await readingAndVillagers(in: window)
             await playingTogether(in: window)
             await walkingAndRunning(in: window)
+            await theTerminal(in: window)
             print(failures == 0 ? "PADCHECK OK" : "PADCHECK FAIL: \(failures) problem(s)")
             exit(failures == 0 ? 0 : 1)
         }
@@ -377,6 +378,72 @@ enum PadChecks {
         root.showWorldMenu()
     }
 
+    /// #368: from the pause screen into the terminal, a few commands, and back to the game.
+    private static func theTerminal(in window: UIWindow) async {
+        begin("the terminal")
+        guard let root = window.rootViewController as? BlockfallRootViewController,
+              let worlds = try? WorldMenuViewController.worldsDirectory() else { check(false, "no worlds"); return }
+        window.frame = window.screen.bounds
+        root.showGame(saveDir: worlds.appendingPathComponent("Terminal"), fresh: true, seed: 24)
+        guard let game = root.currentGame, let renderer = game.renderer, let terminal = renderer.terminal else { check(false, "no game"); return }
+        for _ in 0..<400 where !renderer.isWorldReady { await pause(0.1) }
+        let view = game.terminalOverlay
+        func wait(_ until: () -> Bool) async -> Bool {
+            for _ in 0..<200 where !until() { await pause(0.05) }
+            return until()
+        }
+        func type(_ line: String) {
+            view.input.text = line
+            _ = view.textFieldShouldReturn(view.input)
+        }
+        game.gameView.setTouchMovement(strafe: 0, forward: 1)
+        check(game.gameView.makeFrameInput().move_forward > 0, "control: the thumb walks")
+        game.setPaused(true)
+        guard let open = button("Terminal", in: game.pauseOverlay) else { check(false, "no button in the pause screen"); return }
+        open.sendActions(for: .touchUpInside)
+        check(!view.isHidden && game.pauseOverlay.isHidden && !renderer.worldWaits, "it must open over the running game")
+        check(game.gameView.makeFrameInput().move_forward == 0, "and the player stand still")
+        check(view.input.autocorrectionType == .no && view.input.autocapitalizationType == .none, "words stay as they are typed")
+        type("say hello")
+        check(await wait { view.text.text.contains("> say hello\nhello\n") }, "it must answer, it says \(view.text.text.suffix(60))")
+        type("set jump 30")
+        check(await wait { terminal.status.changed == 1 && view.text.text.contains("jump is 30 now") }, "a number must change")
+        view.press(.older)
+        check(view.input.text == "set jump 30", "the arrow brings back the line before")
+        view.input.text = "spawn 3 brow"
+        view.input.selectedTextRange = view.input.textRange(from: view.input.endOfDocument, to: view.input.endOfDocument)
+        view.press(.tab)
+        check(view.input.text == "spawn 3 brown_bear ", "Tab finishes the word, it is \(view.input.text ?? "")")
+        view.input.text = ""
+        type("fill 7 glass")
+        check(await wait { view.text.text.contains("blocks changed") || view.text.text.contains("Look at a block") }, "and the game does it")
+        // A key that is held down gets nothing onto the screen more often than anything else.
+        type("a = clear; after 0.1 b"); type("b = say now; after 0.1 a"); type("a")
+        let begun = CACurrentMediaTime()
+        var changes = 0, before = view.text.text
+        while CACurrentMediaTime() - begun < 3 {
+            type("")
+            view.input.text = "set gravity"
+            view.press(.tab)
+            if view.text.text != before { before = view.text.text; changes += 1 }
+            await pause(0.02)
+        }
+        check((3...9).contains(changes), "the lines may change every 0.4 seconds, they did \(changes) times in 3")
+        type("stop")
+        type("help")
+        await pause(1)
+        picture(of: window, "terminal-in-play")
+        view.press(.close)
+        check(view.isHidden && !game.hud.isHidden && !view.input.isFirstResponder, "Close goes back to the game")
+        game.setPaused(true)
+        check(says("1 number changed", in: game.pauseOverlay), "the pause screen must say so")
+        picture(of: window, "pause-with-a-number")
+        button("Reset", in: game.pauseOverlay)?.sendActions(for: .touchUpInside)
+        check(await wait { terminal.status.changed == 0 }, "and one button puts it right, also while the game is paused")
+        check(!says("number changed", in: game.pauseOverlay), "and then it says nothing")
+        root.showWorldMenu()
+    }
+
     private static func home(_ r: Renderer?) -> String {
         r?.mapQuery()?.markers.first { $0.kind == 0 }.map { "\($0.x), \($0.z)" } ?? "no home"
     }
@@ -477,7 +544,7 @@ enum PadChecks {
     /// Their size in a real window on iPadOS 27.
     private static let realWindowButtons = CGSize(width: 66, height: 43)
 
-    private static let screens = ["worlds", "play", "wake", "message", "pack", "barrel", "pause", "together", "settings", "map"]
+    private static let screens = ["worlds", "play", "wake", "message", "pack", "barrel", "pause", "together", "settings", "map", "terminal"]
 
     private static func layouts(in window: UIWindow) async {
         let runs = screens.map { (TouchControlSize.large, $0, CGSize?.none) }
@@ -498,6 +565,10 @@ enum PadChecks {
                     window.layoutIfNeeded()
                     for problem in problems(in: views(), window: window) {
                         check(false, "\(Int(size.width))x\(Int(size.height)): \(problem)")
+                    }
+                    if screen == "terminal", let over = (window.rootViewController as? BlockfallRootViewController)?.currentGame?.terminalOverlay {
+                        // `fill` and `boom` happen there, so the player has to see where it is.
+                        check(!over.covers(over.aim), "\(Int(size.width))x\(Int(size.height)): the crosshair is behind the panel")
                     }
                     if screen == "play" { speedPlace(at: size, touch, in: window) }
                     picture(of: window, "\(screen)-\(touch.rawValue)-\(Int(size.width))x\(Int(size.height))")
@@ -627,8 +698,16 @@ enum PadChecks {
             withUnsafeMutableBytes(of: &barrel.slots) { put(items, $0) }
             game.hud.setChestOpen(pos: bf_ivec3(), view: barrel)
             return { [game.hud.chestPanel] }
+        case "terminal":
+            game.openTerminal()
+            renderer.terminal?.type("help")
+            for _ in 0..<5 { game.gameView.draw(); await pause(0.05) }
+            game.terminalOverlay.input.text = "fill 7 glass"
+            return { [game.terminalOverlay] }
         case "pause":
             game.setPaused(true)
+            // The longest it can say (#368).
+            game.pauseOverlay.showNumbers(("The game stopped by accident, so 12 numbers are off", "Put Back", {}))
             game.pauseOverlay.showStatus("Touch controls: Extra Large")
             return { [game.pauseOverlay] }
         case "settings":

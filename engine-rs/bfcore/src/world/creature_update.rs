@@ -9,7 +9,7 @@ const SOCIAL_SWEEP: u32 = 10;
 pub(super) const SOCIAL_SLEEP: u32 = 12;
 const SOCIAL_HOME_RADIUS: i32 = 12;
 const SOCIAL_TRAVEL_SECONDS: f32 = 12.0;
-const GUARD_RANGE: f32 = 11.0;
+
 
 #[derive(Clone, Copy)]
 struct VillagerBedSpot {
@@ -751,7 +751,7 @@ impl<'c> World<'c> {
     fn villager_return_decision(&self, c: &mut Creature) -> crate::creature_ai::Decision {
         use crate::creature_ai::Decision;
         let Some((hx, hy, hz)) = self.villager_home_cell(c) else {
-            Self::set_villager_routine(c, VillagerRoutineState::Idle, VILLAGER_IDLE_SECONDS);
+            Self::set_villager_routine(c, VillagerRoutineState::Idle, self.numbers.rest_time);
             return Decision { desired_heading: c.ai.heading, speed_frac: 0.0, path_goal: None };
         };
         let dx = Self::wrap_signed_f(hx as f32 + 0.5 - c.pos.x);
@@ -762,7 +762,7 @@ impl<'c> World<'c> {
                 c.pos.y = hy as f32;
                 c.pos.z = Self::wrap_pos_f(hz as f32 + 0.5);
             }
-            Self::set_villager_routine(c, VillagerRoutineState::Idle, VILLAGER_IDLE_SECONDS);
+            Self::set_villager_routine(c, VillagerRoutineState::Idle, self.numbers.rest_time);
             return Decision { desired_heading: c.ai.heading, speed_frac: 0.0, path_goal: None };
         }
         Decision {
@@ -836,7 +836,7 @@ impl<'c> World<'c> {
                     Self::set_villager_routine(
                         c,
                         VillagerRoutineState::Work,
-                        VILLAGER_WORK_SECONDS,
+                        self.numbers.work_time,
                     );
                     return Decision { desired_heading: face, speed_frac: 0.0, path_goal: None };
                 }
@@ -887,7 +887,7 @@ impl<'c> World<'c> {
         }
     }
 
-    fn villager_routine_path_failed(c: &mut Creature) {
+    fn villager_routine_path_failed(c: &mut Creature, rest: f32) {
         match c.routine.state {
             VillagerRoutineState::TravelToStation => Self::set_villager_routine(
                 c,
@@ -897,7 +897,7 @@ impl<'c> World<'c> {
             VillagerRoutineState::ReturnHome => Self::set_villager_routine(
                 c,
                 VillagerRoutineState::Idle,
-                VILLAGER_IDLE_SECONDS,
+                rest,
             ),
             _ => {}
         }
@@ -914,6 +914,7 @@ impl<'c> World<'c> {
             .collect();
         self.creatures.retain(|c| {
             !c.hostile
+                || c.called
                 || !fortresses.iter().any(|&(ax, az)| {
                     let dx = Self::wrap_signed_block(Self::ifloor(c.pos.x) - ax);
                     let dz = Self::wrap_signed_block(Self::ifloor(c.pos.z) - az);
@@ -921,12 +922,11 @@ impl<'c> World<'c> {
                 })
         });
         // Smooth step-up tuning. A creature blocked by a ledge it can stand on climbs
-        // its Y up at CLIMB_SPEED blocks/sec (a clamber that reads over a few ticks at
-        // the usual ~0.05s dt) instead of teleporting up a whole block. MAX_CLIMB caps
+        // its Y up at creature.climb.speed (a clamber that reads over a few ticks at
+        // the usual ~0.05s dt) instead of teleporting up a whole block. creature.climb caps
         // how tall a step it will attempt; anything taller stays blocked so the AI
         // turns and goes around, exactly as before this change.
-        const CLIMB_SPEED: f32 = 3.0;
-        const MAX_CLIMB: i32 = 2;
+        let max_climb = self.numbers.creature_climb;
         let n = self.creatures.len();
         // Damage is queued by index so guards can inspect the stable creature roster
         // during AI, then resolve hits after every creature has written its snapshot.
@@ -1146,7 +1146,7 @@ impl<'c> World<'c> {
                     c.wander = 1.0 + self.rand01() * 2.0;
                 }
                 let d2 = V3::new(c.yaw.sin(), 0.0, c.yaw.cos());
-                let nx = c.pos + d2 * (c.speed * dt);
+                let nx = c.pos + d2 * (c.speed * self.numbers.creature_speed * dt);
                 if self.block_at(IVec3 {
                     x: Self::ifloor(nx.x),
                     y: Self::ifloor(nx.y),
@@ -1219,7 +1219,7 @@ impl<'c> World<'c> {
                     c.atk_cd -= dt;
                 }
                 let yd = ((c.pos.y + c.scale * 0.5) - (self.pos.y - 1.6)).abs();
-                if xzd < 1.3 && yd < 1.6 && c.atk_cd <= 0.0 {
+                if c.atk_cd <= 0.0 && Self::in_reach(&self.numbers, xzd, yd) {
                     let damage = if is_ramlord {
                         8.0
                     } else if is_herald {
@@ -1231,8 +1231,9 @@ impl<'c> World<'c> {
                     } else {
                         2.5 + f32::from(herald_aura) + 2.0 * f32::from(captain_aura)
                     };
+                    let damage = self.own_damage(&c.name, damage) * self.numbers.creature_damage;
                     self.hurt_player(damage);
-                    c.atk_cd = 1.1;
+                    c.atk_cd = self.numbers.monster_every;
                 }
             }
             c.guarding = false;
@@ -1302,7 +1303,7 @@ impl<'c> World<'c> {
                     let dx = Self::wrap_signed_f(target_pos.x - c.pos.x);
                     let dz = Self::wrap_signed_f(target_pos.z - c.pos.z);
                     let dist = (dx * dx + dz * dz).sqrt();
-                    if guard_role && dist <= GUARD_RANGE {
+                    if guard_role && dist <= self.numbers.guard_reach {
                         let ward_lit = self
                             .villages
                             .get(&(c.home_x, c.home_z))
@@ -1476,6 +1477,7 @@ impl<'c> World<'c> {
                 self.profession_routine_decision(&mut c, dt)
             } else {
                 cai::decide(
+                    &self.numbers,
                     &mut c.ai,
                     eff_temper,
                     c.pos.x,
@@ -1513,7 +1515,7 @@ impl<'c> World<'c> {
                     if social_driven {
                         Self::finish_villager_social(&mut c);
                     } else if routine_driven {
-                        Self::villager_routine_path_failed(&mut c);
+                        Self::villager_routine_path_failed(&mut c, self.numbers.rest_time);
                     } else {
                         c.ai.path.clear();
                     }
@@ -1561,10 +1563,10 @@ impl<'c> World<'c> {
             let target_speed = if routine_path_failed || (is_ramlord && c.siege_charge > 0.0) {
                 0.0
             } else {
-                c.speed * dec.speed_frac * light_slow * aura_speed * uncanny_speed
+                c.speed * self.numbers.creature_speed * dec.speed_frac * light_slow * aura_speed * uncanny_speed
             };
             let (mdx, mdz, new_heading, new_speed) =
-                cai::step_locomotion(&c.ai, desired_heading, target_speed, dt);
+                cai::step_locomotion(&self.numbers, &c.ai, desired_heading, target_speed, dt);
             c.ai.heading = new_heading;
             c.ai.speed = new_speed;
             c.yaw = new_heading;
@@ -1602,13 +1604,13 @@ impl<'c> World<'c> {
             } else if !into_water && !into_protected {
                 // Blocked horizontally by a step. Find the lowest height the creature
                 // could stand on top of: scan up from the blocking block to the first
-                // free cell, capped at MAX_CLIMB blocks. A step within reach starts a
+                // free cell, capped at creature.climb blocks. A step within reach starts a
                 // smooth climb (raise Y over several ticks, see below) instead of the
                 // old instant one block pop; a taller wall stays blocked so the AI
                 // turns and paths around it just like before.
                 let mut step_h = 0i32;
                 let mut h = 1i32;
-                while h <= MAX_CLIMB {
+                while h <= max_climb {
                     // #226: the climb landing must be clear for the whole body too.
                     if !self.creature_body_blocked(next.x, nv.y + h, next.z, c.scale) {
                         step_h = h;
@@ -1648,7 +1650,7 @@ impl<'c> World<'c> {
                 // Smooth clamber: raise Y toward the ledge top at a fixed climb speed
                 // (deterministic, fixed dt) rather than snapping a whole block. Gravity
                 // is skipped this tick so it does not pull against the climb.
-                let rise = (CLIMB_SPEED * dt).min(c.climb);
+                let rise = (self.numbers.climb_speed * dt).min(c.climb);
                 c.pos.y += rise;
                 c.climb -= rise;
                 if c.climb < 1e-4 {
@@ -1657,7 +1659,7 @@ impl<'c> World<'c> {
                 c.vy = 0.0;
             } else {
                 // gravity + land on floor below.
-                c.vy -= 24.0 * dt;
+                c.vy -= self.numbers.gravity_creatures * dt;
                 c.pos.y += c.vy * dt;
                 let fy = self.floor_below(
                     Self::ifloor(c.pos.x),

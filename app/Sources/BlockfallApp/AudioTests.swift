@@ -13,6 +13,7 @@ final class AudioTests {
         otherDevice()
         noDeviceWhenTheTrackShouldChange()
         wakingAVillage()
+        howLoudItCanGet()
         print(failures == 0 ? "AUDIOTEST OK" : "AUDIOTEST FAIL: \(failures) problem(s)")
         return failures == 0
     }
@@ -137,6 +138,45 @@ final class AudioTests {
         let short = Double(tunes[8].frameLength) / 44_100
         check(short > 0.6 && short < 1.6, "the short one takes \(short) seconds")
         print("audiotest: waking a village, \(seconds) seconds of music")
+    }
+
+    /// #368: a thousand things at once, with wild numbers, are no louder than a tree that falls in
+    /// the normal game. The engine lets 12 sounds a second through then (calm.rs), and there are
+    /// only so many players here.
+    private func howLoudItCanGet() {
+        let audio = GameAudio(offline: true)
+        audio.setMusicEnabled(false)
+        audio.setAmbienceEnabled(false)
+        audio.start()
+        guard let engine = audio.engine, let out = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 735) else { check(false, "no sound engine"); return }
+        wait(120) { audio.trackBuffers.count >= 1 }
+        /// The loudest sample, and the loudest second as a whole, in some frames of a 60th second.
+        func listen(_ frames: Int, _ play: (Int) -> Void) -> (peak: Float, second: Float) {
+            var peak: Float = 0, sums: [Float] = []
+            for i in 0..<frames {
+                play(i)
+                guard (try? engine.renderOffline(735, to: out)) == .success else { continue }
+                var sum: Float = 0
+                for k in 0..<Int(out.frameLength) { let v = abs(out.floatChannelData![0][k]); peak = max(peak, v); sum += v * v }
+                sums.append(sum)
+            }
+            let seconds = stride(from: 0, to: max(1, sums.count - 59), by: 1).map { sums[$0..<min($0 + 60, sums.count)].reduce(0, +) }
+            return (peak, (seconds.max() ?? 0).squareRoot())
+        }
+        let kinds: [GameAudio.Sfx] = [.hurt, .mine, .pickup, .place, .jump]
+        // Six leaves, the logs landing, a hit and a step: felling a tree beside a fight.
+        let normal = listen(300) { i in
+            if i % 60 == 0 { (0..<6).forEach { _ in audio.playBreak(materialClass: 6) }; audio.playBreak(materialClass: 2) }
+            if i % 60 < 12 { audio.play(.pickup) }
+            if i % 27 == 0 { audio.playStep(1); audio.play(.mine) }
+        }
+        _ = listen(120) { _ in }
+        let wild = listen(300) { i in if i % 5 == 0 { audio.play(kinds[i / 5 % kinds.count]) } }
+        audio.stop()
+        print(String(format: "audiotest: the loudest sample %.2f with wild numbers, %.2f normally; the loudest second %.1f and %.1f",
+                     wild.peak, normal.peak, wild.second, normal.second))
+        check(normal.peak > 0.05, "control: there is something to hear")
+        check(wild.peak <= normal.peak * 1.02 && wild.second <= normal.second * 1.02, "wild numbers are louder than the normal game")
     }
 
     private func render(_ buffers: [AVAudioPCMBuffer]) -> [Float] {

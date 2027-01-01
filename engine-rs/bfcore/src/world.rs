@@ -24,6 +24,7 @@ use crate::creature_ai;
 use crate::inventory::Inventory;
 use crate::lighting;
 use crate::mesher::{self, GreedyMesher};
+use crate::numbers::{Numbers, Own};
 use crate::store::ChunkStore;
 use crate::types::{BlockId, ChunkCoord, IVec3, ItemId, ItemStack, CHUNK_DIM, REGION_CHUNKS};
 use crate::worldgen::{self, TerrainGen};
@@ -33,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 mod actions;
 mod biomes;
 mod blocks;
+mod calm;
 mod chests;
 mod combat;
 mod coords;
@@ -50,6 +52,7 @@ mod light_box;
 mod map;
 mod trade;
 mod meshing;
+mod own_numbers;
 mod persistence;
 mod player_update;
 mod quests;
@@ -60,12 +63,14 @@ mod roads;
 mod save_files;
 mod shadows;
 mod streaming;
+mod terminal;
 mod time;
 mod together;
 mod villages;
 mod wake;
 
 pub(crate) use self::coords::WRAP_CHUNKS;
+pub use self::terminal::{Line, LineKind};
 
 use self::chests::ChestData;
 pub use self::together::{Answer, Deed, News};
@@ -382,6 +387,9 @@ struct Creature {
     ai: creature_ai::CreatureAi,
     // Seconds of being glad that the village is awake (#364): run to the player and wave.
     cheer: f32,
+    // Called with the terminal (#368): stays by day, on Easy and near home, where the ones
+    // that come by themselves would not be.
+    called: bool,
     // #254 deterministic profession routine. This is transient like every other
     // creature field: villagers are repopulated after load, so old saves need no
     // migration and a missing workstation simply falls back to home.
@@ -428,18 +436,18 @@ impl Default for VillagerRoutine {
     fn default() -> Self {
         Self {
             state: VillagerRoutineState::Idle,
-            timer: VILLAGER_IDLE_SECONDS,
+            timer: 3.0, // the first rest
             station_y: NO_FLOOR,
         }
     }
 }
 
 impl VillagerRoutine {
-    fn progress(&self) -> f32 {
+    fn progress(&self, numbers: &Numbers) -> f32 {
         let total = match self.state {
-            VillagerRoutineState::Idle => VILLAGER_IDLE_SECONDS,
+            VillagerRoutineState::Idle => numbers.rest_time,
             VillagerRoutineState::TravelToStation => VILLAGER_TRAVEL_SECONDS,
-            VillagerRoutineState::Work => VILLAGER_WORK_SECONDS,
+            VillagerRoutineState::Work => numbers.work_time,
             VillagerRoutineState::ReturnHome => VILLAGER_RETURN_SECONDS,
         };
         (1.0 - self.timer / total).clamp(0.0, 1.0)
@@ -540,6 +548,7 @@ impl Default for Creature {
             guarding: false,
             guard_progress: 0.0,
             cheer: 0.0,
+            called: false,
         }
     }
 }
@@ -604,7 +613,6 @@ impl Default for MeshRec {
 type FxCb = Box<dyn FnMut(i32, IVec3, i32)>;
 
 
-const DIM_SAT: f32 = 0.18;
 const WORLD_Y_MIN_BLOCK: i32 = -16;
 const WORLD_Y_MAX_BLOCK: i32 = worldgen::WORLD_TOP_Y;
 const CY_MIN: i32 = floor_div_const(WORLD_Y_MIN_BLOCK, KCHUNK_DIM);
@@ -621,9 +629,7 @@ const STREAM_BUDGET: std::time::Duration = std::time::Duration::from_micros(500)
 /// a slow machine still fills the view.
 const STREAM_FLOOR: usize = 8;
 const NO_FLOOR: i32 = -1000000;
-const VILLAGER_IDLE_SECONDS: f32 = 3.0;
 const VILLAGER_TRAVEL_SECONDS: f32 = 24.0;
-const VILLAGER_WORK_SECONDS: f32 = 5.0;
 const VILLAGER_RETURN_SECONDS: f32 = 18.0;
 
 const fn floor_div_const(a: i32, b: i32) -> i32 {
@@ -654,6 +660,13 @@ pub struct World<'c> {
     // block stayed visible indefinitely. Urgent chunks remesh first, outside the caps.
     urgent_dirty: HashSet<ChunkCoord>,
     region_sat: HashMap<RegionKey, f32>,
+    // How everything here works (#368). They belong to this world, see numbers.rs.
+    numbers: Numbers,
+    terminal: terminal::Terminal,
+    sky: calm::Sky,
+    sounds_left: f32,
+    /// Every thing that can be in a chest exists, see chest_has_contents.
+    all_loot_exists: bool,
     // Waking a village (#364), see world/wake.rs. The first one is where this world began, all
     // grey. None: a world from before that, or one that began beside a city, in colour.
     first_village: Option<(i32, i32)>,
@@ -681,6 +694,10 @@ pub struct World<'c> {
     saved_in: Option<String>,
     // A save still being written on its own thread, and the chunks it holds.
     saving: Option<(std::thread::JoinHandle<std::io::Result<()>>, Vec<ChunkCoord>)>,
+    // How many saves were begun, and how the last one that is done went: its number, and why
+    // not if it failed.
+    saves: u64,
+    last_save: (u64, Result<(), String>),
     since_autosave: f64,
     // Files the last load found damaged, as they were, until a save has put them aside.
     // And what the player lost with them.
@@ -810,6 +827,7 @@ pub struct World<'c> {
 
     // Streaming.
     stream_r: i32,
+    view_setting: i32, // what the settings of the app say, see the number view.far
     stream_active_r: i32,
     // #184: creative hyperspeed flight (100x sprint) for circumnavigation testing.
     pub(super) hyperspeed: bool,
@@ -877,5 +895,7 @@ impl<'c> creature_ai::WorldQuery for World<'c> {
     }
 }
 
+#[cfg(test)]
+mod numbers_tests;
 #[cfg(test)]
 mod time_mode_tests;

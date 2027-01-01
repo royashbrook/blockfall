@@ -20,6 +20,15 @@ impl<'c> World<'c> {
         frac / Self::DAY_RATE
     }
 
+    /// Time goes by. A clock that runs backwards, or for billions of years in a minute, stays
+    /// a number that can be counted on: whole days are taken off, and nobody can tell.
+    pub(super) fn move_the_sun(&mut self, dt: f64) {
+        self.world_clock += dt * self.numbers.sun_speed;
+        if !(0.0..1e9).contains(&self.world_clock) {
+            self.world_clock = self.world_clock.rem_euclid(Self::DAY_CYCLE_SECS * 1000.0);
+        }
+    }
+
     // ---- Weather (#162) ---------------------------------------------------
     // Deterministic weather as a pure function of (seed, world_clock). The
     // clock freezes on pause and pins under the T time modes, so weather
@@ -30,22 +39,36 @@ impl<'c> World<'c> {
     // sum overshoots both endpoints and is clamped, so genuinely clear-blue
     // stretches and full overcast sheets both actually happen, and coverage
     // drifts smoothly between them (no popping).
-    pub(super) fn weather_cover(seed: u64, clock: f64) -> f32 {
+    pub(super) fn weather_cover(seed: u64, clock: f64, middle: f64) -> f32 {
         let tau = std::f64::consts::TAU;
         let p1 = (seed & 0xFFFF) as f64 * (tau / 65536.0);
         let p2 = ((seed >> 16) & 0xFFFF) as f64 * (tau / 65536.0);
         let a = (clock * (tau / 2210.0) + p1).sin();
         let b = (clock * (tau / 863.0) + p2).sin();
-        (0.5 + 0.36 * a + 0.30 * b).clamp(0.0, 1.0) as f32
+        (middle + 0.36 * a + 0.30 * b).clamp(0.0, 1.0) as f32
     }
 
     // Precipitation gate: its own slow seeded wave, so not every overcast
     // stretch rains. Rain/snow only happens when this is true AND coverage is
     // already heavy (see render_frame), so precip never falls from a clear sky.
-    pub(super) fn weather_precip(seed: u64, clock: f64) -> bool {
+    pub(super) fn weather_precip(seed: u64, clock: f64, gate: f64) -> bool {
         let tau = std::f64::consts::TAU;
         let p3 = ((seed >> 32) & 0xFFFF) as f64 * (tau / 65536.0);
-        (clock * (tau / 1531.0) + p3).sin() > 0.15
+        (clock * (tau / 1531.0) + p3).sin() > gate
+    }
+
+    /// How much of the sky is clouds, and whether something falls out of them.
+    pub(super) fn weather_now(&self) -> (f32, bool) {
+        match self.numbers.weather_now {
+            1 => return (0.0, false),
+            2 => return (0.5, false),
+            3 => return (0.95, true),
+            4 => return (0.95, false),
+            _ => {}
+        }
+        let clock = self.world_clock * self.numbers.weather_speed;
+        let cover = Self::weather_cover(self.seed, clock, self.numbers.clouds);
+        (cover, cover > 0.78 && Self::weather_precip(self.seed, clock, self.numbers.rain_gate))
     }
 
     // Night = the sun is below the horizon, from the SAME sun model render uses
@@ -81,6 +104,11 @@ impl<'c> World<'c> {
             2 => self.world_clock = Self::clock_for_phase(Self::TIME_PHASE_NIGHT),
             _ => self.time_mode = 0,
         }
+    }
+
+    /// 0 the clock runs, 1 always day, 2 always night. `time night` in the terminal lets go.
+    pub(crate) fn time_mode(&self) -> i32 {
+        self.time_mode
     }
 
     pub(super) fn apply_time_pin(&mut self) {

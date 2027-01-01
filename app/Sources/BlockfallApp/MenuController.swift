@@ -333,6 +333,7 @@ private final class HowToPlayOverlay: NSView {
             ("Esc",                 "Release the mouse / pause"),
             ("H",                   "Let a friend join your world"),
             ("J",                   "Join a friend on the same wi-fi"),
+            ("The key left of 1",   "The terminal: type help"),
         ]
 
         let rows = controls.map { (key, desc) -> NSView in

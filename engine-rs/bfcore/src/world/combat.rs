@@ -1,11 +1,17 @@
 use super::*;
 
 impl<'c> World<'c> {
+    /// Can a monster hit somebody so far away, and so far up or down? Up and down it is 0.3
+    /// more, and at the normal number exactly 1.6, as ever.
+    pub(super) fn in_reach(n: &Numbers, away: f32, up: f32) -> bool {
+        away < n.monster_reach && up < n.monster_reach - 1.3 + 1.6
+    }
+
     pub(super) fn creature_in_view(&self) -> i32 {
         let o = self.pos;
         let d = self.interaction_dir();
         let mut best = -1i32;
-        let mut best_t = 6.0f32;
+        let mut best_t = self.numbers.hit_reach;
         for (i, c) in self.creatures.iter().enumerate() {
             let cc = c.pos + V3::new(0.0, c.scale * 0.5, 0.0);
             // #179: nearest-image delta, or a creature one block away across the
@@ -41,13 +47,13 @@ impl<'c> World<'c> {
             z: Self::ifloor(cz),
         };
         // Damage by held weapon.
-        let mut dmg = 2;
+        let mut dmg = self.numbers.hit_hand;
         if let (Some(inv), Some(content)) = (self.inv.as_ref(), self.content) {
             if let Some(it) = content.item_by_id(inv.get(self.selected as usize).item) {
                 if it.tool_kind == 4 {
-                    dmg = 4 + it.tool_tier as i32 * 2;
+                    dmg = self.numbers.hit_sword + it.tool_tier as i32 * self.numbers.hit_metal;
                 } else if it.tool_kind == 2 {
-                    dmg = 3;
+                    dmg = self.numbers.hit_axe;
                 }
             }
         }
@@ -61,18 +67,18 @@ impl<'c> World<'c> {
                 cr.provoked = true;
                 cr.friendly = false;
             }
-            cr.hp -= dmg;
+            cr.hp = cr.hp.saturating_sub(dmg);
             cr.hit_flash = 0.22;
             // #179: nearest-image so knockback pushes the right way at the seam.
             let ax = Self::wrap_signed_f(cr.pos.x - px);
             let az = Self::wrap_signed_f(cr.pos.z - pz);
             let ad = (ax * ax + az * az).sqrt();
-            let kb = if cr.is_boss { 0.25 } else { 1.3 };
+            let kb = if cr.is_boss { 0.25 } else { self.numbers.hit_push };
             if ad > 0.01 {
                 cr.pos.x = Self::wrap_pos_f(cr.pos.x + ax / ad * kb);
                 cr.pos.z = Self::wrap_pos_f(cr.pos.z + az / ad * kb);
             }
-            cr.vy = if cr.is_boss { 0.8 } else { 3.0 };
+            cr.vy = if cr.is_boss { 0.8 } else { self.numbers.hit_hop };
         }
         self.fx(8, cv, 0);
         if self.creatures[idx].hp <= 0 {

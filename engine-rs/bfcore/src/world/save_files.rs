@@ -26,7 +26,7 @@ pub(super) fn damaged(name: &str) -> Error {
 }
 
 /// Replace `path` with `bytes`, whole or not at all, and on the disk before returning.
-fn write_whole(path: &str, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_whole(path: &str, bytes: &[u8]) -> Result<()> {
     #[cfg(test)]
     tests::maybe_stop()?;
     let tmp = format!("{path}.tmp");
@@ -39,7 +39,7 @@ fn write_whole(path: &str, bytes: &[u8]) -> Result<()> {
 }
 
 /// Renames and removals reach the disk with the folder, not with the file.
-fn sync_folder(dir: &str) -> Result<()> {
+pub(super) fn sync_folder(dir: &str) -> Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 

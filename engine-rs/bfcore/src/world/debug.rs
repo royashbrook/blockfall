@@ -521,7 +521,7 @@ impl<'c> World<'c> {
     // (city = full chain, village = ordered prefix) without driving a full settlement
     // spawn. Returns the npc_id role for the villager at `idx` within the settlement.
     pub fn debug_villager_npc_for_index(is_city: bool, idx: i32) -> i32 {
-        Self::villager_npc_for_index(is_city, idx)
+        Self::villager_npc_for_index(is_city, idx, Numbers::default().city_people)
     }
     pub fn debug_boss_count(&self) -> i32 {
         self.creatures.iter().filter(|c| c.is_boss).count() as i32

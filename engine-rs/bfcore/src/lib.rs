@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod lighting;
 pub mod mesher;
 pub mod net;
+pub mod numbers;
 pub mod session;
 pub mod store;
 pub mod types;
