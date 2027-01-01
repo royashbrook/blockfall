@@ -567,6 +567,16 @@ final class UITests: NSObject {
                 for box in ["Show HUD", "VSync", "Music"] { readable(box, in: menu, name) }
             }
         }
+        // Somebody clicks through the looks quickly: the menu stays aside until they stop.
+        var shown: CGFloat = 0
+        for _ in 0..<8 {
+            app.stepAside()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+            shown = max(shown, app.pauseOverlay?.alphaValue ?? 1)
+        }
+        check(shown < 0.2, "the menu must not flash between quick clicks, it came back to \(shown)")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2.5))
+        check(app.pauseOverlay?.alphaValue == 1, "the menu must come back after the last click")
     }
 
     private func readable(_ title: String, in menu: NSView, _ place: String) {

@@ -1035,12 +1035,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(choice.id, forKey: Look.key)
         renderer?.look = choice.look
         styleLookButtons()
-        // The menu covers the world, so it steps aside for a moment to show what changed.
-        guard let menu = pauseOverlay, window.isVisible else { return }
-        menu.alphaValue = 0.10
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak menu] in
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.4; menu?.animator().alphaValue = 1 }
+        if window.isVisible { stepAside() }
+    }
+    private var menuReturns: DispatchWorkItem?
+    /// The menu covers the world, so it steps aside for a moment to show what changed. It comes
+    /// back after the last click and not in between, or quick clicks would make the window flash.
+    func stepAside() {
+        menuReturns?.cancel()
+        pauseOverlay?.alphaValue = 0.10
+        let back = DispatchWorkItem { [weak self] in
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.4; self?.pauseOverlay?.animator().alphaValue = 1 }
         }
+        menuReturns = back
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: back)
     }
     private func styleLookButtons() {
         let id = Look.id(of: renderer?.look)
