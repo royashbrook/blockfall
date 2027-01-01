@@ -134,7 +134,7 @@ func runTerminalFlashTest(folder: String?) -> Bool {
             if room.renderer.pictureBrake?.isBraking == true { braked += 1 }
             frames += 1
             if let folder, frames == 40, let image = cgImageFromTexture(t) {
-                writeCGImagePNG(image, to: (folder as NSString).appendingPathComponent("flash-\(n).png"))
+                _ = writeCGImagePNG(image, to: (folder as NSString).appendingPathComponent("flash-\(n).png"))
             }
         }
         // The same limit as --flashtest has: the largest part of the picture that flashes more
@@ -186,7 +186,7 @@ func runTerminalWild(seconds: Double, picture: String, lines: String) -> Bool {
             }
             return true
         }
-        if let image = both.cgImage(forProposedRect: nil, context: nil, hints: nil) { writeCGImagePNG(image, to: picture) }
+        if let image = both.cgImage(forProposedRect: nil, context: nil, hints: nil) { _ = writeCGImagePNG(image, to: picture) }
     }
     room.close()
     print("closed in good order")
