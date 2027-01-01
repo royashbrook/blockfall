@@ -10,6 +10,7 @@
 		0AD20E996AE6D1F7F489F311 /* RendererShaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E9773B2E39E09221BF45BCE /* RendererShaders.swift */; };
 		0E789D4A45E4683881705A3D /* EntityRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4775AD7D9A565D8D8998B6A /* EntityRenderer.swift */; };
 		1A755EA9FC0195EF1504A5EA /* PauseOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E1B7D2D9601DF38B0B1779 /* PauseOverlay.swift */; };
+		4522FC8D9C66FC2F5CF18EA3 /* TerminalOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E1BF80506D75582FCB41455 /* TerminalOverlay.swift */; };
 		1BF750059B2F0A7963E95398 /* GameAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ED32FCD391A61D68FDAD884 /* GameAudio.swift */; };
 		221E1797FA5A69B362C038D0 /* RendererBuffers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71527C1D9B24ABD7E0B7F418 /* RendererBuffers.swift */; };
 		315883E85C51C8EB1700FD24 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BFC087D182F247DDF5AFD51 /* AppDelegate.swift */; };
@@ -21,7 +22,9 @@
 		508BC2ADC88E92D50C487394 /* HUDView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879BFBD24F9FB74B50C1E9E6 /* HUDView.swift */; };
 		53062CAA128EBD98D971DCDB /* CBlockcore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5DA0887F81EF252DA32B4D8E /* CBlockcore.xcframework */; };
 		542576079163CD2F7A528BE6 /* RendererTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F8BAF66B529AEA8F13EA270 /* RendererTypes.swift */; };
+		EA0289FD5114C0BA4F89361A /* Terminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0877A43F4448DFE7AA8D4EF /* Terminal.swift */; };
 		737B9AF3CD6EAE8CFE2163B7 /* ParticleSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 850B50FCBF801E37C4BCBDFA /* ParticleSystem.swift */; };
+		2681F17C2787FC1B40882BE1 /* PictureBrake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81675A0599C7D07B6E2274E4 /* PictureBrake.swift */; };
 		79B3A4B129C76E2AEA8BB2C2 /* content in Resources */ = {isa = PBXBuildFile; fileRef = 14AA831909D5B0A46B811050 /* content */; };
 		7C2CAC5649A3B410A658409A /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = A4D8C6A5ADE3BB6BDC452A83 /* THIRD_PARTY_NOTICES.md */; };
 		B6320DF903785AE057DC13E5 /* EntityRendererTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F177BA725F73401A8A8D00F2 /* EntityRendererTypes.swift */; };
@@ -45,6 +48,7 @@
 		3997CD0930C0CCAD8F44C7A3 /* AmbientBirdSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbientBirdSystem.swift; sourceTree = "<group>"; };
 		3BFC087D182F247DDF5AFD51 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		3F8BAF66B529AEA8F13EA270 /* RendererTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendererTypes.swift; sourceTree = "<group>"; };
+		B0877A43F4448DFE7AA8D4EF /* Terminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Terminal.swift; sourceTree = "<group>"; };
 		49A685C2D38961D336E9D8DE /* TownNames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TownNames.swift; sourceTree = "<group>"; };
 		5CE21FE25D181B496D87F8D6 /* Dialogue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogue.swift; sourceTree = "<group>"; };
 		4C49E6ED6ECA5CB912D0ECFB /* EntityRendererShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRendererShaders.swift; sourceTree = "<group>"; };
@@ -54,6 +58,7 @@
 		71527C1D9B24ABD7E0B7F418 /* RendererBuffers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendererBuffers.swift; sourceTree = "<group>"; };
 		829E947EBB53E3A54769AF69 /* EntityRendererMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRendererMath.swift; sourceTree = "<group>"; };
 		850B50FCBF801E37C4BCBDFA /* ParticleSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParticleSystem.swift; sourceTree = "<group>"; };
+		81675A0599C7D07B6E2274E4 /* PictureBrake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureBrake.swift; sourceTree = "<group>"; };
 		879BFBD24F9FB74B50C1E9E6 /* HUDView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HUDView.swift; sourceTree = "<group>"; };
 		8ED32FCD391A61D68FDAD884 /* GameAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameAudio.swift; sourceTree = "<group>"; };
 		9E9773B2E39E09221BF45BCE /* RendererShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendererShaders.swift; sourceTree = "<group>"; };
@@ -64,6 +69,7 @@
 		B5200B26015A5640275A9BC9 /* TouchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchControls.swift; sourceTree = "<group>"; };
 		E3600360036003600360A002 /* PadChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadChecks.swift; sourceTree = "<group>"; };
 		B6E1B7D2D9601DF38B0B1779 /* PauseOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PauseOverlay.swift; sourceTree = "<group>"; };
+		8E1BF80506D75582FCB41455 /* TerminalOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOverlay.swift; sourceTree = "<group>"; };
 		C4775AD7D9A565D8D8998B6A /* EntityRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRenderer.swift; sourceTree = "<group>"; };
 		C64010A9CBB80D4EC2186E00 /* NetDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetDiscovery.swift; sourceTree = "<group>"; };
 		CB2910F6BA5C029953EA0019 /* GameViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameViewController.swift; sourceTree = "<group>"; };
@@ -99,10 +105,12 @@
 				51E9DCE400D98A5F04C29347 /* HUDItems.swift */,
 				C64010A9CBB80D4EC2186E00 /* NetDiscovery.swift */,
 				850B50FCBF801E37C4BCBDFA /* ParticleSystem.swift */,
+				81675A0599C7D07B6E2274E4 /* PictureBrake.swift */,
 				A625F86D95E291D4338778FD /* Renderer.swift */,
 				71527C1D9B24ABD7E0B7F418 /* RendererBuffers.swift */,
 				9E9773B2E39E09221BF45BCE /* RendererShaders.swift */,
 				3F8BAF66B529AEA8F13EA270 /* RendererTypes.swift */,
+				B0877A43F4448DFE7AA8D4EF /* Terminal.swift */,
 				49A685C2D38961D336E9D8DE /* TownNames.swift */,
 				5CE21FE25D181B496D87F8D6 /* Dialogue.swift */,
 			);
@@ -150,6 +158,7 @@
 				51FC717B71C7BEF0178F154B /* Info.plist */,
 				E3600360036003600360A002 /* PadChecks.swift */,
 				B6E1B7D2D9601DF38B0B1779 /* PauseOverlay.swift */,
+				8E1BF80506D75582FCB41455 /* TerminalOverlay.swift */,
 				B5200B26015A5640275A9BC9 /* TouchControls.swift */,
 			);
 			path = BlockfallPad;
@@ -253,12 +262,15 @@
 				508BC2ADC88E92D50C487394 /* HUDView.swift in Sources */,
 				EC9F52A35999B71231A3D111 /* NetDiscovery.swift in Sources */,
 				737B9AF3CD6EAE8CFE2163B7 /* ParticleSystem.swift in Sources */,
+				2681F17C2787FC1B40882BE1 /* PictureBrake.swift in Sources */,
 				E3600360036003600360A001 /* PadChecks.swift in Sources */,
 				1A755EA9FC0195EF1504A5EA /* PauseOverlay.swift in Sources */,
+				4522FC8D9C66FC2F5CF18EA3 /* TerminalOverlay.swift in Sources */,
 				DA645FD808E55AC840CF1CA1 /* Renderer.swift in Sources */,
 				221E1797FA5A69B362C038D0 /* RendererBuffers.swift in Sources */,
 				0AD20E996AE6D1F7F489F311 /* RendererShaders.swift in Sources */,
 				542576079163CD2F7A528BE6 /* RendererTypes.swift in Sources */,
+				EA0289FD5114C0BA4F89361A /* Terminal.swift in Sources */,
 				EE04FCD85032F5BA9BD667F3 /* TouchControls.swift in Sources */,
 				4AFCBCE99D248E9CB61C546F /* TownNames.swift in Sources */,
 				16D30BE0CFA751DEC658EC45 /* Dialogue.swift in Sources */,

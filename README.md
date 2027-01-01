@@ -34,6 +34,7 @@ Open the DMG, drag Blockfall to Applications, then launch it normally.
 | Inventory / crafting | E / Q |
 | Survival / Creative | C |
 | World map / pause | M / Esc |
+| Terminal | The key left of 1 (type `help`), on the iPad in the pause menu |
 
 Click the game window to capture the mouse. Press Esc to release it or open
 the pause menu.

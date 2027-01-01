@@ -17,6 +17,7 @@ final class GameViewController: UIViewController {
     private let loadingLabel = UILabel()
     let pauseOverlay = PauseOverlay()
     let togetherOverlay = TogetherOverlay()
+    let terminalOverlay = TerminalOverlay()      // #368
     private var controllerObservers: [NSObjectProtocol] = []
     private var dialoguePresented = false
     private var words = Dialogue()
@@ -94,6 +95,11 @@ final class GameViewController: UIViewController {
         }
         pauseOverlay.onGraphics = { [weak self] in self?.showGraphicsSettings() }
         view.addSubview(pauseOverlay)
+        pauseOverlay.onTerminal = { [weak self] in self?.openTerminal() }
+        terminalOverlay.translatesAutoresizingMaskIntoConstraints = false
+        terminalOverlay.isHidden = true
+        terminalOverlay.onClose = { [weak self] in self?.closeTerminal() }
+        view.addSubview(terminalOverlay)
         togetherOverlay.translatesAutoresizingMaskIntoConstraints = false
         togetherOverlay.isHidden = true
         togetherOverlay.onClose = { [weak self] in self?.togetherOverlay.isHidden = true }
@@ -116,6 +122,10 @@ final class GameViewController: UIViewController {
             pauseOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             pauseOverlay.topAnchor.constraint(equalTo: view.topAnchor),
             pauseOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            terminalOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            terminalOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            terminalOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            terminalOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             togetherOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             togetherOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             togetherOverlay.topAnchor.constraint(equalTo: view.topAnchor),
@@ -151,6 +161,8 @@ final class GameViewController: UIViewController {
             words.load()
             words.questState = { [weak renderer] in renderer?.questState($0) ?? 0 }
             words.villageTier = { [weak renderer] in renderer?.villageTier ?? 0 }
+            terminalOverlay.terminal = renderer.terminal
+            renderer.terminal?.onNumbers = { [weak self, weak renderer] in self?.pauseOverlay.showNumbers(renderer?.terminal?.note) }
             togetherOverlay.together = renderer.together
             renderer.together?.onChange = { [weak self, weak renderer] in
                 self?.togetherOverlay.refresh()
@@ -258,7 +270,21 @@ final class GameViewController: UIViewController {
         NSLog("Blockfall: memory warning; render distance reduced to 8 chunks")
     }
 
+    /// The game goes on behind it, with nobody at the touch controls.
+    func openTerminal() {
+        setPaused(false)
+        hud.isHidden = true
+        view.bringSubviewToFront(terminalOverlay)
+        terminalOverlay.open()
+    }
+
+    private func closeTerminal() {
+        terminalOverlay.close()
+        hud.isHidden = false
+    }
+
     func setPaused(_ paused: Bool) {
+        if !terminalOverlay.isHidden { closeTerminal() }
         hud.resetTouchControls()
         gameView.setPaused(paused)
         pauseOverlay.showStatus("")

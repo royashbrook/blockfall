@@ -54,6 +54,7 @@ final class UITests: NSObject {
             theTogetherCard(device)
             joiningAFriend(device)
             lettingAFriendIn(device)
+            theTerminal(device)
         } else {
             print("SKIP: the checks that play a world (no Metal device)")
         }
@@ -64,22 +65,22 @@ final class UITests: NSObject {
 
     // ---- helpers -----------------------------------------------------------
 
-    fileprivate func begin(_ name: String) { section = name; print("uitest: \(name)") }
+    func begin(_ name: String) { section = name; print("uitest: \(name)") }
 
-    fileprivate func check(_ ok: Bool, _ what: @autoclosure () -> String) {
+    func check(_ ok: Bool, _ what: @autoclosure () -> String) {
         if !ok { failures += 1; print("  FAIL (\(section)): \(what())") }
     }
 
-    fileprivate func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
+    func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
         v.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + v.subviews.flatMap { all(type, in: $0) }
     }
 
-    fileprivate func button(_ title: String, in v: NSView) -> NSButton? {
+    func button(_ title: String, in v: NSView) -> NSButton? {
         all(NSButton.self, in: v).first { $0.title == title || $0.attributedTitle.string == title }
     }
 
     /// Lay a view out at a size and, when pictures were asked for, save one.
-    fileprivate func shot(_ v: NSView, _ size: NSSize, _ name: String) {
+    func shot(_ v: NSView, _ size: NSSize, _ name: String) {
         v.frame = NSRect(origin: .zero, size: size)
         v.layoutSubtreeIfNeeded()
         check(v.frame.size == size, "\(name) can't get as small as \(size), it became \(v.frame.size)")
@@ -400,7 +401,7 @@ final class UITests: NSObject {
     }
 
     /// A key or modifier event, sent to whatever has the keyboard in the app's window.
-    fileprivate func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
+    func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [],
                       again: Bool = false, to app: AppDelegate) {
         guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                                        windowNumber: app.window.windowNumber, context: nil, characters: "",
@@ -413,10 +414,10 @@ final class UITests: NSObject {
         }
     }
 
-    fileprivate let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
+    let W: UInt16 = 13, E: UInt16 = 14, M: UInt16 = 46, L: UInt16 = 37, esc: UInt16 = 53, shift: UInt16 = 56
 
     /// A game that is past its loading screen.
-    fileprivate func newGame(_ device: MTLDevice) -> AppDelegate {
+    func newGame(_ device: MTLDevice) -> AppDelegate {
         makeWorlds(["Test"])
         let app = startGame(saveDir: MenuController.worldsRoot.appendingPathComponent("Test").path, device: device)
         app.loadingOverlay?.removeFromSuperview()

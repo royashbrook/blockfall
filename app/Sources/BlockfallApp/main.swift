@@ -67,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let kMinLoadingSecs: CFTimeInterval = 1.2   // avoid a flicker on fast loads
     let dialogue = DialogueController()   // #82 villager dialogue
     private(set) var togetherView: TogetherView?   // #359
+    private(set) var terminalView: TerminalView?   // #368
+    var terminalClosed: CFTimeInterval = 0
+    private var numbersRow: NSStackView?           // #368, in the pause menu
     // #71 character editor state.
     var charEditorOverlay: NSView?
     private weak var charPreview: CharacterPreviewView?
@@ -258,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mtkView.onPause = { [weak self] in self?.pauseGame() }
         // #182 'M' opens the world map (the overlay handles its own close keys).
         mtkView.onOpenMap = { [weak self] in self?.openMap() }
+        mtkView.onOpenTerminal = { [weak self] in self?.openTerminal() }
 
         let h = HUDView(frame: frame)
         h.autoresizingMask = [.width, .height]
@@ -398,6 +402,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.gameView?.requestDialogueEnd()
             }
         }
+        r.terminal?.onNumbers = { [weak self] in self?.refreshNumbersRow() }
+        r.terminal?.onTimeMode = { [weak mtkView] in mtkView?.noteTimeMode($0) }
         // The last other player has gone while this one is in another app.
         r.onAloneAgain = { [weak self] in
             guard let self, !self.appIsActive() else { return }
@@ -482,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildPauseOverlay() {
         guard let container = gameContainer else { return }
+        closeTerminal()
         gameView?.setPaused(true)
         let ov = NSView(frame: container.bounds)
         ov.autoresizingMask = [.width, .height]
@@ -649,7 +656,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // First of all, so it is in view at every size.
         let togetherBtn = pauseButton("Play Together", #selector(openTogether))
         togetherBtn.layer?.backgroundColor = TogetherView.green.cgColor
-        let optionsStack = NSStackView(views: [togetherBtn, columns])
+        // #368: quiet, and only there when it has something to say.
+        let numbers = NSStackView()
+        numbers.orientation = .horizontal; numbers.spacing = 12; numbers.alignment = .centerY
+        numbersRow = numbers
+        refreshNumbersRow()
+        let optionsStack = NSStackView(views: [togetherBtn, numbers, columns])
         optionsStack.orientation = .vertical
         optionsStack.spacing = 16
         optionsStack.alignment = .leading
@@ -787,6 +799,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         togetherView?.removeFromSuperview(); togetherView = nil
         if pauseOverlay == nil { resumeGame() }
     }
+
+    // ---- the terminal (#368) ----
+    // Over the running game: nothing pauses, and the player stands still.
+    private func openTerminal() {
+        guard terminalView == nil, pauseOverlay == nil, mapOverlay == nil, tradeOverlay == nil, loadingOverlay == nil,
+              charEditorOverlay == nil, togetherView == nil, !dialogue.isOpen,
+              let container = gameContainer, let terminal = renderer?.terminal,
+              // It is dark and big. Nobody can make it blink by hammering on the key.
+              CACurrentMediaTime() - terminalClosed >= 0.4 else { return }
+        gameView?.releaseMouse()
+        let view = TerminalView(frame: container.bounds, terminal: terminal, textScale: menuScale)
+        view.onClose = { [weak self] in
+            self?.closeTerminal()
+            self?.gameView?.grabMouse()
+            if let gv = self?.gameView { self?.window.makeFirstResponder(gv) }
+        }
+        container.addSubview(view)
+        terminalView = view
+        view.takeKeyboard()
+    }
+
+    private func closeTerminal() {
+        guard terminalView != nil else { return }
+        terminalClosed = CACurrentMediaTime()
+        renderer?.terminal?.onLines = nil
+        terminalView?.removeFromSuperview(); terminalView = nil
+    }
+
+    /// "3 numbers changed", with a button that resets them.
+    private func refreshNumbersRow() {
+        guard let row = numbersRow else { return }
+        row.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let note = renderer?.terminal?.note
+        row.isHidden = note == nil
+        guard let note else { return }
+        let label = NSTextField(wrappingLabelWithString: note.text)
+        label.font = .systemFont(ofSize: mfs(14)); label.textColor = NSColor(calibratedWhite: 0.82, alpha: 1)
+        label.isSelectable = false
+        label.setContentCompressionResistancePriority(.init(480), for: .horizontal)
+        let button = NSButton(title: note.button, target: self, action: #selector(numbersPressed))
+        button.bezelStyle = .rounded
+        button.font = .systemFont(ofSize: mfs(14))
+        row.addArrangedSubview(label); row.addArrangedSubview(button)
+    }
+    @objc private func numbersPressed() { renderer?.terminal?.note?.act() }
 
     // ---- world map (#182) ----
     // Opens the full-screen map overlay: pauses the world (creatures + sun
@@ -1200,6 +1257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopUncappedDrawPump()
         pauseOverlay?.removeFromSuperview(); pauseOverlay = nil
         togetherView?.removeFromSuperview(); togetherView = nil
+        closeTerminal()
         charEditorOverlay?.removeFromSuperview(); charEditorOverlay = nil
         mapOverlay?.removeFromSuperview(); mapOverlay = nil   // #182
         tradeOverlay?.removeFromSuperview(); tradeOverlay = nil   // #203
@@ -1503,6 +1561,13 @@ if CommandLine.arguments.contains("--dialogueprobe") {
     }
     print("dialogueprobe OK")
     exit(0)
+}
+if let i = CommandLine.arguments.firstIndex(of: "--terminalflashtest") {     // #368
+    exit(runTerminalFlashTest(folder: CommandLine.arguments.dropFirst(i + 1).first) ? 0 : 1)
+}
+if let i = CommandLine.arguments.firstIndex(of: "--terminalwild"), CommandLine.arguments.count > i + 3 {     // #368
+    let a = CommandLine.arguments
+    exit(runTerminalWild(seconds: Double(a[i + 1]) ?? 10, picture: a[i + 2], lines: a[i + 3]) ? 0 : 1)
 }
 if CommandLine.arguments.contains("--washouttest") {
     let ok = runWashoutTest()

@@ -81,6 +81,9 @@ fi
 # future shader change can't silently reintroduce the turn-toward-sun washout.
 gpu_check "sun washout" \
   "WASHOUT regression — sun shading washes out the frame" "$BIN" --washouttest
+# #368: with any number and any loop of commands in the terminal the picture never flashes.
+gpu_check "nothing flashes, whatever is typed" \
+  "FLASH regression: the terminal can make the picture flash, which can hurt people with epilepsy" "$BIN" --terminalflashtest
 # Shadow-stability regression (#115): walk the player past a tall occluder at high AND low
 # sun; FAIL if a fixed world point's cast shadow moves with player position (the position+sun
 # "wipe"). NOTE: the old camera-following shadow MAP is retired; shadows are now world-space

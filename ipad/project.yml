@@ -38,10 +38,12 @@ targets:
       - path: ../app/Sources/BlockfallApp/HUDItems.swift
       - path: ../app/Sources/BlockfallApp/NetDiscovery.swift
       - path: ../app/Sources/BlockfallApp/ParticleSystem.swift
+      - path: ../app/Sources/BlockfallApp/PictureBrake.swift
       - path: ../app/Sources/BlockfallApp/Renderer.swift
       - path: ../app/Sources/BlockfallApp/RendererBuffers.swift
       - path: ../app/Sources/BlockfallApp/RendererShaders.swift
       - path: ../app/Sources/BlockfallApp/RendererTypes.swift
+      - path: ../app/Sources/BlockfallApp/Terminal.swift
       - path: ../app/Sources/BlockfallApp/TownNames.swift
       - path: ../content
         type: folder

@@ -1080,6 +1080,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         _ = bf_set_gpu_allocator(e, &alloc)
         bf_set_event_callback(e, eventTrampoline, Unmanaged.passUnretained(self).toOpaque())
         together = PlayTogether(engine: e)
+        terminal = Terminal(engine: e)
         // A brand-new world starts fresh (ignore any stale save in this folder);
         // an existing world loads its save.
         if freshWorld {
@@ -1124,6 +1125,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// There as long as the engine is.
     private(set) var together: PlayTogether?
+    private(set) var terminal: Terminal?      // #368
+    /// #368: whatever the terminal does, the picture never flashes.
+    private(set) lazy var pictureBrake = PictureBrake(device)
 
     var onDialogue: ((Int) -> Void)?   // #82 villager dialogue hook (npc_id), wired by the app
     func handleEvent(_ ev: bf_event) {
@@ -1171,6 +1175,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var othersConnected: Bool { engine.map { bf_net_peer_count($0) > 0 } ?? false }
     private var hadOthers = false
     var onAloneAgain: (() -> Void)?
+    private var brakeWasOn = false
     private var unseenFrames: Timer?
     private var stayAwake: NSObjectProtocol?
     /// macOS and iPadOS ask for no frames while the window can't be seen. Alone, that is a
@@ -1195,6 +1200,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Each frame: tell the app when the last other player has gone.
     func noticeWhoIsHere() {
         together?.tick()
+        terminal?.tick()
         let others = othersConnected
         if hadOthers && !others, let tell = onAloneAgain { DispatchQueue.main.async(execute: tell) }
         hadOthers = others
@@ -1234,6 +1240,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         together?.onChange = nil
         together?.stop()   // the others hear it at once
         together = nil
+        terminal = nil
         unseenFrames?.invalidate()
         if let stayAwake { ProcessInfo.processInfo.endActivity(stayAwake) }
         stayAwake = nil
@@ -1932,6 +1939,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 #else
         let useMetalFX = false
 #endif
+        // #368: with changed numbers or running commands the frame goes past the brake first.
+        let braked = terminal?.status.calm == 1 ? pictureBrake?.canvas(like: drawable.texture) : nil
+        defer { if braked == nil, terminal?.status.calm != 1, brakeWasOn { pictureBrake?.letGo() }; brakeWasOn = braked != nil }
 
         if useMetalFX,
            let lowResTarget = compositeLowRes,
@@ -1973,7 +1983,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             width: upscaledTarget.width,
                             height: upscaledTarget.height,
                             depth: 1),
-                        to: drawable.texture,
+                        to: braked ?? drawable.texture,
                         destinationSlice: 0,
                         destinationLevel: 0,
                         destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
@@ -1984,6 +1994,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         } else {
             // --- Fallback: composite straight to drawable (bilinear, original behaviour) ---
             if let passDesc = view.currentRenderPassDescriptor {
+                if let braked { passDesc.colorAttachments[0].texture = braked }
                 passDesc.colorAttachments[0].loadAction  = .clear
                 passDesc.colorAttachments[0].clearColor  = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
                 if let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) {
@@ -2001,6 +2012,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
         }
+
+        if braked != nil { pictureBrake?.encode(cmd, to: drawable.texture, now: now) }
 
         // In-game screenshot (backslash): if requested, composite the final scene
         // into a CPU-readable texture in THIS command buffer (the drawable itself is
