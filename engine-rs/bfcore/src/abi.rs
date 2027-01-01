@@ -1,7 +1,7 @@
 //! Blockfall engine C ABI, ported to Rust #[repr(C)].
 //!
 //! This is a faithful, byte-for-byte port of `contract/engine_c_api.h` (the
-//! frozen C ABI, currently BF_ABI_VERSION 32). Every typedef, enum, and struct here
+//! frozen C ABI, currently BF_ABI_VERSION 33). Every typedef, enum, and struct here
 //! mirrors the C declaration: same field names, same types, same order. The
 //! layout must match the C structs exactly so the Swift app reads the same
 //! bytes whether the engine is the C++ core or this Rust port.
@@ -43,7 +43,19 @@ use core::ffi::{c_char, c_void};
 /// v31: appended temporary touch-point interaction aim action (#352).
 /// v32: achievement_toast grew to BF_MESSAGE_BYTES, so no message is cut off; appended
 ///      bf_colour_circles (#364).
-pub const BF_ABI_VERSION: u32 = 32;
+pub const BF_ABI_VERSION: u32 = 33;
+
+/// #368: how the terminal stands.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct bf_terminal_status {
+    pub changed: u32,
+    pub offered: u32,
+    pub calm: bf_bool,
+    pub busy: bf_bool,
+    pub guest: bf_bool,
+    pub time_mode: u8,
+}
 
 // ---------------------------------------------------------------------------
 // Primitive types

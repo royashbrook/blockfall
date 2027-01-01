@@ -138,6 +138,7 @@ impl Drop for Engine {
         teardown_net(self); // the others hear it at once
         // The app may quit or delete the folder next.
         let _ = self.world.finish_saving();
+        self.world.close_numbers();
         // Drop the World (and the 'static borrows it holds) BEFORE the boxes it
         // borrows from. After this, the boxes drop normally in field order.
         // SAFETY: world is live (constructed in bf_engine_create) and dropped
@@ -397,6 +398,7 @@ fn folder_state(dir: &str) -> FolderState {
 pub unsafe extern "C" fn bf_world_let_go(e: bf_engine) {
     let Some(e) = engine_mut(e) else { return };
     let _ = e.world.finish_saving(); // if it fails, its chunks go in the next save
+    e.world.close_numbers(); // iPadOS may end the app from here on, and that is no accident
     if e.left.is_none() {
         e.left = Some(folder_state(&cstr_or(e.cfg.save_dir, "")));
     }
@@ -418,6 +420,9 @@ pub unsafe extern "C" fn bf_world_take_back(e: bf_engine) -> bf_result {
         e.world_ready = false;
         teardown_net(e);
         return bf_result::BF_ERR_BUSY;
+    }
+    if was_away {
+        e.world.open_numbers_again();
     }
     // A guest asks to be let in again at once, instead of waiting for the silence.
     if let Some(session) = e.session.as_mut().filter(|_| was_away) {
@@ -1488,6 +1493,84 @@ pub unsafe extern "C" fn bf_set_difficulty(e: bf_engine, difficulty: i32) {
     };
     if e.world_ready {
         e.world.set_difficulty(difficulty);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. THE TERMINAL (#368, v33)
+// ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_terminal_type(e: bf_engine, line: *const c_char) {
+    let Some(e) = engine_mut(e).filter(|e| e.world_ready && e.left.is_none()) else { return };
+    e.world.terminal_type(&cstr_or(line, ""));
+}
+
+/// Text into a buffer of the caller's, always with a 0 at the end and never half a letter.
+/// Returns how many bytes there are of it.
+unsafe fn give_text(text: &str, out: *mut c_char, cap: u32) -> u32 {
+    if out.is_null() || cap == 0 {
+        return 0;
+    }
+    let mut n = text.len().min(cap as usize - 1);
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    // SAFETY: the caller guarantees `cap` writable bytes, and n + 1 <= cap.
+    core::ptr::copy_nonoverlapping(text.as_ptr(), out as *mut u8, n);
+    *out.add(n) = 0;
+    n as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_terminal_read(e: bf_engine, after: u64, out: *mut c_char, cap: u32) -> u64 {
+    let Some(e) = engine_ref(e).filter(|e| e.world_ready) else {
+        give_text("", out, cap);
+        return after;
+    };
+    let (mut text, mut last) = (String::new(), after);
+    for line in e.world.terminal_lines(after) {
+        if text.len() + line.text.len() + 3 > cap as usize {
+            break; // the next call has it
+        }
+        text.push((b'0' + line.kind as u8) as char);
+        text.push_str(&line.text);
+        text.push('\n');
+        last = line.number;
+    }
+    give_text(&text, out, cap);
+    last
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_terminal_complete(e: bf_engine, line: *const c_char, out: *mut c_char, cap: u32) -> u32 {
+    let Some(e) = engine_ref(e).filter(|e| e.world_ready) else { return give_text("", out, cap) * 0 };
+    let (line, could) = e.world.terminal_complete(&cstr_or(line, ""));
+    let mut text = line;
+    for word in &could {
+        if text.len() + word.len() + 2 > cap as usize {
+            break;
+        }
+        text.push('\n');
+        text.push_str(word);
+    }
+    give_text(&text, out, cap);
+    could.len() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bf_terminal_status_get(e: bf_engine, out: *mut bf_terminal_status) {
+    let (Some(e), Some(out)) = (engine_ref(e), out.as_mut()) else { return };
+    *out = bf_terminal_status::default();
+    if e.world_ready {
+        *out = bf_terminal_status {
+            changed: e.world.numbers_changed() as u32,
+            offered: e.world.numbers_offered() as u32,
+            calm: e.world.must_be_calm().into(),
+            busy: e.world.terminal_is_busy().into(),
+            guest: e.world.is_guest().into(),
+            time_mode: e.world.time_mode() as u8,
+        };
     }
 }
 

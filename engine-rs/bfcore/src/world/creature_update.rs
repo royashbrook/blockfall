@@ -914,6 +914,7 @@ impl<'c> World<'c> {
             .collect();
         self.creatures.retain(|c| {
             !c.hostile
+                || c.called
                 || !fortresses.iter().any(|&(ax, az)| {
                     let dx = Self::wrap_signed_block(Self::ifloor(c.pos.x) - ax);
                     let dz = Self::wrap_signed_block(Self::ifloor(c.pos.z) - az);

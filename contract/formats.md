@@ -58,6 +58,22 @@ count` and per torch `int8 dx, dz` from there. An older game stops reading befor
 quest gets an id above all others. The ones that only a world that began grey has are 201 and
 202; it does not have quest 2.
 
+`numbers.dat` (magic `BFNU`, #368) is there once a player has changed a number of the game in the
+terminal, or made a command of their own: `uint32 n` and n numbers that are on, `uint32 n` and n
+that are only offered, because the game died while they were on, then `uint32 n` commands, each
+`uint8 length, name, uint16 length, text`. A number is `uint8 length, name, float64`. A name that
+the table (`numbers.rs`) does not have, or a value that is not a number, is left out, and any
+other is fitted into the range of the table. An older game ignores this file, plays with normal
+numbers and leaves it as it is. Creatures are in no save, however many somebody calls.
+
+`numbers.on` has the same format and is not a part of the save: it is in the folder exactly while
+a world with changed numbers is open. It is written before a number counts and removed when the
+world is closed, or let go in the background. A game that finds it when it opens a world died with
+those numbers on. It leaves them off, says so, and offers to put them back. It goes away with the
+first save after that, which has them in `numbers.dat` as offered. When all numbers are reset and
+`numbers.dat` still has the old ones, `numbers.on` stays until the next save and has none in it:
+where both exist, `numbers.on` counts.
+
 `save.journal` (magic `BFSJ`) only exists while a save is being written, or after one
 was cut short: `uint32` file count, then per file `uint32` name length, name, `uint32`
 length, bytes. It holds complete new versions of the files a save replaces. A loader
@@ -74,7 +90,7 @@ chunk blobs (§1). Only edited/generated-then-touched chunks are stored; pure
 procedural chunks regenerate from seed (saves space, verified by determinism
 hash, Track C).
 
-## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 3)
+## 3. Wire protocol  (UDP, magic per-datagram `BFNW`, version 4)
 
 The host owns the world (`session.rs`), over custom reliability on UDP (`net.rs`), on the
 home network only. Bonjour discovery (`_blockfall._udp`). Three channels (`NetChannel`):
@@ -103,7 +119,7 @@ each side makes the untouched land itself.
 Bonjour's TXT record holds `id`, a random number for this copy of the game while it runs, so
 nobody joins themselves. Version 1 (Blockfall 0.1.0) has no such record, which is how it is
 told apart. Version 3 has where the colour is (#364): one byte more in Welcome, and more in
-Places. It says nothing itself when versions differ, so only the newer side tells its
+Places. Version 4 has the host's changed numbers (#368). It says nothing itself when versions differ, so only the newer side tells its
 player.
 
 At most 128 reliable packets of at most 1200 bytes are on their way per link. A message is
@@ -123,6 +139,7 @@ at most 64 KiB.
 | 12 Answer | host | `uint32 number, uint8, uint16 block`: 2 and what the deed made of it, 1 and what is there instead, or `0, 0`; `uint8 n`, n stacks for the backpack; the rest is UTF-8 text for the screen |
 | 13 Bye | both | said three times on channel 2 when a player leaves |
 | 14 Left | host | `uint16 who` of the other guests has left |
+| 15 Numbers | host | `uint32 n`, then every number of the host's world that is not normal, as in `numbers.dat`. All others are normal, and `view.` ones are the host's own business. After each Welcome, and at most once a second when one was changed |
 
 A stack is `uint16 item, count, durability`.
 
@@ -150,6 +167,11 @@ second. Whoever paid for a block that is not there has it back. Of each guest on
 done per frame, and what comes after it waits. For others it opens at
 most 10,000 chests. What the land and the villages do by themselves (trees grow back,
 creatures leave prints and steal lights, villages grow) happens in the host's game alone.
+
+Commands in the terminal (#368) are done in the game they are typed in. A guest can only use the
+ones that look, so nothing about them is sent but Numbers, and the blocks a host changes go to the
+others like any others. A guest fits every number into the range of its own table, and ignores
+names it does not know.
 
 Whoever is not heard for 10 seconds has left too. A guest who loses the host that way, or is
 told with flag 4 that the host does not know them, asks every 2 seconds, on a new link unless the host answers on this one. The

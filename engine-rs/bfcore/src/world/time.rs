@@ -106,6 +106,11 @@ impl<'c> World<'c> {
         }
     }
 
+    /// 0 the clock runs, 1 always day, 2 always night. `time night` in the terminal lets go.
+    pub(crate) fn time_mode(&self) -> i32 {
+        self.time_mode
+    }
+
     pub(super) fn apply_time_pin(&mut self) {
         match self.time_mode {
             1 => self.world_clock = Self::clock_for_phase(Self::TIME_PHASE_DAY),

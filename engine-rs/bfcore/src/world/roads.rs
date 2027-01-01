@@ -947,6 +947,7 @@ impl<'c> World<'c> {
                 continue;
             };
             if self.apply_roads_to_chunk(cc, &mut chunk) {
+                self.terminal_remembers(cc);
                 self.store.insert(chunk);
                 self.dirty_chunk_and_resident_neighbours(cc);
                 self.shadow.refill_cols.insert((cc.x, cc.z));

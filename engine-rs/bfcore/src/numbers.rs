@@ -260,8 +260,8 @@ numbers! {
         drops: i32 = 1, "drops", "how many things every block gives", "times", 0.0, 1000.0;
         magnet: f32 = 2.5, "magnet", "from how far dropped things fly to you", "blocks", 0.0, 1e6;
         magnet_pull: f32 = 34.0, "magnet.pull", "how fast they do", "blocks a second, every second", 0.0, 1e6;
-        pieces: i32 = 6, "pieces", "how many pieces a block breaks into, and a few more", "pieces", 1.0, 100000.0;
-        pieces_most: i32 = 256, "pieces.most", "how many pieces can lie around", "pieces", 1.0, 100000.0;
+        pieces: i32 = 6, "pieces", "how many pieces a block breaks into, and a few more", "pieces", 1.0, 10000.0;
+        pieces_most: i32 = 256, "pieces.most", "how many pieces can lie around", "pieces", 1.0, 10000.0;
         bounce: f32 = 0.35, "bounce", "how much the pieces bounce, 1 is for ever", "0 to 1", 0.0, 2.0;
         gravity_blocks: f32 = 26.0, "gravity.blocks", "how hard falling blocks and pieces fall", "blocks a second, every second", -1e6, 1e6;
         falling_most: i32 = 200, "falling.most", "how many blocks can fall at once", "blocks", 0.0, 100000.0;

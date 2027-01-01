@@ -28,8 +28,11 @@ impl<'c> World<'c> {
         }
         // If an autosave just failed, its chunks are unsaved again and go in this one.
         let _ = self.finish_saving();
+        self.finish_big_change();
         let chunks = self.take_unsaved(dir);
         let result = write_save(dir, &self.save_files(&chunks), &self.damaged);
+        self.saves += 1;
+        self.note_save(&result);
         match &result {
             Ok(()) => self.damaged.clear(),
             Err(e) => {
@@ -52,15 +55,32 @@ impl<'c> World<'c> {
     /// disk. Returns how a save went on the first frame after it is done.
     pub fn autosave(&mut self, dt: f64) -> Option<io::Result<()>> {
         self.since_autosave += dt;
-        if self.saving.is_none() && self.since_autosave >= EVERY_SECONDS {
-            self.since_autosave = 0.0;
-            let dir = self.save_dir.clone()?;
-            let chunks = self.take_unsaved(&dir);
-            let files = self.save_files(&chunks);
-            let damaged = self.damaged.clone();
-            let thread = std::thread::spawn(move || write_save(&dir, &files, &damaged));
-            self.saving = Some((thread, chunks));
+        if self.saving.is_none() && self.since_autosave >= EVERY_SECONDS && !self.is_changing_blocks() {
+            self.start_saving().ok()?;
         }
+        self.look_after_saving()
+    }
+
+    /// Begin to write a save on its own thread. Returns its number, for how_was_save.
+    pub(super) fn start_saving(&mut self) -> Result<u64, String> {
+        debug_assert!(self.saving.is_none());
+        self.since_autosave = 0.0;
+        let dir = self.save_dir.clone().ok_or("this world has no folder to be saved in.")?;
+        let chunks = self.take_unsaved(&dir);
+        let files = self.save_files(&chunks);
+        let damaged = self.damaged.clone();
+        let thread = std::thread::spawn(move || write_save(&dir, &files, &damaged));
+        self.saving = Some((thread, chunks));
+        self.saves += 1;
+        Ok(self.saves)
+    }
+
+    pub(super) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// How a save went, once it is done.
+    pub(super) fn look_after_saving(&mut self) -> Option<io::Result<()>> {
         if !self.saving.as_ref()?.0.is_finished() {
             return None;
         }
@@ -69,6 +89,23 @@ impl<'c> World<'c> {
             self.tell_not_saved(e);
         }
         Some(result)
+    }
+
+    /// None: it is not done yet.
+    pub(super) fn how_was_save(&self, number: u64) -> Option<Result<(), String>> {
+        let (last, result) = &self.last_save;
+        (*last >= number).then(|| result.clone())
+    }
+
+    fn note_save(&mut self, result: &io::Result<()>) {
+        let why = |e: &io::Error| match e.kind() {
+            io::ErrorKind::StorageFull => "the disk is full.".to_string(),
+            _ => format!("{e}."),
+        };
+        self.last_save = (self.saves, result.as_ref().map(|_| ()).map_err(why));
+        if result.is_ok() {
+            self.numbers_are_saved();
+        }
     }
 
     pub(super) fn save_soon(&mut self) {
@@ -83,6 +120,7 @@ impl<'c> World<'c> {
         let result = thread
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the save stopped halfway")));
+        self.note_save(&result);
         match result {
             Ok(()) => self.damaged.clear(),
             Err(_) => self.unsaved.extend(chunks),
@@ -114,6 +152,8 @@ impl<'c> World<'c> {
         let result = self.read_files(&files);
         if result.is_err() {
             self.clear_world();
+        } else if !self.open_numbers(dir, files.get(terminal::NUMBERS_FILE)) {
+            self.note_damage(terminal::NUMBERS_FILE, files.get(terminal::NUMBERS_FILE), "the numbers you changed");
         }
         result
     }
@@ -276,6 +316,10 @@ impl<'c> World<'c> {
         }
         // #182 world map + warp totems: explored bits + markers.
         files.push(("map.dat".into(), self.map_dat()));
+        // #368: changed numbers, and the player's own commands.
+        if let Some(numbers) = self.numbers_dat() {
+            files.push((terminal::NUMBERS_FILE.into(), numbers));
+        }
         files
     }
 
@@ -481,9 +525,18 @@ impl<'c> World<'c> {
         if self.first_village.is_none() {
             self.restore_homeland(Self::ifloor(self.spawn.x), Self::ifloor(self.spawn.z));
         }
-        if self.health <= 0.0 {
+        // Whatever the terminal did to them (#368), here is a player who can play. A changed
+        // health.most comes later than this, and they get well again.
+        if !(0.0..=20.0).contains(&self.health) || self.health == 0.0 {
             self.health = 20.0;
         }
+        self.pos.y = self.pos.y.clamp(-39.0, 4000.0);
+        self.spawn.y = self.spawn.y.clamp(-39.0, 4000.0);
+        if !self.yaw.is_finite() || !self.pitch.is_finite() {
+            (self.yaw, self.pitch) = (0.0, 0.0);
+        }
+        self.yaw %= std::f32::consts::TAU * 1000.0;
+        self.pitch = self.pitch.clamp(-1.5533, 1.5533);
         for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".chunk")) {
             let Some(ch) = PaletteChunk::deserialize(bytes) else {
                 // Left out, it is made again from the seed like any other place.

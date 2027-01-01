@@ -30,7 +30,7 @@ extern "C" {
 
 /* Bumped on ANY breaking change to this header. App refuses to run on a
  * mismatch (engine reports its compiled-in value via bf_abi_version()). */
-#define BF_ABI_VERSION 32u  /* v32: whole messages, circles of colour (#364) */
+#define BF_ABI_VERSION 33u  /* v33: the terminal (#368) */
 
 #if defined(_WIN32)
 #  define BF_API __declspec(dllexport)
@@ -812,6 +812,31 @@ BF_API uint8_t   bf_trade_execute(bf_engine e, int32_t npc_id, uint32_t idx);
  * Runtime-only: the app persists the pick per world and re-applies it after
  * bf_world_create/load. Out-of-range values clamp to normal.               */
 BF_API void bf_set_difficulty(bf_engine e, int32_t difficulty);
+
+/* ---- #368 (v33): the terminal ----------------------------------------------
+ * The player types commands and the engine does them, so that every app knows the same ones.
+ * They reach this world and nothing else. [MAIN]                             */
+
+/* A line the player typed, UTF-8. What comes of it is in bf_terminal_read, at once or in one of
+ * the next frames: it is done while bf_frame_begin runs, also in a paused game. */
+BF_API void     bf_terminal_type(bf_engine e, const char* line);
+/* The lines after number `after`, each as one digit, the text and a newline. The digit: 0 an
+ * answer, 1 what the player typed, 2 something went wrong, 3 a note, 4 wipe the screen first.
+ * Returns the number of the last line given, for the next call: there may be more. */
+BF_API uint64_t bf_terminal_read(bf_engine e, uint64_t after, char* out, uint32_t cap);
+/* Tab: `line` is what is before the cursor. Gives it back with as much of the last word as is
+ * certain, then a line for each word that it could be. Returns how many those are. */
+BF_API uint32_t bf_terminal_complete(bf_engine e, const char* line, char* out, uint32_t cap);
+
+typedef struct bf_terminal_status {
+    uint32_t changed;   /* numbers that are not normal in this world           */
+    uint32_t offered;   /* numbers that are off since the game died with them  */
+    bf_bool  calm;      /* 1: whoever paints this world has to look out that nothing flashes */
+    bf_bool  busy;      /* 1: something that was typed is still going on       */
+    bf_bool  guest;     /* 1: a friend's world, commands only read             */
+    uint8_t  time_mode; /* the pin of BF_ACT_SET_TIME_MODE: `time night` lets go of it */
+} bf_terminal_status;
+BF_API void     bf_terminal_status_get(bf_engine e, bf_terminal_status* out);
 
 /* [MAIN][DEBUG] Move the camera/player for deterministic screenshots/perf.
  * The next frame recentres streaming normally. No-op before a world is ready. */

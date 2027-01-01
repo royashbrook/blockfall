@@ -540,16 +540,16 @@ impl<'c> World<'c> {
                 if c.hostile && c.from_ruin {
                     abandoned_sites.push((c.home_x, c.home_z));
                 }
-                !c.hostile
+                !c.hostile || c.called
             });
         } else if !monsters_active {
             // Cull gated (night/cave) hostiles when the gate is closed, but keep the
             // ruin "danger site" hostiles, which are dangerous around the clock.
-            self.creatures.retain(|c| !c.hostile || c.from_ruin);
+            self.creatures.retain(|c| !c.hostile || c.from_ruin || c.called);
         }
         // Whatever was there already when a village woke (#364).
         let safe: Vec<bool> = self.creatures.iter()
-            .map(|c| c.hostile && self.is_safe(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z)))
+            .map(|c| c.hostile && !c.called && self.is_safe(Self::ifloor(c.pos.x), Self::ifloor(c.pos.z)))
             .collect();
         let mut safe = safe.into_iter();
         self.creatures.retain(|c| {
@@ -563,7 +563,7 @@ impl<'c> World<'c> {
         let mut ambient = 0;
         let mut bosses = 0;
         let mut hostiles = 0;
-        for c in &self.creatures {
+        for c in self.creatures.iter().filter(|c| !c.called) {
             if c.hostile {
                 // Ruin hostiles are managed by the danger-site pass, not the night
                 // cap, so they do not block normal night spawns.
@@ -614,7 +614,7 @@ impl<'c> World<'c> {
             self.creature_timer = 1.0;
             self.spawn_ring_creature(true, 18.0, 40.0);
         }
-        let fish = self.creatures.iter().filter(|c| c.aquatic).count();
+        let fish = self.creatures.iter().filter(|c| c.aquatic && !c.called).count();
         if fish < self.numbers.fish_most as usize && self.rand01() < 0.5 {
             self.spawn_fish(6.0, 22.0);
         }

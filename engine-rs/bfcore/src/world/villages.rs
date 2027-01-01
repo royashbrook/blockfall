@@ -839,6 +839,7 @@ impl<'c> World<'c> {
                     continue;
                 };
                 if self.apply_settlement_growth_to_chunk(cc, &mut chunk) {
+                    self.terminal_remembers(cc);
                     self.store.insert(chunk);
                     if self.edited.contains(&cc) {
                         self.unsaved.insert(cc);
@@ -889,6 +890,29 @@ impl<'c> World<'c> {
             self.materialize_resident_settlement_growth(ax, az, false);
         }
         changed
+    }
+
+    /// Let a village grow up to a level, with everything its people would build (#368): 1 a
+    /// wall, 2 of stone, 3 a gate of iron, 4 a castle.
+    pub(super) fn raise_village(&mut self, ax: i32, az: i32, level: u8) {
+        for tier in self.effective_village_tier(ax, az) + 1..=level.min(3) {
+            self.with_wall_land(ax, az, |w| match tier {
+                1 => drop(w.build_palisade_segment(ax, az, Self::PALISADE_CELLS, Self::WALL_WOOD)),
+                2 => {
+                    w.upgrade_palisade_material(ax, az, Self::WALL_STONE);
+                    w.stamp_stone_accents(ax, az);
+                }
+                _ => w.stamp_iron_gate_and_lamps(ax, az),
+            });
+            self.promote_village(ax, az, tier);
+        }
+        if level > 3 {
+            self.stamp_fortress(ax, az);
+            let state = self.village_state_mut(ax, az);
+            state.fortified = true;
+            state.progress = 0;
+            self.villager_timer = 0.0;
+        }
     }
 
     fn village_state_mut(&mut self, ax: i32, az: i32) -> &mut VillageState {

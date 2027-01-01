@@ -73,6 +73,9 @@ impl<'c> World<'c> {
             urgent_dirty: HashSet::new(),
             region_sat: HashMap::new(),
             numbers: Numbers::default(),
+            terminal: terminal::Terminal::new(),
+            sky: calm::Sky::default(),
+            sounds_left: calm::MOST_SOUNDS,
             first_village: None,
             next_village: None,
             patches: Vec::new(),
@@ -90,6 +93,8 @@ impl<'c> World<'c> {
             unsaved: HashSet::new(),
             saved_in: None,
             saving: None,
+            saves: 0,
+            last_save: (0, Ok(())),
             since_autosave: 0.0,
             damaged: Vec::new(),
             lost: Vec::new(),
@@ -268,6 +273,10 @@ impl<'c> World<'c> {
     }
 
     pub(super) fn fx(&mut self, code: i32, p: IVec3, extra: i32) {
+        // The ones above ask for something, and happen once: a talk, a torch, a village.
+        if code < 20 && !self.may_sound() {
+            return;
+        }
         if let Some(cb) = self.fx_cb.as_mut() {
             cb(code, p, extra);
         }
@@ -384,11 +393,14 @@ impl<'c> World<'c> {
     pub(super) fn clear_world(&mut self) {
         // Its folder may be used again right away, so no thread may still be writing.
         let _ = self.finish_saving();
+        self.close_numbers();
         for rec in self.meshes.values().filter(|r| r.has_buffers) {
             self.gpu_free(rec.vbuf.handle);
             self.gpu_free(rec.ibuf.handle);
         }
         let old = std::mem::replace(self, World::new(None));
+        self.terminal = old.terminal.for_another_world();
+        self.saves = old.saves;
         self.gen = old.gen;
         self.alloc = old.alloc;
         self.has_alloc = old.has_alloc;

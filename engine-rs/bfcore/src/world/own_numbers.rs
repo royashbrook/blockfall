@@ -87,10 +87,13 @@ impl<'c> World<'c> {
     /// Change any number by its name. None: there is no such number. Otherwise what it is now,
     /// which is as close to `v` as it can be. `v` has to be a number.
     pub fn set_number(&mut self, name: &str, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
         if let Some(number) = numbers::number(name) {
             self.numbers.set(number, v);
             if name == "view.far" {
-                self.apply_render_distance(self.view_setting);
+                self.after_numbers_changed();
             }
             return Some(number.get(&self.numbers));
         }
@@ -108,6 +111,15 @@ impl<'c> World<'c> {
             self.new_speed_for_all(found.id, before as f32, v as f32);
         }
         Some(v)
+    }
+
+    /// What the game keeps ready because of its numbers is made again.
+    pub(super) fn after_numbers_changed(&mut self) {
+        let before = self.stream_r;
+        self.set_render_distance(self.view_setting);
+        if self.stream_r != before {
+            self.recompute_stream_set();
+        }
     }
 
     pub fn get_number(&self, name: &str) -> Option<f64> {

@@ -307,7 +307,7 @@ impl<'c> World<'c> {
     /// nearby (a totem stands on land already, so it skips the search), stand
     /// on the generated surface, resolve any solid overlap upward, and
     /// recentre streaming so the destination drops in surface-first.
-    fn teleport_to_column(&mut self, wx: i32, wz: i32) {
+    pub(super) fn teleport_to_column(&mut self, wx: i32, wz: i32) {
         const SEA_LEVEL: i32 = 6;
         let (mut tx, mut tz) = (Self::wrap_block(wx), Self::wrap_block(wz));
         // #215: always check for water (cheap; a no-op for on-land home/village
@@ -342,6 +342,12 @@ impl<'c> World<'c> {
             40.0
         };
         self.pos = V3::new(tx as f32 + 0.5, y, tz as f32 + 0.5);
+        self.arrive();
+    }
+
+    /// The player is somewhere else all of a sudden. Let the land there come, and nobody
+    /// stands in a wall.
+    pub(super) fn arrive(&mut self) {
         self.vy = 0.0;
         self.on_ground = false;
         // Never arrive inside solid: same upward resolve ensure_clear_spawn uses.
@@ -352,9 +358,9 @@ impl<'c> World<'c> {
         self.first_stream = true;
         self.stream_active_r = 2.min(self.stream_r);
         self.recompute_stream_set();
-        self.reveal_render_radius(tx, tz); // #191 reveal the arrival area at view scale
-                                           // Arrival sparkle + sound (same fx code the respawn poof uses).
         let pv = self.player_voxel();
+        self.reveal_render_radius(pv.x, pv.z); // #191 reveal the arrival area at view scale
+        // Arrival sparkle + sound (same fx code the respawn poof uses).
         self.fx(6, pv, 0);
     }
 

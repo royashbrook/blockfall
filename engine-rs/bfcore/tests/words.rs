@@ -27,7 +27,8 @@ fn sentences() -> Vec<(String, String)> {
     files.extend(std::fs::read_dir(format!("{ROOT}/engine-rs/bfcore/src/world")).unwrap().flatten().map(|f| f.path()));
     for file in files {
         let name = file.file_name().unwrap().to_str().unwrap().to_string();
-        if name.ends_with("_tests.rs") {
+        // The terminal has room for longer lines, and a player who likes to read them.
+        if name.ends_with("_tests.rs") || name.starts_with("terminal") {
             continue;
         }
         let code = std::fs::read_to_string(&file).unwrap();

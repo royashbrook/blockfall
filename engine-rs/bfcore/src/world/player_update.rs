@@ -68,17 +68,20 @@ impl<'c> World<'c> {
 
     // ---- per-frame update ------------------------------------------------
     pub fn update(&mut self, input: &bf_frame_input, dt: f64) {
+        self.terminal_tick(dt);
         // #260 dt=0 is the single-player pause contract. Do not run threshold-driven
         // maintenance or AI at all: several of those paths can mutate without time passing.
         if dt == 0.0 {
             return;
         }
         let speed = self.numbers.game_speed;
+        let clock = self.world_clock;
         if speed == 1.0 {
             self.step(input, dt);
         } else {
             self.other_speed(input, dt.min(0.1) * speed);
         }
+        self.keep_the_sky_calm(dt, clock);
     }
 
     /// The world runs faster or slower than the clock on the wall. Faster is more steps, as
