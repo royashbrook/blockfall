@@ -17,7 +17,8 @@ fn made(name: &str) -> (Game, String) {
     (g, dir)
 }
 
-fn frame(g: &mut Game, n: u64) -> bf_render_frame {
+/// One frame of a player who walks, jumps, looks around, hits and builds, and maybe digs.
+fn frame(g: &mut Game, n: u64, digs: bool) -> bf_render_frame {
     let input = bf_frame_input {
         move_forward: if n % 90 < 60 { 1.0 } else { -1.0 },
         jump: u8::from(n % 50 < 5),
@@ -31,7 +32,7 @@ fn frame(g: &mut Game, n: u64) -> bf_render_frame {
         bfcore::ffi::bf_frame_begin(g.e, &input, 1.0 / 60.0);
         let act = |kind| bfcore::ffi::bf_input_action(g.e, &bf_action { kind, arg_i: 0, arg_j: 0, arg_k: 0 });
         match n % 40 {
-            5 => drop(act(bf_action_kind::BF_ACT_MINE_START)),
+            5 if digs => drop(act(bf_action_kind::BF_ACT_MINE_START)),
             25 => drop(act(bf_action_kind::BF_ACT_MINE_STOP)),
             30 => drop(act(bf_action_kind::BF_ACT_PLACE)),
             35 => drop(act(bf_action_kind::BF_ACT_ATTACK)),
@@ -55,22 +56,28 @@ fn can_be_painted(f: &bf_render_frame, what: &str) {
 }
 
 /// It is saved, opened, played, and what was built is there.
-fn opens_again(g: Game, dir: &str, house: (i32, i32, i32), what: &str) -> Game {
+fn opens_again(g: Game, dir: &str, built: &[(i32, i32, i32)], what: &str) -> Game {
     assert_eq!(g.save(), bf_result::BF_OK, "{what}");
     g.close();
     let mut g = Game::load(dir);
     assert!(g.w().lost().is_empty(), "{what}: {:?}", g.w().lost());
-    assert_eq!(g.w().debug_block_at(house.0, house.1, house.2), BRICK, "{what}: the house");
+    stands(&g, built, what);
     for n in 0..5 {
-        can_be_painted(&frame(&mut g, n), what);
+        can_be_painted(&frame(&mut g, n, false), what);
     }
     g
 }
 
-/// Something of the player's, so far east of home.
-fn build(g: &Game, far: i32) -> (i32, i32, i32) {
+fn stands(g: &Game, built: &[(i32, i32, i32)], what: &str) {
+    for at in built {
+        assert_eq!(g.w().debug_block_at(at.0, at.1, at.2), BRICK, "{what}: what was built at {at:?}");
+    }
+}
+
+/// Something of the player's, so far east of home and so high above it.
+fn build(g: &Game, far: i32, up: i32) -> (i32, i32, i32) {
     let home = g.w().map_markers()[0].pos;
-    let at = ((home.x + far) & 32767, home.y + 40, home.z);
+    let at = ((home.x + far) & 32767, home.y + up, home.z);
     g.w().debug_edit(at.0, at.1, at.2, BRICK);
     at
 }
@@ -79,7 +86,7 @@ fn build(g: &Game, far: i32) -> (i32, i32, i32) {
 #[test]
 fn every_number_at_its_wildest() {
     let (mut g, dir) = made("wildest");
-    let house = build(&g, 3000); // the player in this test digs, and would dig it out
+    let far = build(&g, 3000, 40); // where the player who digs never comes
     let more = std::env::var("BF_LINES").is_ok();
     let mut slow = Vec::new();
     let mut names: Vec<(String, f64, f64)> = TABLE.iter().map(|n| (n.name.to_string(), n.least, n.most)).collect();
@@ -91,24 +98,32 @@ fn every_number_at_its_wildest() {
         for v in [least, most, (most / 1000.0).max(least)] {
             let what = format!("{name} = {v}");
             g.w().terminal_type(&format!("tp home; spawn 5 random; spawn 3 slime; set {name} {v}"));
-            // In Survival it is about gravity and monsters, and in Creative about flying.
-            for mode in 0..2 {
-                g.w().set_mode(if mode == 0 { bf_game_mode::BF_MODE_SURVIVAL } else { bf_game_mode::BF_MODE_CREATIVE });
+            // In Survival it is about gravity and monsters, and in Creative about flying. Then
+            // once more without digging, and what was built near home stays as it is.
+            let mut built = vec![far];
+            for (mode, digs) in [(bf_game_mode::BF_MODE_SURVIVAL, true), (bf_game_mode::BF_MODE_CREATIVE, true), (bf_game_mode::BF_MODE_SURVIVAL, false)] {
+                g.w().set_mode(mode);
+                if !digs {
+                    g.w().terminal_type("tp home");
+                    frame(&mut g, 25, false); // lets go of what was dug
+                    built.extend([build(&g, 6, 0), build(&g, 6, 1), build(&g, 9, 12)]);
+                }
                 let t = Instant::now();
                 let mut n = 0;
                 while n < if more { 200 } else { 40 } && t.elapsed() < Duration::from_secs(4) {
-                    can_be_painted(&frame(&mut g, n), &what);
+                    can_be_painted(&frame(&mut g, n, digs), &what);
                     n += 1;
                 }
+                stands(&g, &built, &what);
                 let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
                 if ms > 60.0 {
                     slow.push(format!("{what}: {ms:.0} ms a frame"));
                 }
             }
             assert!(g.w().get_number(&name).is_some());
-            g = opens_again(g, &dir, house, &what);
+            g = opens_again(g, &dir, &built, &what);
             g.w().terminal_type("reset all; kill all");
-            (0..200).for_each(|n| if g.w().terminal_is_busy() { frame(&mut g, n); std::thread::sleep(Duration::from_millis(1)); });
+            (0..200).for_each(|n| if g.w().terminal_is_busy() { frame(&mut g, n, false); std::thread::sleep(Duration::from_millis(1)); });
             assert_eq!(g.w().numbers_changed(), 0, "{what}");
         }
     }
@@ -157,7 +172,7 @@ fn line(dice: &mut Dice, words: &[String]) -> String {
 fn random_lines_by_the_thousand() {
     let lines = std::env::var("BF_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
     let (mut g, dir) = made("junk");
-    let house = build(&g, 0);
+    let house = build(&g, 3000, 40); // the player here digs as well
     let mut words = g.w().terminal_complete("").1;
     words.retain(|w| w != "crash"); // it would work
     let commands = words.clone();
@@ -173,7 +188,7 @@ fn random_lines_by_the_thousand() {
         g.w().terminal_type(&text);
         for n in 0..3 {
             let t = Instant::now();
-            can_be_painted(&frame(&mut g, i * 3 + n), &text);
+            can_be_painted(&frame(&mut g, i * 3 + n, true), &text);
             if t.elapsed() > slowest.0 {
                 slowest = (t.elapsed(), text.clone());
             }
@@ -186,7 +201,7 @@ fn random_lines_by_the_thousand() {
         if i % 250 == 249 {
             g.w().terminal_type("stop");
             g.w().debug_edit(house.0, house.1, house.2, BRICK); // a boom may have been here
-            g = opens_again(g, &dir, house, &format!("line {i}: {text}"));
+            g = opens_again(g, &dir, &[house], &format!("line {i}: {text}"));
             assert!(g.w().debug_edit_count() <= 20_100, "{} chunks", g.w().debug_edit_count());
             g.w().terminal_type("reset all; tp home");
         }
@@ -210,7 +225,7 @@ fn a_save_does_not_grow_for_ever() {
             if !g.w().terminal_is_busy() {
                 break;
             }
-            frame(&mut g, n);
+            frame(&mut g, n, true);
             std::thread::sleep(Duration::from_millis(1)); // the disk is not a frame
         }
         refused |= g.w().terminal_lines(0).any(|l| l.text.contains("its save would get too big"));

@@ -107,9 +107,10 @@ pub(super) struct Coloured {
     pub(super) ward: bool,
 }
 
-/// Has the player helped a village on since a command? Then its walls are not the command's.
+/// Has the player helped a village on since a command, if only with one stone? Then its walls
+/// are not the command's, and nothing that was given gets lost.
 fn has_grown(now: &VillageState, after: &VillageState) -> bool {
-    (now.tier, now.fortified) != (after.tier, after.fortified)
+    (now.tier, now.fortified) != (after.tier, after.fortified) || now.progress > after.progress
 }
 
 /// A village without what a command did to it.

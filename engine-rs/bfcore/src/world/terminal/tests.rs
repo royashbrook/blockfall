@@ -685,7 +685,7 @@ fn undo_takes_back_only_what_the_command_did() {
     p.w.villages.get_mut(&at).unwrap().progress += 4;
     p.run("undo");
     let v = p.w.villages.get(&at).cloned().unwrap_or_default();
-    assert_eq!((v.tier, v.lights, v.torches.len(), v.progress, v.wood_cells), (0, 8, 8, 4, 0), "only the wall is gone");
+    assert_eq!((v.tier, v.lights, v.torches.len(), v.progress), (1, 8, 8, 4), "it is theirs now, they gave stone for the next one");
     assert!(colour(p) == 1.0);
 
     // And what the player raised after the command stays raised.
@@ -725,10 +725,37 @@ fn undo_leaves_a_chest_that_somebody_uses() {
     }
 }
 
-/// The walls are the people's once the player has helped them to better ones.
+/// A world saved by a player whose health no number explains. Opened, they are well.
+#[test]
+fn a_loaded_player_is_alive_and_well() {
+    for (saved, opened) in [(7.5, 7.5), (20.0, 20.0), (0.0, 20.0), (-3.0, 20.0), (1e9, 20.0), (f32::INFINITY, 20.0), (f32::NAN, 20.0)] {
+        let p = &mut place();
+        p.w.health = saved;
+        assert!(p.w.save(&p.dir));
+        let mut back = flat();
+        assert!(back.load(&p.dir));
+        assert_eq!(back.health, opened, "saved with {saved}");
+    }
+}
+
+/// Nobody is so high or so deep that they never see the ground again.
+#[test]
+fn a_loaded_player_is_in_the_world() {
+    for (saved, opened) in [(30.0, 30.0), (4000.0, 4000.0), (1e9, 4000.0), (-1e9, -39.0)] {
+        let p = &mut place();
+        (p.w.pos.y, p.w.spawn.y) = (saved, saved);
+        assert!(p.w.save(&p.dir));
+        let mut back = flat();
+        assert!(back.load(&p.dir));
+        assert_eq!((back.pos.y, back.spawn.y), (opened, opened), "saved at {saved}");
+    }
+}
+
+/// The walls are the people's once the player has helped them on: to better ones, or with the
+/// first stone or iron for those. What was given is never lost.
 #[test]
 fn undo_leaves_the_walls_of_a_village_that_has_grown() {
-    for (level, then) in [(1, 2), (1, 3), (2, 3), (1, 4)] {
+    for (level, then, given) in [(1, 2, 0), (1, 3, 0), (2, 3, 0), (1, 4, 0), (1, 1, 1), (1, 1, 15), (2, 2, 7), (3, 3, 31)] {
         let p = &mut at_a_village();
         p.w.set_number("trees.many", 0.0);
         let at = p.w.first_village.unwrap();
@@ -736,13 +763,15 @@ fn undo_leaves_the_walls_of_a_village_that_has_grown() {
             .map(|(x, y, z)| p.w.block_at(IVec3 { x: at.0 + x, y, z: at.1 + z })).collect::<Vec<_>>();
         p.run(&format!("village {level}"));
         p.w.raise_village(at.0, at.1, then); // as its people do with what they are given
+        p.w.villages.get_mut(&at).unwrap().progress += given;
         p.wait(1.0);
         let before = land(p);
         let text = p.run("undo");
         p.wait(1.0);
         let gone = land(p).iter().zip(&before).filter(|(a, b)| a != b).count();
-        assert_eq!(gone, 0, "{level} and then {then}: {text}");
+        assert_eq!(gone, 0, "{level} and then {then}, {given} given: {text}");
         assert!(text.contains("has grown since"), "{text}");
+        assert_eq!(p.w.villages[&at].progress, given, "{level} and then {then}");
         assert_eq!((p.w.raw_village_tier(at.0, at.1), p.w.city_is_fortified(at.0, at.1)), (then.min(3), then == 4));
     }
 }
